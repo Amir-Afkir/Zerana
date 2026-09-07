@@ -66,8 +66,9 @@ async function build(){
     const subdivisions=Number($('subdivisions').value),level=Number($('level').value),profile=$('profile').value;
     const allowPreview=isMapbox && $('allow-preview').checked,token=isMapbox?resolveMapboxToken($('mapbox-token').value,siteToken):'';
     const engineering=isMapbox&&$('real-engineering').checked;
-    const hydro=isMapbox&&!engineering&&new URLSearchParams(location.search).get('hydro')==='1';
-    if(hydro&&new URLSearchParams(location.search).get('water')==='0')throw new Error('HYDRO_WATER_REQUIRED');
+    const params=new URLSearchParams(location.search);
+    const hydro=isMapbox&&!engineering&&params.get('hydro')!=='0';
+    if(hydro&&params.get('water')==='0')throw new Error('HYDRO_WATER_REQUIRED');
     const config={source:isMapbox?'mapbox':'synthetic',profile,level,subdivisions,allowPreview,token,engineering,hydro};
     const ids=terrainPatchCells(position,level,Number($('side').value));
     if(engineering||hydro)bootstrap=await prepareRealPatch(ids,position,config,controller.signal,(n,total)=>{if(request===requestRevision)status(`Terrain et routes aménagés : ${n}/${total}`);});
@@ -139,7 +140,8 @@ try{
     if(['flat','waves','engineering','engineering-raw'].includes(params.get('profile'))&&$('source-mode').value==='synthetic')$('profile').value=params.get('profile');
     if(['15','17','19','21'].includes(params.get('level')))$('level').value=params.get('level');
     for(const [key,id,limit] of [['lon','longitude',180],['lat','latitude',85.0511287798066]]){const v=params.get(key);if(v!==null&&Number.isFinite(Number(v))&&Math.abs(Number(v))<=limit)$(id).value=v;}
-    if(params.get('hydro')==='1'){$('level').value=['19','21'].includes(params.get('level'))?params.get('level'):'19';$('subdivisions').value='32';}
+    const defaultHydro=$('source-mode').value==='mapbox'&&params.get('hydro')!=='0'&&params.get('engineering')!=='1';
+    if(defaultHydro){$('level').value=['19','21'].includes(params.get('level'))?params.get('level'):'19';$('subdivisions').value='32';}
     if(params.get('engineering')==='1'&&$('source-mode').value==='mapbox'){$('real-engineering').checked=true;if(!['19','21'].includes(params.get('level')))$('level').value='19';}
   }
   $('provider-options').hidden=$('source-mode').value!=='mapbox';
