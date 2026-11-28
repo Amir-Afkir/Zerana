@@ -4,7 +4,7 @@ import { cellWindow, selectSlidingWindow } from '../dist/streaming/sliding-windo
 import { RecyclingIndex } from '../dist/streaming/recycling.js';
 import { CellScheduler } from '../dist/streaming/scheduler.js';
 import { MercatorCellScheme, cellId } from '../dist/geo/mercator-cell-scheme.js';
-import { geodeticDegrees } from '../dist/geo/geodetic.js';
+import { geodeticDegrees, geodeticRadians } from '../dist/geo/geodetic.js';
 import { geodeticToEcef } from '../dist/geo/ecef.js';
 import { degrees, meters } from '../dist/geo/units.js';
 import { createGeoAnchor } from '../dist/geo/enu.js';
@@ -13,6 +13,8 @@ import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevati
 import { buildTerrainCell } from '../dist/generation/terrain/terrain-builder.js';
 import { TerrainPhysics } from '../dist/physics/terrain-physics.js';
 import { ecefToThreeLocal } from '../dist/geo/three-frame.js';
+import { unprojectMercator } from '../dist/geo/mercator.js';
+import { terrainPatchCells } from '../dist/world/terrain-patch.js';
 
 const scheme=new MercatorCellScheme(), key=id=>scheme.getStableKey(id);
 const geo=(lon,lat,h=0)=>geodeticDegrees(degrees(lon),degrees(lat),meters(h));
@@ -43,6 +45,58 @@ test('cardinal and diagonal recenter request 3 and 5 new cells, not a rebuild',(
   const id=cellId(17,70000,50000),a=new Set(cellWindow(id).map(key));
   assert.equal(cellWindow(id,1,0).filter(c=>!a.has(key(c))).length,3);
   assert.equal(cellWindow(id,1,1).filter(c=>!a.has(key(c))).length,5);
+});
+test('a 5×5 window centers 25 visible cells and wraps longitude',()=>{
+  const level=19, count=2**level, center=cellId(level,0,183215);
+  const position=scheme.getCenter(center);
+  const plan=selectSlidingWindow(geodeticToEcef(position),[0,0,0],level,5);
+  const window=cellWindow(center,0,0,5);
+  assert.equal(plan.activeKeys.size,25);
+  assert.equal(plan.prefetchKeys.size,0);
+  assert.equal(plan.wanted[0].key,key(center));
+  assert(plan.wanted.every(interest=>interest.visible&&interest.physics));
+  assert.deepEqual(new Set(plan.wanted.slice(0,9).map(interest=>interest.key)),new Set(cellWindow(center).map(key)));
+  assert.deepEqual(plan.activeKeys,new Set(window.map(key)));
+  assert.deepEqual(plan.activeKeys,new Set(terrainPatchCells(position,level,5,true).map(key)));
+  assert.deepEqual(new Set(window.map(cell=>cell.x)),new Set([count-2,count-1,0,1,2]));
+  assert.deepEqual(new Set(window.map(cell=>cell.y)),new Set([center.y-2,center.y-1,center.y,center.y+1,center.y+2]));
+  const northEdge=cellWindow(cellId(level,0,0),0,0,5);
+  assert.equal(northEdge.length,25);
+  assert.deepEqual(new Set(northEdge.map(cell=>cell.y)),new Set([0,1,2,3,4]));
+});
+test('5×5 movement preloads and recenters only the incoming cells',()=>{
+  const lon=2.35,lat=48.86,level=19;
+  const center=scheme.getCellAt(geo(lon,lat),level);
+  for(const [east,south,nextX,nextY,incoming] of [[7,0,1,0,5],[5,5,1,1,9]]){
+    const moving=selectSlidingWindow(at(lon,lat),velocity(lon,lat,east,south),level,5);
+    const nextCenter=cellId(level,center.x+nextX,center.y+nextY);
+    const next=selectSlidingWindow(geodeticToEcef(scheme.getCenter(nextCenter)),[0,0,0],level,5);
+    const entering=[...next.activeKeys].filter(cellKey=>!moving.activeKeys.has(cellKey));
+    assert.equal(entering.length,incoming);
+    assert.deepEqual(moving.prefetchKeys,new Set(entering));
+    assert.equal(moving.wanted.length,25+incoming);
+    for(const interest of moving.wanted.filter(interest=>moving.prefetchKeys.has(interest.key))){
+      assert.equal(interest.visible,false);
+      assert.equal(interest.physics,false);
+    }
+  }
+});
+test('a following 2×2 view keeps the same four cells across the antimeridian',()=>{
+  const level=19,n=2**level;
+  const atUv=(u,v)=>{
+    const {longitudeRad,latitudeRad}=unprojectMercator({u,v});
+    return geodeticRadians(longitudeRad,latitudeRad,meters(0));
+  };
+  const before=atUv(1-.1/n,(180000+.8)/n),after=atUv(.1/n,(180000+.8)/n);
+  const four=p=>terrainPatchCells(p,level,2,true).map(key);
+  assert.equal(four(before).length,4);
+  assert.deepEqual(four(before),four(after));
+  for(const pose of [before,after]){
+    const planned=selectSlidingWindow(geodeticToEcef(pose),[0,0,0],level);
+    assert(four(pose).includes(planned.centerKey));
+    assert(four(pose).every(k=>planned.activeKeys.has(k)));
+  }
+  assert.notDeepEqual(four(after),four(atUv(.8/n,(180000+.8)/n)));
 });
 test('longitude wraps and coverage clips y instead of shifting the player',()=>{
   const n=2**17,cells=cellWindow(cellId(17,0,0));
@@ -132,4 +186,23 @@ test('recycled BVHs survive repeated origin changes and neighbour additions',()=
   const extra=buildTerrainCell(cellId(17,id.x+2,id.y),new TerrainSampler(syntheticElevation('flat')),16);
   physics.syncPackets([...packets,extra]);assert.equal(physics.bvhBuildCount,builds+1);
   physics.syncPackets(packets);assert.equal(physics.bvhBuildCount,builds+1);assert.equal(physics.activeColliderCount,1);
+});
+test('5×5 collision coverage reuses the shared cells when moving and reversing',()=>{
+  const id=cellId(19,265566,182383), sampler=new TerrainSampler(syntheticElevation('flat'));
+  const frame=createGeoAnchor(scheme.getCenter(id));
+  const initial=cellWindow(id,0,0,5), moved=cellWindow(id,1,1,5);
+  const initialKeys=new Set(initial.map(key));
+  const initialPackets=initial.map(cell=>buildTerrainCell(cell,sampler,32));
+  const incomingPackets=moved.filter(cell=>!initialKeys.has(key(cell))).map(cell=>buildTerrainCell(cell,sampler,32));
+  const physics=new TerrainPhysics(initialPackets,frame,{maxCells:64});
+  physics.setActiveCells(initial);
+  physics.syncPackets([...initialPackets,...incomingPackets]);
+  physics.setActiveCells(moved);
+  assert.equal(physics.activeColliderCount,25);
+  assert.equal(physics.colliderCount,34);
+  assert.equal(physics.bvhBuildCount,34);
+  physics.setActiveCells(initial);
+  assert.equal(physics.activeColliderCount,25);
+  assert.equal(physics.bvhBuildCount,34);
+  physics.dispose();
 });

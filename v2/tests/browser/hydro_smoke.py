@@ -44,10 +44,11 @@ async def walk(page, key, distance, timeout=60000):
         await page.keyboard.up(key);await page.keyboard.up('ShiftLeft')
 
 async def run(base):
+    base=query(base,side='3')
     OUTPUT.mkdir(parents=True, exist_ok=True)
     report={'levelPolicy':'bank-constrained-lower-envelope-preview','mode':'LIVE_HYDRO_RECONCILIATION' if LIVE else 'FIXTURE_HYDRO_RECONCILIATION','success':False,'checks':[], 'requestLimit':LIMIT,'probes':[]}
     requests=[];vectors=[];errors=[];unexpected=[];http_errors=[]
-    flags={'blocked':False};blocked=asyncio.Event();gate=asyncio.Event();gate.set()
+    flags={'blocked':False,'bad':False,'dry':False};blocked=asyncio.Event();gate=asyncio.Event();gate.set()
     async with async_playwright() as p:
         options={'headless':True,'args':['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']}
         if os.getenv('ZERANA_BROWSER_EXECUTABLE'):options['executable_path']=os.environ['ZERANA_BROWSER_EXECUTABLE']
@@ -66,7 +67,7 @@ async def run(base):
         async def intercept(route):
             parts=urlsplit(route.request.url)
             if parts.hostname=='api.mapbox.com':
-                if len(requests)>=LIMIT:unexpected.append('quota');await route.abort();return
+                if LIVE and len(requests)>=LIMIT:unexpected.append('quota');await route.abort();return
                 requests.append(parts.path)
                 vector='mapbox.mapbox-streets-v8' in parts.path
                 if vector:vectors.append(parts.path)
@@ -82,7 +83,7 @@ async def run(base):
                         data={'scheme':'xyz','maxzoom':16,'modified':123,'vector_layers':[{'id':k} for k in ['road','water','waterway','landuse','landuse_overlay']],
                               'attribution':'© <a href="https://www.mapbox.com/about/maps">Mapbox</a> © <a href="https://www.openstreetmap.org/copyright/">OpenStreetMap</a>'}
                         await route.fulfill(content_type='application/json',body=json.dumps(data),headers={'access-control-allow-origin':'*'})
-                    elif vector:await route.fulfill(content_type='application/x-protobuf',body=environmental_mvt(),headers={'access-control-allow-origin':'*'})
+                    elif vector:await route.fulfill(content_type='application/x-protobuf',body=environmental_mvt(bad=flags['bad'],dry=flags['dry']),headers={'access-control-allow-origin':'*'})
                     else:await route.fulfill(content_type='image/png',body=png((1,150,136) if 'terrain-rgb/' in parts.path else (80,100,60)),headers={'access-control-allow-origin':'*'})
                 except Exception:pass # Cancellation closes the requesting worker.
                 return
@@ -93,6 +94,7 @@ async def run(base):
             await page.wait_for_function(READY,timeout=120000)
             d=await page.evaluate(STATE);h=d['hydro'];s=d['stream']
             assert h['sameTerrainAndCollider'] and not h['waterCollider'] and h['renderLiftMeters']==0
+            assert d['water']['terrainModified'] and d['terrain']['providerReport']['hydro']
             assert h['maxTerrainAboveWaterMeters'] is None or h['maxTerrainAboveWaterMeters']<=h['toleranceMeters']
             for c in h['cells']:
                 assert c['levelAuthority']=='bank-constrained-lower-envelope-preview'
@@ -101,10 +103,23 @@ async def run(base):
                     assert c['certificate']['maxWaterAboveTerrainMeters'] is not None
                 assert c['certificate']['passed'] and c['terrainSourceId']==c['waterTerrainSourceId']
             assert s['mainThreadBvhBuildCount']==0
+            assert s['httpCharged']<=s['httpLimit']
             assert s['loadedBytes']<=s['maxResidentPayloadBytes']
             assert d['water']['residentBytes']<=d['water']['residentLimit']
             assert d['terrain']['seams']['maxGapMeters']<.001
             return d
+        async def select_source(source):
+            previous=await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.revision')
+            await page.select_option('#source-mode',source)
+            await page.wait_for_function('''a=>{
+              const e=document.querySelector('#status.error');if(e)throw Error(e.textContent);
+              const s=window.__ZERANA_STREAM_DEBUG__;
+              return window.__ZERANA_TERRAIN_DEBUG__?.revision>a.revision&&s?.source===a.source&&s.active;
+            }''',arg={'revision':previous,'source':source},timeout=120000)
+        def window_signature(d):
+            shown=set(d['stream']['shownKeys'])
+            return {c['key']:(c['revision'],c['terrainSourceId'],c['waterTriangles'],c['certificate'])
+                    for c in d['hydro']['cells'] if c['key'] in shown}
         async def changed_pixels(on, off):
             return await page.evaluate('''async images=>{const load=src=>new Promise((ok,no)=>{let i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src='data:image/png;base64,'+src;});
               const [a,b]=await Promise.all(images.map(load)),c=document.createElement('canvas');c.width=a.width;c.height=a.height;
@@ -164,17 +179,19 @@ async def run(base):
             probes=[('seine',2.351,48.854)] if LIVE else [('fixture',2.351,48.854)]
             if LIVE:probes += [('lac_daumesnil',2.4152,48.8289),('canal',2.3650,48.8746),('cote_marseille',5.3715,43.295)]
             for name,lon,lat in probes:
-                await page.goto(query(base,source='mapbox',level='19',hydro='1',water='1',lon=str(lon),lat=str(lat)),wait_until='domcontentloaded')
+                await page.goto(query(base,lon=str(lon),lat=str(lat)),wait_until='domcontentloaded')
                 # Explicit UI fields: preserve the requested fixed coordinates,
                 # regardless of which URL aliases the laboratory supports.
                 await page.locator('#world-options').evaluate('(e)=>e.open=true')
                 if float(await page.input_value('#longitude'))!=lon or float(await page.input_value('#latitude'))!=lat:
                     await page.fill('#longitude',str(lon));await page.fill('#latitude',str(lat));await page.click('#build')
                 d=await ready();report['commit']=d['terrain']['buildSha']
+                assert all(k.startswith('web-mercator/19/') for k in d['stream']['shownKeys'])
                 if os.getenv('ZERANA_EXPECTED_SHA'):assert report['commit']==os.environ['ZERANA_EXPECTED_SHA']
                 wet=any(c['waterTriangles']>0 for c in d['hydro']['cells'])
                 probe={'name':name,'longitude':lon,'latitude':lat,'waterPresent':wet,'state':d};report['probes'].append(probe)
                 if not wet:
+                    assert name=='canal', f'{name} must provide a wet probe'
                     probe['qualification']='NO_WATER_IN_REQUESTED_WINDOW';continue
                 assert d['hydro']['modifiedSamples']>0
                 if name in ['seine','fixture']:
@@ -205,16 +222,55 @@ async def run(base):
             if not LIVE:
                 paths=[s for s in vectors if s.endswith('.pbf')];assert len(paths)==len(set(paths))
                 report['checks'].append('one-vector-snapshot-shared-by-ground-roads-water-and-environment')
-                # Cancel an actual pending new-world request. It must not be
-                # adopted into the synthetic world that follows.
-                await page.select_option('#source-mode','synthetic')
+                expected=window_signature(report['probes'][0]['state'])
+                await page.goto(query(base,source='mapbox',hydro='1',lon='2.351',lat='48.854'),wait_until='domcontentloaded')
+                assert window_signature(await ready())==expected
+                report['checks'].append('implicit-and-explicit-hydro-plan-the-same-window')
+
+                await page.goto(query(base,source='synthetic',level='17',lon='2.351',lat='48.854'),wait_until='domcontentloaded')
                 await page.wait_for_function("window.__ZERANA_STREAM_DEBUG__?.source==='synthetic'&&window.__ZERANA_STREAM_DEBUG__?.active",timeout=90000)
-                flags['blocked']=True;gate.clear();blocked.clear();await page.select_option('#source-mode','mapbox')
-                await asyncio.wait_for(blocked.wait(),30);await page.select_option('#source-mode','synthetic');flags['blocked']=False;gate.set()
-                await page.wait_for_function("window.__ZERANA_STREAM_DEBUG__?.source==='synthetic'&&window.__ZERANA_STREAM_DEBUG__?.active",timeout=90000)
+                await page.locator('#world-options').evaluate('(e)=>e.open=true')
+                await select_source('mapbox')
+                assert window_signature(await ready())==expected
+                await select_source('synthetic')
+                assert not (await page.evaluate(STATE))['hydro']['active']
+                report['checks'].append('synthetic-mapbox-synthetic-switch-rebuilds-with-the-correct-resolution')
+
+                flags['bad']=True
+                previous=await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.revision')
+                await page.select_option('#source-mode','mapbox')
+                await page.wait_for_function("document.querySelector('#status.error')?.textContent==='HYDRO_VECTOR_CONTEXT_INVALID'",timeout=90000)
+                rejected=await page.evaluate(STATE)
+                assert rejected['terrain']['revision']==previous and not rejected['hydro']['active']
+                assert rejected['stream']['source']=='synthetic'
+                flags['bad']=False
+                await select_source('synthetic')
+                report['checks'].append('invalid-hydro-provider-cannot-install-a-partial-world')
+
+                flags['dry']=True
+                await select_source('mapbox');dry=await ready()
+                assert dry['hydro']['modifiedSamples']==0 and all(c['waterTriangles']==0 for c in dry['hydro']['cells'])
+                await select_source('synthetic');flags['dry']=False
+                report['checks'].append('dry-hydro-window-keeps-the-raw-terrain')
+
+                flags['blocked']=True;gate.clear();blocked.clear()
+                await page.select_option('#source-mode','mapbox')
+                await asyncio.wait_for(blocked.wait(),30)
+                await select_source('synthetic');flags['blocked']=False;gate.set()
                 await page.wait_for_timeout(1000)
                 assert not (await page.evaluate(STATE))['hydro']['active']
                 report['checks'].append('aborted-hydro-job-never-enters-a-new-world')
+
+                await page.goto(query(base,source='mapbox',water='0'),wait_until='domcontentloaded')
+                await page.wait_for_function("window.__ZERANA_STREAM_DEBUG__?.source==='mapbox'&&window.__ZERANA_STREAM_DEBUG__?.active",timeout=90000)
+                disabled=await page.evaluate(STATE)
+                assert not disabled['hydro']['active'] and not disabled['water']['requested']
+                await page.goto('about:blank')
+                before=len(requests)
+                await page.goto(query(base,source='mapbox',hydro='1',water='0'),wait_until='domcontentloaded')
+                await page.wait_for_function("document.querySelector('#status.error')?.textContent==='HYDRO_WATER_REQUIRED'")
+                assert len(requests)==before
+                report['checks'].append('water-opt-out-and-conflicting-explicit-hydro-are-handled-before-hydro-loading')
             assert not errors and not unexpected and not http_errors
             report['success']=True
         except Exception as e:

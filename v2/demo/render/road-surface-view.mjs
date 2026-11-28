@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { addSurfaceDetail } from './surface-detail.mjs';
 
 /** Per-cell ownership: the terrain root supplies visibility and rebase, while
  * its resource set supplies final disposal. No independent road coordinates. */
@@ -6,16 +7,20 @@ export class RoadSurfaceView {
   constructor(view) { this.view = view; }
   stage(cell, packet) {
     const geometry = new THREE.BufferGeometry();
-    const material = new THREE.MeshStandardMaterial({vertexColors:true,roughness:1,metalness:0,
+    const material = new THREE.MeshStandardMaterial({vertexColors:true,roughness:.93,metalness:0,
       polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,depthTest:true,depthWrite:true});
     try {
+      const kind=cell.packet.sourceId==='synthetic-district-v1'?'district-road':'road';
+      addSurfaceDetail(material,this.view.surfaceDetail,cell.packet.anchor,kind);
       geometry.setAttribute('position',new THREE.BufferAttribute(packet.positions,3));
       geometry.setAttribute('normal',new THREE.BufferAttribute(packet.normals,3));
       geometry.setAttribute('color',new THREE.BufferAttribute(packet.colors,3));
       geometry.setAttribute('uv',new THREE.BufferAttribute(packet.uvs,2));
+      geometry.setAttribute('roadPaint',new THREE.BufferAttribute(packet.paintCoordinates,3));
       geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
       geometry.computeBoundingBox();geometry.computeBoundingSphere();
       const mesh = new THREE.Mesh(geometry,material);mesh.visible=false;mesh.renderOrder=2;
+      mesh.receiveShadow=true;mesh.castShadow=!!packet.bridges;
       cell.root.add(mesh);
       for(const resource of [geometry,material]){this.view.own(resource);cell.resources.add(resource);}
       return {cell,packet,mesh,geometry,material,disposed:false};

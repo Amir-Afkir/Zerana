@@ -1,4 +1,4 @@
-"""Verify the combined Pages site, optionally against live Mapbox.
+"""Verify the V2 Pages site, optionally against live Mapbox.
 Default: local HTTP and NO Mapbox calls. ZERANA_MOCK_MAPBOX=1 uses PNG fixtures.
 Live: ZERANA_PREVIEW_URL=https://amir-afkir.github.io/Zerana/v2/
       ZERANA_LIVE_MAPBOX=1; at most 48 provider attempts, one Paris patch.
@@ -94,32 +94,31 @@ async def run(preview_url):
                         break
                 await asyncio.sleep(5)
             require(manifest is not None, 'DEPLOYED_COMMIT_NOT_VISIBLE')
-            require(manifest['legacyCommit'] == '0e06c350b6c3d07699600e0003609790d60661c4', 'LEGACY_IDENTITY_CHANGED')
+            require(manifest['schemaVersion'] == 2, 'PAGES_MANIFEST_VERSION_INVALID')
             require(manifest['previewPrefix'] == '/Zerana/v2/', 'PREVIEW_IDENTITY_INVALID')
+            require(all(name == 'index.html' or name.startswith('v2/') for name in manifest['files']), 'UNEXPECTED_PAGES_FILE')
             report['commit'] = manifest['commit']
             info_response = await context.request.get(preview_url + 'build-info.json')
             require(info_response.ok, 'BUILD_INFO_UNAVAILABLE')
             info = await info_response.json()
             require(info['commit'] == manifest['commit'], 'MIXED_SITE_VERSIONS')
-            for name in ['index.html', 'v2/index.html', 'models/DefaultAvatarPC.glb']:
+            for name in ['index.html', 'v2/index.html']:
                 response = await context.request.get(site_url + name)
                 require(response.ok, 'SITE_RESOURCE_MISSING')
                 digest = hashlib.sha256(await response.body()).hexdigest()
                 require(digest == manifest['files'][name], 'DEPLOYED_RESOURCE_HASH_MISMATCH')
-            report['checks'].append('both-entrypoints-and-legacy-avatar-match-built-hashes')
+            report['checks'].append('root-redirect-and-v2-entrypoint-match-built-hashes')
 
-            response = await page.goto(site_url, wait_until='networkidle')
-            require(response is not None and response.ok, 'LEGACY_ROUTE_UNAVAILABLE')
-            require(await page.locator('#root form').count() == 1, 'LEGACY_ADDRESS_FORM_NOT_RENDERED')
-            require(report['pageErrorCount'] == 0, 'LEGACY_JAVASCRIPT_ERROR')
-            report['checks'].append('legacy-address-form-renders')
-            await page.goto(preview_url + ('&' if '?' in preview_url else '?') + 'lab=manual', wait_until='networkidle')
+            route_preview = '?lab=manual#pages-route'
+            response = await page.goto(site_url + route_preview, wait_until='commit')
+            require(response is not None and response.ok, 'PAGES_ROOT_UNAVAILABLE')
+            await page.wait_for_url(preview_url + route_preview, wait_until='networkidle')
+            report['checks'].append('root-forwards-query-and-fragment-to-v2')
             await page.wait_for_function('document.body.dataset.ready === "1"')
             snap = await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__')
             require(snap['buildSha'] == manifest['commit'], 'STALE_PREVIEW_JAVASCRIPT')
             require(report['providerAttempts'] == report['unexpectedRequestCount'] == 0, 'DEFAULT_MADE_EXTERNAL_REQUESTS')
             require(snap['providerReport'] is None, 'DEFAULT_MUST_BE_SYNTHETIC')
-            require(await page.locator('.preview-nav a').get_attribute('href') == '../', 'RETURN_LINK_INVALID')
             report['checks'].append('synthetic-default-no-provider-even-with-site-token')
             await page.select_option('#side', '3')
             await page.click('#build')
@@ -151,8 +150,13 @@ async def run(preview_url):
                     match = re.search(r'\b(?:PROVIDER_[A-Z_]+|VERTICAL_DATUM_UNRESOLVED|PUBLIC_MAPBOX_TOKEN_REQUIRED)\b', status)
                     report['providerFailure'] = match.group(0) if match else 'PROVIDER_LOAD_FAILED'
                     raise RuntimeError('PROVIDER_LIVE_OR_FIXTURE_CHECK_FAILED')
+                require(snap['cellCount'] == 9 and snap['texturedCells'] == 0, 'DEFAULT_MADE_SATELLITE_PATCH')
+                initial_geometry = snap['geometryIds']
+                await page.click('#map-satellite')
+                await page.wait_for_function('window.__ZERANA_TERRAIN_DEBUG__.texturedCells === 9', timeout=90000)
+                snap = await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__')
+                require(snap['geometryIds'] == initial_geometry, 'SATELLITE_REBUILT_GEOMETRY')
                 require(0 < report['providerAttempts'] <= MAX_PROVIDER_ATTEMPTS, 'PROVIDER_BUDGET_EXCEEDED')
-                require(snap['cellCount'] == snap['texturedCells'] == 9, 'TEXTURED_PATCH_INCOMPLETE')
                 require(snap['altitudeAuthority'] == 'preview-only', 'UNCERTIFIED_HEIGHT_PROMOTED')
                 require(snap['providerReport']['verticalReference'] == 'UNRESOLVED_DATUM_PREVIEW', 'VERTICAL_LABEL_MISSING')
                 require(snap['seams']['mismatchedKeys'] == 0 and snap['seams']['maxGapMeters'] < .001, 'RASTER_SEAMS_INVALID')

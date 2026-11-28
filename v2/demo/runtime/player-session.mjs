@@ -84,18 +84,19 @@ export class PlayerSession {
   discardGround() {
     this.pause();this.physics?.dispose();this.physics=null;this.player=null;this.root.visible=false;this.buttons();this.report();
   }
-  install(packets, frame, origin, allowPreview, prepared) {
+  install(packets, frame, origin, allowPreview, prepared, { firstPerson=false,walkable }={}) {
     this.discardGround();
-    this.root.visible = false; this.origin = origin; this.rebases = 0; this.runtimeError = null;
+    this.root.visible = false; this.origin = origin; this.firstPerson = firstPerson; this.rebases = 0; this.runtimeError = null;
     this.clock = new FixedClock();
     try {
-      this.physics = new TerrainPhysics(packets, frame, { allowPreview, prepared });
+      this.physics = new TerrainPhysics(packets, frame, { allowPreview, prepared, walkable });
       this.player = new MetricPlayer(origin, frame, this.physics);
+      if (this.firstPerson) this.player.look(Math.PI / 2, -0.35);
       this.$('player-status').textContent = allowPreview
         ? 'Marche expérimentale sur le terrain affiché. Altitudes absolues non certifiées.'
         : 'Prêt : capsule de 1,80 m, collisions terrain. Marche limitée à la zone chargée.';
     } catch (error) {
-      this.physics?.dispose(); this.physics = null;
+      this.physics?.dispose(); this.physics = null; this.player = null;
       this.$('player-status').textContent = `Marche indisponible : ${error.message}`;
     }
     this.buttons(); this.report();
@@ -106,7 +107,7 @@ export class PlayerSession {
     this.view.controls.enableDamping = false;
     this.view.controls.update(); // Drain pending orbit deltas before handing over the camera.
     this.view.controls.enabled = false;
-    this.active = true; this.root.visible = true;
+    this.active = true; this.root.visible = !this.firstPerson;
     if (this.view.markerRoot) this.view.markerRoot.children[0].visible = false;
     this.view.camera.near = .1; this.view.camera.far = 5000; this.view.camera.updateProjectionMatrix();
     if(focus)this.view.renderer.domElement.focus({ preventScroll: true });
@@ -126,6 +127,7 @@ export class PlayerSession {
     try {
       this.beforeRespawn?.();
       this.player = new MetricPlayer(this.origin, this.player.frame, this.physics);
+      if (this.firstPerson) this.player.look(Math.PI / 2, -0.35);
       this.start();
     } catch (error) { this.runtimeError = error.message; this.$('player-status').textContent = error.message; }
   }
@@ -161,12 +163,22 @@ export class PlayerSession {
   }
   draw(alpha) {
     const pose = this.player.renderPose(alpha); this.drawBody(pose);
-    this.view.camera.position.fromArray(pose.eye); this.view.camera.up.fromArray(pose.up);
-    this.view.controls.target.fromArray(pose.target); this.view.camera.lookAt(this.view.controls.target);
+    const { camera, controls } = this.view;
+    camera.up.fromArray(pose.up);
+    if (this.firstPerson) {
+      const pitch = this.player.state.pitchRad;
+      camera.position.fromArray(pose.foot).addScaledVector(camera.up, PLAYER.heightMeters - 0.16);
+      controls.target.fromArray(pose.forward).multiplyScalar(Math.cos(pitch))
+        .addScaledVector(camera.up, -Math.sin(pitch)).add(camera.position);
+    } else {
+      camera.position.fromArray(pose.eye);
+      controls.target.fromArray(pose.target);
+    }
+    camera.lookAt(controls.target);
     this.view.camera.updateMatrixWorld(true); this.lastPose = pose;
   }
   report() {
-    if (!this.player) { window.__ZERANA_PLAYER_DEBUG__ = { available: false, active: false }; return; }
+    if (!this.player || !this.physics) { window.__ZERANA_PLAYER_DEBUG__ = { available: false, active: false }; return; }
     const state = this.player.state;
     this.root.updateMatrixWorld(true);
     // lookAt changes orientation after updating world matrices; diagnostics may run

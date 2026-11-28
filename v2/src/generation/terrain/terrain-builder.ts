@@ -22,6 +22,13 @@ export interface TerrainCellPacket {
   readonly indices: Uint16Array | Uint32Array;
   readonly heightsMeters: Float64Array;
   readonly sampleKeys: readonly string[];
+  /** Additional shore faces at the end of the index buffer. The original
+   * grid vertices stay at the start of the vertex arrays for seam diagnostics. */
+  readonly wallStart?: number;
+  readonly waterPhotograph?: {
+    readonly meters: readonly [number,number];
+    readonly segments: readonly (readonly [number,number,number,number,number])[];
+  };
   readonly bounds: { readonly min: Vec3; readonly max: Vec3 };
 }
 

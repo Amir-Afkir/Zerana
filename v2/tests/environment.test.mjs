@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalizeEnvironmentTile as canonical,clipEnvironmentCell as clipCell,environmentAt,pointInRing } from '../dist/generation/environment/kernel.js';
-import { buildEnvironmentPacket,validateEnvironmentPacket,environmentPacketBytes } from '../dist/generation/environment/debug-packet.js';
+import { ENVIRONMENT_CATEGORIES,buildEnvironmentPacket,validateEnvironmentPacket,environmentPacketBytes } from '../dist/generation/environment/debug-packet.js';
 import { normalizeMapboxEnvironment as attrs } from '../dist/providers/vectors/mapbox-environment.js';
 import { ENV_LIMITS } from '../dist/generation/environment/model.js';
 import { fraction,pointKey,value } from '../dist/generation/roads/exact.js';
@@ -22,6 +22,19 @@ test('environment: cover and land use remain independent source classifications'
  assert.equal(attrs('landuse',{class:'park'}).cover,'UNKNOWN');assert.equal(attrs('landuse',{class:'park'}).use,'PARK');
  assert.equal(attrs('landuse',{class:'wood'}).cover,'WOOD');assert.equal(attrs('landuse',{class:'wood'}).use,'UNKNOWN');
  assert.equal(attrs('landuse',{class:'residential'}).cover,'UNKNOWN');assert.equal(attrs('water',{}).water,'WATER_AREA');assert.equal(attrs('water',{}).waterHeightMeters,null);
+});
+test('environment: explicit surface tags refine cover without inventing use or water',()=>{
+ for(const [surface,cover] of [['asphalt','ASPHALT'],['concrete:plates','CONCRETE'],['paving_stones','PAVERS'],
+  ['fine_gravel','GRAVEL'],['ground','DIRT'],['sand','SAND'],['grass','GRASS']]){
+  const a=attrs('landuse',{class:'parking',surface});
+  assert.equal(a.cover,cover);assert.equal(a.use,'PARKING');assert.equal(a.coverAuthority,'surface-tag');
+ }
+ for(const surface of ['paved','unpaved','constructor','asphalt;grass']){
+  assert.equal(attrs('landuse',{class:'grass',surface}).cover,'GRASS');
+  assert.equal(attrs('landuse',{class:'parking',surface}).cover,'UNKNOWN');
+ }
+ const water=attrs('water',{surface:'gravel'});
+ assert.equal(water.cover,'UNKNOWN');assert.equal(water.water,'WATER_AREA');
 });
 test('environment: wetlands do not imply permanent open water and intermittent streams stay marked',()=>{
  const a=attrs('landuse_overlay',{class:'wetland'});assert.equal(a.wetland,true);assert.equal(a.water,'UNKNOWN');
@@ -118,4 +131,45 @@ test('environment: independent cell debug endpoints agree in ECEF below one mill
 test('environment: empty snapshots create valid terminal packets, not repeated requests',()=>{
  const t=canonical(tile(undefined,{layers:[]}));const tr=terrain(cells[0]),p=buildEnvironmentPacket([t],tr);
  assert.equal(p.fragmentCount,0);assert.equal(p.segmentCount,0);validateEnvironmentPacket(p,tr);
+});
+
+test('environment: category ranges partition contours without losing the original classes',()=>{
+ const land=['wood','grass','scrub','agriculture','sand','park','residential','industrial','school','parking','future'];
+ const raw=tile([ring(500,700,500,500)]);
+ raw.layers.push({
+  name:'landuse',extent:4096,state:'present',
+  features:land.map((sourceClass,sourceIndex)=>({
+   sourceIndex,attributes:attrs('landuse',{class:sourceClass}),geometry:'polygon',
+   paths:[ring(200+sourceIndex*80,200+sourceIndex*40,130,130)],
+  })),
+ },tile([[[100,900],[1400,900]]],{},'waterway','stream').layers[0],
+ tile([ring(160,160,500,500)],{},'landuse_overlay','wetland').layers[0]);
+ const tr=terrain(cells[0]),p=buildEnvironmentPacket([canonical(raw)],tr);
+ assert.deepEqual(p.categories.map(category=>category.id),ENVIRONMENT_CATEGORIES.map(category=>category.id));
+ assert.equal(p.categories.find(category=>category.id==='open-vegetation').fragmentCount,2);
+ assert.equal(p.classCounts['landuse:grass'],1);assert.equal(p.classCounts['landuse:scrub'],1);
+ let total=0;
+ for(const {id,firstSegment,segmentCount} of p.categories){
+  const {color}=ENVIRONMENT_CATEGORIES.find(category=>category.id===id);
+  assert.equal(firstSegment,total);assert.ok(segmentCount>0);
+  assert.deepEqual([...p.colors.slice(total*6,total*6+3)],color.map(Math.fround));
+  total+=segmentCount;
+ }
+ assert.equal(p.segmentCount,total);
+ const changed=p.categories.map((category,index)=>index===1?{...category,firstSegment:0}:category);
+ assert.throws(()=>validateEnvironmentPacket({...p,categories:changed},tr),/ENV_PACKET_CONTRACT/);
+
+ raw.layers.reverse();
+ raw.layers.find(layer=>layer.name==='landuse').features.reverse();
+ const source=canonical(raw),prepared=clipCell([source],tr.id);
+ assert.deepEqual(buildEnvironmentPacket([source],tr),p);
+ assert.deepEqual(buildEnvironmentPacket([],tr,prepared),p);
+ assert.throws(()=>buildEnvironmentPacket([],terrain(cells[1]),prepared),/ENV_CELL_CONTRACT/);
+});
+
+test('environment: category counts survive when the entire cell lies within a polygon',()=>{
+ const raw=tile([ring(-8,-8,4112,4112)],{},'landuse','wood'), tr=terrain(cells[0]);
+ const p=buildEnvironmentPacket([canonical(raw)],tr);
+ assert.deepEqual(p.categories,[{id:'wood',firstSegment:0,segmentCount:0,fragmentCount:1}]);
+ validateEnvironmentPacket(p,tr);
 });

@@ -41,7 +41,7 @@ async def run():
             }''',timeout=120000)
             return await page.evaluate('window.__ZERANA_ROAD_SURFACE_DEBUG__')
         try:
-            await page.goto(query(base,source='mapbox',level='17'),wait_until='domcontentloaded')
+            await page.goto(query(base,source='mapbox',level='17',hydro='0',side='3'),wait_until='domcontentloaded')
             initial=await ready()
             assert await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.buildSha')==expected
             assert await page.input_value('#source-mode')=='mapbox'

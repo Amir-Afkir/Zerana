@@ -4,7 +4,7 @@ import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { buildRoadSurface, validateRoadSurface, roadSurfaceBytes, ROAD_SURFACE_LIMITS } from '../dist/generation/roads/surface.js';
 import { roadFootprints, metricAt } from '../dist/generation/roads/footprint.js';
 import { resolveRoadSurfaceStyle } from '../dist/generation/roads/surface-style.js';
-import { intersectConvex, partitionConvex, signedArea } from '../dist/generation/roads/convex.js';
+import { cross2, intersectConvex, partitionConvex, signedArea } from '../dist/generation/roads/convex.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
 import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
 import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevation.js';
@@ -58,6 +58,23 @@ test('ribbon whose centerline is exactly at the cell border covers BOTH cells',(
 });
 test('a centerline outside a cell can still contribute its road edge inside',()=>{
  const g=graph([[[2050,-100],[2050,4200]]]);assert.ok(buildRoadSurface(g,terrain()).triangleCount>0);
+});
+test('visual paint uses the same edge metric and phase across WorldCell seams',()=>{
+ const g=buildRoadGraph([tile([[[-100,1024],[4200,1024]]],{props:{class:'primary'}})]);
+ const a=buildRoadSurface(g,terrain()),b=buildRoadSurface(g,terrain(65537));
+ const boundary=(packet,u)=>{
+  const values=[];
+  for(let i=0;i<packet.uvs.length/2;i++)if(Math.abs(packet.uvs[i*2]-u)<1e-7){
+   const coordinate=[...packet.paintCoordinates.slice(i*3,i*3+3)];
+   if(coordinate[2]===2)values.push(coordinate);
+  }
+  return values;
+ };
+ const west=boundary(a,1),east=boundary(b,0);
+ assert.ok(west.length>=2&&east.length>=2);
+ for(const [along,across] of west)assert.ok(east.some(p=>Math.abs(p[0]-along)<.001&&Math.abs(p[1]-across)<.001));
+ const t=terrain();
+ assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(9)},t),/CONTRACT/);
 });
 for(const [name,lines] of [
  ['right turn',[[[300,900],[1000,900],[1000,1600]]]],
@@ -156,4 +173,67 @@ test('surface packet indices are validated before renderer adoption',()=>{
  const t=terrain(),p=mesh([[[0,1024],[4096,1024]]],t);
  for(const indices of [new Uint16Array([65535,0,0]),new Uint16Array(2),new Uint32Array(p.indices)])
   assert.throws(()=>validateRoadSurface({...p,indices},t),/CONTRACT/);
+});
+
+test('raised pavement, bevels and relief collider follow the same wet-clipped road surface',()=>{
+ const t=terrain(),g=graph([[[100,1024],[4000,1024]]]);
+ const details={streetDetails:true};
+ const road=buildRoadSurface(g,t,undefined,details);
+ assert.ok(road.walkableIndices.length>0);
+ assert.ok(Math.max(...Array.from(road.walkableIndices,i=>road.positions[i*3+1]))>=.119);
+ const wets=new Map(Array.from({length:2*t.subdivisions**2},(_,i)=>[i,[]]));
+ const wet=buildRoadSurface(g,t,wets,details);
+ assert.equal(wet.triangleCount,0);assert.equal(wet.walkableIndices.length,0);
+ assert.throws(()=>validateRoadSurface({...road,walkableIndices:new Uint16Array([0,0,0])},t),/CONTRACT/);
+});
+
+test('mapped sidewalk semantics and a crossing point create disjoint raised approaches and zebra paint',()=>{
+ const t=terrain(),street=props({bike_lane:'left'}),sidewalk=props({class:'path',type:'sidewalk'});
+ const point={u:.5+1024/(4096*2**16),v:.5+1024/(4096*2**16)};
+ assert.equal(sidewalk.pedestrianRole,'sidewalk');
+ assert.equal(props({class:'path',type:'crossing'}).pedestrianRole,'crossing');
+ assert.equal(street.bikeLane,'left');
+ const source=tile([],{features:[{attributes:street,lines:[[[100,1024],[4000,1024]]]},
+  {attributes:sidewalk,lines:[[[100,1048],[4000,1048]]]}]});
+ const road=buildRoadSurface(buildRoadGraph([source]),t,undefined,{streetDetails:true,crossingPoints:[point]});
+ const modes=road.paintCoordinates.filter((_,i)=>i%3===2);
+ assert.ok(modes.includes(4));assert.ok(modes.includes(5));
+ const curbClearance=[...road.walkableIndices].map(i=>[road.uvs[i*2],road.positions[i*3+1]]);
+ assert.ok(curbClearance.some(([u,y])=>Math.abs(u-.5)<.006&&y<.04),'raised approach lowers at crossing');
+ assert.ok(curbClearance.some(([u,y])=>Math.abs(u-.5)>.02&&y>.11),'same sidewalk is raised clear of crossing');
+});
+
+test('a crossing trace paints the carriageway without adding pavement over open ground',()=>{
+ const t=terrain(), source=tile([],{features:[
+  {attributes:props(),lines:[[[100,1024],[4000,1024]]]},
+  {attributes:props({class:'path',type:'crossing'}),lines:[[[1024,940],[1024,1108]]]},
+ ]});
+ const g=buildRoadGraph([source]),plain=buildRoadSurface(g,t);
+ const painted=buildRoadSurface(g,t,undefined,{streetDetails:true,paintOnly:true});
+ assert.ok(Math.abs(uvArea(plain)-uvArea(painted))<1e-8);
+ const zebra=Array.from({length:painted.positions.length/3},(_,i)=>i)
+  .filter(i=>painted.paintCoordinates[3*i+2]===4);
+ assert.ok(zebra.length>0);
+ assert.ok(zebra.every(i=>Math.abs(painted.positions[3*i+2])<2.76));
+});
+
+test('raised sidewalk joins its outer bend and keeps a matched curb through a cell boundary',()=>{
+ const details={streetDetails:true},west=terrain(),east=terrain(65537);
+ const turn=buildRoadSurface(graph([[[100,1024],[1024,1024],[1024,1800]]]),west,undefined,details);
+ const corner=[1041/2048,1007/2048];
+ const raisedCorner=Array.from({length:turn.walkableIndices.length/3},(_,i)=>
+  Array.from(turn.walkableIndices.subarray(3*i,3*i+3),j=>[turn.uvs[2*j],1-turn.uvs[2*j+1]])).some(triangle=>{
+  const checks=triangle.map((p,i)=>cross2(p,triangle[(i+1)%3],corner));
+  return checks.every(s=>s>=-1e-10)||checks.every(s=>s<=1e-10);
+ });
+ assert.ok(raisedCorner,'outside of the bend has a continuous raised sidewalk');
+ const g=graph([[[100,1024],[4000,1024]]]);
+ const edge=(t,u)=>{
+  const road=buildRoadSurface(g,t,undefined,details);
+  return [...new Set(road.walkableIndices)].filter(i=>Math.abs(road.uvs[2*i]-u)<1e-7)
+   .map(i=>threeLocalToEcef([...road.positions.slice(3*i,3*i+3)],t.anchor));
+ };
+ const left=edge(west,1),right=edge(east,0);
+ assert.ok(left.length>=8&&right.length>=8);
+ for(const p of left) assert.ok(right.some(q=>Math.hypot(p.xMeters-q.xMeters,p.yMeters-q.yMeters,p.zMeters-q.zMeters)<.002));
 });

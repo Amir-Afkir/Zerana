@@ -3,8 +3,6 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, lstatSync } from 'node:fs';
 import { resolve, relative, sep } from 'node:path';
 
-export const LEGACY_COMMIT = '0e06c350b6c3d07699600e0003609790d60661c4';
-export const LEGACY_PATHS = ['src', 'public', 'index.html', 'package.json', 'package-lock.json', 'vite.config.js'];
 export const SITE_PREFIX = '/Zerana/';
 export const PREVIEW_PREFIX = '/Zerana/v2/';
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -24,12 +22,11 @@ export function directoryHashes(directory) {
   visit(root);
   return result;
 }
-export function assertLegacyUnchanged(before, after) {
-  for (const [path, hash] of Object.entries(before)) {
-    assert.equal(after[path], hash, `Legacy build changed while adding preview: ${path}`);
-  }
-  for (const path of Object.keys(after)) {
-    assert(Object.hasOwn(before, path) || path.startsWith('v2/'), `Unexpected root addition: ${path}`);
+export function assertV2PagesLayout(files) {
+  assert(Object.hasOwn(files, 'index.html'), 'Missing site redirect');
+  assert(Object.hasOwn(files, 'v2/index.html'), 'Missing V2 entrypoint');
+  for (const path of Object.keys(files)) {
+    assert(path === 'index.html' || path.startsWith('v2/'), `Unexpected published file: ${path}`);
   }
 }
 export function verifyEntrypoint(siteDirectory, entry, prefix) {

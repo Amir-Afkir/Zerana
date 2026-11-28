@@ -7,9 +7,16 @@ import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { isPublicMapboxToken } from '../site-token.mjs';
 import { MAX_MVT_BYTES } from './mvt-roads.mjs';
 import { decodeVectorSnapshot } from '../environment/vector-snapshot.mjs';
+import { syntheticDistrictRoadLines } from '../../src/generation/buildings/synthetic.ts';
 
 export const ROAD_HTTP_LIMIT=32;
 const TILESET='mapbox.mapbox-streets-v8';
+const MAX_BUILDING_BATCH_BYTES=2*1048576;
+const MAX_VECTOR_BATCH_BYTES=32*1048576;
+const tileKey=({z,x,y})=>`${z}/${x}/${y}`;
+const withoutBuildings=t=>({...t,buildings:[],buildingBytes:0,decodedBytes:t.decodedBytes-(t.buildingBytes||0)});
+const withoutEnvironment=t=>({...withoutBuildings(t),environment:null,environmentError:'ENV_BATCH_BUDGET',
+  crossings:[],dressingFeatures:[],structureBytes:0,decodedBytes:t.roadDecodedBytes??t.decodedBytes});
 const aborted=signal=>{if(signal.aborted)throw new DOMException('Cancelled','AbortError');};
 const sha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
 export function planRoadTiles(cells,maxzoom){
@@ -41,7 +48,7 @@ export function parseRoadMetadata(json){
 export class RoadSource {
   // Native WorkerGlobalScope.fetch requires its global receiver, unlike Node mocks.
   constructor(fetcher=(url,init)=>globalThis.fetch(url,init)){this.fetcher=fetcher;this.cache=new WeightedLru(16*1048576,16);this.token=null;this.metadata=null;this.decodedSnapshots=0;}
-  async load(cells,token,signal,grant,onHttpAttempt=()=>{}){
+  async load(cells,token,signal,grant,onHttpAttempt=()=>{},includeBuildings=false){
     if(!isPublicMapboxToken(token)||!Number.isInteger(grant)||grant<0||grant>ROAD_HTTP_LIMIT)throw new Error('ROAD_REQUEST_CONTRACT');
     if(this.token!==token){this.cache.clear();this.metadata=null;this.token=token;this.decodedSnapshots=0;}
     let attempts=0;
@@ -62,31 +69,57 @@ export class RoadSource {
     };
     try{
       if(!this.metadata){const bytes=await request(`${TILESET}.json`);this.metadata=parseRoadMetadata(JSON.parse(new TextDecoder().decode(bytes)));}
-      const ids=planRoadTiles(cells,this.metadata.maxzoom),tiles=[];let payload=0,environmentDropped=false;
-      for(const id of ids){
-        aborted(signal);const key=`${id.z}/${id.x}/${id.y}`;let tile=this.cache.get(key);
+      const ids=planRoadTiles(cells,this.metadata.maxzoom),tiles=[];
+      const z=ids[0].z, scale=2**(cells[0].level-z);
+      // A requested cell needs its own building footprints. Context tiles can
+      // only spend the remaining budget after the requested owners are read.
+      const owners=includeBuildings?new Set(cells.map(({x,y})=>tileKey({z,x:Math.floor(x/scale),y:Math.floor(y/scale)}))):null;
+      const ordered=owners?[...ids.filter(id=>owners.has(tileKey(id))),...ids.filter(id=>!owners.has(tileKey(id)))]:ids;
+      // Keep this batch's warm tiles available even if inserting a miss evicts one from the LRU.
+      const warm=new Map();
+      for(const id of ordered){
+        const cacheKey=`${tileKey(id)}:${Number(includeBuildings)}`,tile=this.cache.get(cacheKey);
+        if(tile)warm.set(cacheKey,tile);
+      }
+      let payload=0,environmentDropped=false,buildingBytes=0;
+      for(const id of ordered){
+        aborted(signal);const key=tileKey(id),cacheKey=`${key}:${Number(includeBuildings)}`;let tile=warm.get(cacheKey);
+        warm.delete(cacheKey);
         if(!tile){
           const bytes=await request(`${TILESET}/${key}.vector.pbf`);
-          tile=decodeVectorSnapshot(bytes,id,{providerId:TILESET,version:this.metadata.version,digest:await sha(bytes)});
-          this.decodedSnapshots++;this.cache.set(key,tile,tile.decodedBytes);
+          tile=decodeVectorSnapshot(bytes,id,{providerId:TILESET,version:this.metadata.version,digest:await sha(bytes)},includeBuildings);
+          this.decodedSnapshots++;this.cache.set(cacheKey,tile,tile.decodedBytes);
         }
-        const withoutEnvironment=t=>({...t,environment:null,environmentError:'ENV_BATCH_BUDGET',decodedBytes:t.roadDecodedBytes??t.decodedBytes});
         if(environmentDropped)tile=withoutEnvironment(tile);
+        if(buildingBytes+(tile.buildingBytes||0)>MAX_BUILDING_BATCH_BYTES)tile=withoutBuildings(tile);
+        buildingBytes+=tile.buildingBytes||0;
         tiles.push(tile);payload+=tile.decodedBytes;
-        if(payload>32*1048576){
+        for(let i=tiles.length-1;i>=0&&payload>MAX_VECTOR_BATCH_BYTES&&buildingBytes;i--){
+          const bytes=tiles[i].buildingBytes||0;
+          if(!bytes)continue;
+          tiles[i]=withoutBuildings(tiles[i]);payload-=bytes;buildingBytes-=bytes;
+        }
+        if(payload>MAX_VECTOR_BATCH_BYTES){
           // Do not turn environmental complexity into a regression for roads.
           // Drop only this job's environmental views, never mutate cached tiles.
-          environmentDropped=true;payload=0;
+          environmentDropped=true;payload=0;buildingBytes=0;
           for(let i=0;i<tiles.length;i++){tiles[i]=withoutEnvironment(tiles[i]);payload+=tiles[i].decodedBytes;}
-          if(payload>32*1048576)throw new Error('ROAD_DECODED_BUDGET');
+          if(payload>MAX_VECTOR_BATCH_BYTES)throw new Error('ROAD_DECODED_BUDGET');
         }
       }
-      return {tiles,attribution:this.metadata.attribution,attempts,sourceZoom:ids[0].z,cacheBytes:this.cache.bytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
+      if(owners)tiles.sort((a,b)=>tileKey(a).localeCompare(tileKey(b)));
+      return {tiles,attribution:this.metadata.attribution,attempts,sourceZoom:z,cacheBytes:this.cache.bytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){error.attempts=attempts;throw error;}
   }
 }
 /** Deterministic, explicitly fictitious centerlines for geometry regression. */
 export function syntheticRoadTiles(cells,profile='flat'){
+  if(profile==='district')return planRoadTiles(cells,16).map(id=>({
+    ...id,extent:4096,providerId:'zerana-synthetic-district',version:'1',digest:'2'.repeat(64),
+    features:syntheticDistrictRoadLines().map(({lines,primary})=>({lines,attributes:normalizeMapboxRoad({
+      class:primary?'primary':'street',type:primary?'primary':'residential',structure:'none',layer:0,oneway:'false',surface:'paved'
+    })}))
+  }));
   if(['engineering','engineering-raw'].includes(profile)) {
     // Quantize ONCE on the source lattice, then translate into each source tile.
     // An explicitly fictitious arc; not data inferred from satellite imagery.

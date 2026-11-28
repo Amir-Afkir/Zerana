@@ -66,7 +66,7 @@ async def run():
                 try:
                     # Start without paid calls, then choose the exact probe before
                     # enabling the real source. No analysis or walk/pause button.
-                    await page.goto(query(base,source='synthetic',level='19'),wait_until='domcontentloaded')
+                    await page.goto(query(base,source='synthetic',level='19',hydro='0',side='3'),wait_until='domcontentloaded')
                     await page.wait_for_function("window.__ZERANA_PLAYER_DEBUG__?.active",timeout=60000)
                     await page.locator('#world-options').evaluate('(e)=>e.open=true')
                     await page.fill('#longitude',str(lon));await page.fill('#latitude',str(lat))

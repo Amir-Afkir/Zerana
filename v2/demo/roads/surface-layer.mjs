@@ -3,6 +3,7 @@ import { EnvironmentDiagnostics } from '../environment/diagnostics.mjs';
 import { RoadSurfaceView } from '../render/road-surface-view.mjs';
 import { ROAD_SURFACE_LIMITS, validateRoadSurface, roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { packetBytes } from '../streaming/packet.mjs';
+import { buildingPacketBytes, validateBuildingPacket } from '../../src/generation/buildings/model.ts';
 
 /** A secondary layer of the EXISTING stream selection, not another world
  * streamer. It owns no cell selection, floating origin, collider or terrain.
@@ -55,7 +56,8 @@ export class RoadSurfaceLayer {
     const account=attempts=>{if(!accounted&&this.session.worldEpoch===flight.worldEpoch)this.session.account(grant,attempts);accounted=true;};
     try {
       const result=await this.session.ensurePool().run({key:`surface:${key}`,revision:++this.serial},
-        {mode:'surface',source:config.source,profile:config.profile,token:config.token,terrains:[bundle.packet],httpGrant:grant,water:this.water.requested,terrainEvidence:bundle.evidence||[]},controller.signal);
+        {mode:'surface',source:config.source,profile:config.profile,token:config.token,terrains:[bundle.packet],httpGrant:grant,
+          water:this.water.requested&&config.profile!=='district',visuals:config.visuals,terrainEvidence:bundle.evidence||[]},controller.signal);
       // Accounting belongs to this world, even when a selection is cancelled.
       account(result.attempts);
       if(epoch!==this.epoch||controller.signal.aborted||!this.current(flight))return;
@@ -66,7 +68,9 @@ export class RoadSurfaceLayer {
       this.sourceCacheBytes=result.summary.cacheBytes;this.sourceCacheHits=result.summary.cacheHits;
       if(result.surfaceError)throw new Error(result.surfaceError);
       validateRoadSurface(result.surface,bundle.packet);
-      this.pending={...flight,packet:result.surface,bytes:roadSurfaceBytes(result.surface),stage:'mesh',handle:null};
+      let buildings=result.buildings;
+      try{if(buildings)validateBuildingPacket(buildings,bundle.packet);}catch{buildings=null;}
+      this.pending={...flight,packet:result.surface,buildings,bytes:roadSurfaceBytes(result.surface)+(buildings?buildingPacketBytes(buildings):0),stage:'mesh',handle:null};
     } catch(error) {
       account(error.attempts);
       if(epoch!==this.epoch||controller.signal.aborted)return;
@@ -77,7 +81,7 @@ export class RoadSurfaceLayer {
     // No unsolicited retry storm: failed cells can be retried via a new world.
   }
   canFit(pending) {
-    if(this.bytes+pending.bytes>ROAD_SURFACE_LIMITS.residentBytes){
+    if(this.bytes+pending.bytes>this.residentLimit){
       const wanted=new Set(this.stream.plan?.wanted.map(i=>i.key)||[]);
       const victim=[...this.records].filter(([key,r])=>!r.bundled&&!wanted.has(key)&&!this.stream.shown.has(key))
         .sort((a,b)=>a[1].used-b[1].used||a[0].localeCompare(b[0]))[0];
@@ -91,6 +95,7 @@ export class RoadSurfaceLayer {
     }
     return true;
   }
+  get residentLimit(){return ROAD_SURFACE_LIMITS.residentBytes*(this.stream.config?.wideWindow?3:1);}
   advance() {
     const p=this.pending,started=performance.now(),stage=p.stage;
     try {
@@ -127,7 +132,7 @@ export class RoadSurfaceLayer {
         if(handle){
           handle.mesh.visible=this.enabled;
           const bytes=roadSurfaceBytes(bundle.roadSurface);
-          this.records.set(key,{key,bundle,cell,handle,bytes,packet:bundle.roadSurface,bundled:true,used:performance.now()});
+          this.records.set(key,{key,bundle,cell,handle,bytes,packet:bundle.roadSurface,buildings:bundle.buildings,bundled:true,used:performance.now()});
           this.bytes+=bytes;this.completed++;
         }
       }
@@ -154,14 +159,17 @@ export class RoadSurfaceLayer {
     if(performance.now()>=this.nextReport){this.report();this.nextReport=performance.now()+200;}
   }
   report() {
-    const cells=[...this.records].map(([key,r])=>({key,triangles:r.packet.triangleCount,bytes:r.bytes,
+    const cells=[...this.records].map(([key,r])=>({key,triangles:r.packet.triangleCount,walkableTriangles:r.bundle.streetIndex?.triangleCount||0,bytes:r.bytes,
+      bridgeKeys:r.packet.bridges?.keys??[],bridgeTriangles:r.packet.bridges?.triangleCount??0,
       geometryId:r.handle.geometry.uuid,bundled:r.bundled===true,terrainSourceId:r.bundle.packet.sourceId,visible:r.cell.root.visible&&r.handle.mesh.visible}));
     window.__ZERANA_ROAD_SURFACE_DEBUG__={enabled:this.enabled,cells,completed:this.completed,reused:this.reused,
-      evicted:this.evicted,residentBytes:this.bytes,residentLimit:ROAD_SURFACE_LIMITS.residentBytes,
+      evicted:this.evicted,residentBytes:this.bytes,residentLimit:this.residentLimit,
       pendingBytes:this.pending?.bytes||0,stage:this.pending?.stage||null,inFlight:!!this.flight,error:this.error,
       failedCells:this.failures.size,suspended:this.suspended,sourceCacheBytes:this.sourceCacheBytes,sourceCacheHits:this.sourceCacheHits,
       httpCharged:this.session.charged,httpLimit:this.session.httpLimit,maxStageMs:this.stageMax,
-      widthAuthority:'estimated-horizontal-meters',surfaceAuthority:this.stream.config?.engineering?'engineered-physical-ground':'visual-on-terrain',collidersAdded:0};
-    this.status.textContent=this.enabled?`${cells.filter(c=>c.visible).length} cellules routières visibles · largeurs estimées · ${this.session.charged}/${this.session.httpLimit} requêtes sources routes/eau. ${this.error||''}`:'Surfaces automatiques désactivées. Le diagnostic manuel reste disponible.';
+      widthAuthority:'estimated-horizontal-meters',surfaceAuthority:this.stream.config?.engineering?'engineered-physical-ground':'visual-on-terrain',
+      collidersAdded:cells.filter(c=>c.walkableTriangles>0).length};
+    const bridges=new Set(cells.filter(c=>c.visible).flatMap(c=>c.bridgeKeys.filter(key=>!key.startsWith('ramp-v1/')))).size;
+    this.status.textContent=this.enabled?`${cells.filter(c=>c.visible).length} cellules routières visibles${bridges?` · ${bridges} pont${bridges===1?'':'s'} 3D` : ''} · largeurs estimées · ${this.session.charged}/${this.session.httpLimit} requêtes sources routes/eau. ${this.error||''}`:'Surfaces automatiques désactivées. Le diagnostic manuel reste disponible.';
   }
 }

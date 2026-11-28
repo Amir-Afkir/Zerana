@@ -9,11 +9,11 @@ import type { Vec3 } from '../geo/linear.js';
 import { meters, radians, normalizeLongitude } from '../geo/units.js';
 import type { Radians } from '../geo/units.js';
 import { add, sub, scale, dot, length } from '../physics/geometry.js';
-import type { Capsule, PhysicsWorld } from '../physics/terrain-physics.js';
+import type { Capsule, Motion, PhysicsWorld } from '../physics/terrain-physics.js';
 
 export const PLAYER = Object.freeze({heightMeters:1.8,radiusMeters:.3,walkMetersPerSecond:4,
   sprintMetersPerSecond:7,gravityMetersPerSecondSquared:9.81,jumpMetersPerSecond:5,
-  terminalMetersPerSecond:30,maxSlopeRadians:Math.PI/4,groundSnapMeters:.25,
+  terminalMetersPerSecond:30,maxSlopeRadians:Math.PI/4,groundSnapMeters:.25,stepMeters:.22,
   cameraDistanceMeters:5.5,cameraTargetHeightMeters:1.35,cameraRadiusMeters:.15});
 export interface PlayerGeoState {
   readonly ecefPosition: EcefPosition;
@@ -32,7 +32,7 @@ const lerpEcef=(a: EcefPosition,b: EcefPosition,t:number): EcefPosition=>ecefPos
   meters(a.xMeters+(b.xMeters-a.xMeters)*t),meters(a.yMeters+(b.yMeters-a.yMeters)*t),meters(a.zMeters+(b.zMeters-a.zMeters)*t));
 
 /** One authoritative ECEF pose. Local collision and rendering poses are derived.
- * Supported world: static terrain snapshot; no streaming, steps, vehicles or rigid bodies.
+ * Terrain and street collision use the same local cell frames as rendering.
  */
 export class MetricPlayer {
   private current: PlayerGeoState;
@@ -66,6 +66,18 @@ export class MetricPlayer {
       forward:localVector(add(scale(north,Math.cos(heading)),scale(east,Math.sin(heading))),this.frame),
       right:localVector(add(scale(east,Math.cos(heading)),scale(north,-Math.sin(heading))),this.frame)};
   }
+  private stepOver(position: Vec3, up: Vec3, advance: Vec3, blocked: Motion): Motion | null {
+    const walkable = Math.cos(PLAYER.maxSlopeRadians);
+    if (!blocked.normals.some(n=>dot(n,up)<walkable)) return null;
+    const lift=this.physics.move(this.capsule(position,up),scale(up,PLAYER.stepMeters));
+    if(lift.limited||dot(sub(lift.position,position),up)<PLAYER.stepMeters-1e-5)return null;
+    const moved=this.physics.move(this.capsule(lift.position,up),advance);
+    if(moved.limited||dot(sub(moved.position,blocked.position),advance)<dot(advance,advance)*.1)return null;
+    const seated=this.physics.move(this.capsule(moved.position,up),scale(up,-PLAYER.stepMeters-.02));
+    const rise=dot(sub(seated.position,position),up);
+    return !seated.limited&&rise>.003&&rise<=PLAYER.stepMeters+1e-5&&
+      seated.normals.some(n=>dot(n,up)>=walkable)?seated:null;
+  }
   look(deltaHeading:number,deltaPitch:number): void {
     if(!Number.isFinite(deltaHeading)||!Number.isFinite(deltaPitch)) throw new RangeError('Invalid look input');
     this.current=Object.freeze({...this.current,headingRad:normalizeLongitude(radians(this.current.headingRad+deltaHeading)),
@@ -90,7 +102,9 @@ export class MetricPlayer {
     // Do not convert forward motion into uphill climbing on a steep surface.
     // Retest vertical motion from the original safe pose, rather than accepting it then snapping back.
     const steep=result.normals.some(n=>dot(n,up)>.01 && dot(n,up)<Math.cos(PLAYER.maxSlopeRadians));
-    if(steep && length(horizontal)>0) result=this.physics.move(this.capsule(position,up),scale(up,vertical*dt));
+    const step=state.grounded&&!jump&&length(horizontal)>0?this.stepOver(position,up,scale(horizontal,dt),result):null;
+    if(step)result=step;
+    else if(steep && length(horizontal)>0) result=this.physics.move(this.capsule(position,up),scale(up,vertical*dt));
     let grounded=vertical<=0 && result.normals.some(n=>dot(n,up)>=Math.cos(PLAYER.maxSlopeRadians));
     if(state.grounded&&!jump&&!grounded&&vertical<=0&&!result.limited){
       const snapped=this.physics.move(this.capsule(result.position,up),scale(up,-PLAYER.groundSnapMeters));

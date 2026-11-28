@@ -13,7 +13,6 @@ Une PR ouverte ou une compilation réussie ne prouve pas une publication fonctio
 - Les sources V1, assets historiques et lockfiles ne sont pas modifiés par les étapes 5–7.
 - Le build combiné compare les sources V1 à la baseline et conserve les empreintes
   des fichiers V1 lors de l'ajout du laboratoire.
-- La copie locale du Mac n'est pas modifiée par ces interventions.
 - Référence fournie : `ZERANA_ARCHITECTURE_REFERENCE(1).md`, version 1.0.0.
 - SHA-256 de cette référence : `8fa7d13540eef938c423a83fc6e207743e48e9c9c9c33432eb10979979ce56f8`.
 - Copie normative inchangée : `architecture/ZERANA_WORLD_ENGINE.md`.
@@ -179,3 +178,12 @@ partition conforme aux triangles du terrain. Couche automatique suivant la
 fenêtre de streaming, avec worker partagé, rétention et comptabilité mémoire.
 Aucun changement V1/Geo Kernel/physique. Voir `REFONTE_STAGE10.md` et ADR-010.
 Résultats effectivement exécutés et publication : consignés dans la PR.
+
+## Hydro réconciliée en exploration automatique
+
+La PR #18 active l’hydro par défaut pour Mapbox en exploration automatique.
+Terrain, eau et collider sont installés ensemble et la résolution L19/L21 avec
+32 subdivisions est appliquée à chaque chargement, y compris lors d’un changement
+de source. Les tests du relief historique déclarent `hydro=0`. Le test hydro
+compare le défaut à `hydro=1` et couvre les bascules, les refus et les annulations.
+Le guide du laboratoire détaille les options et la priorité du terrassement routier.

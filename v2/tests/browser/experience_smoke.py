@@ -54,6 +54,7 @@ async def run(url):
     errors, http_errors, unexpected, requests, worker_paths = [], [], [], [], []
     state = {'block_images': False, 'forbid_provider': False}
     gate = asyncio.Event()
+    blocked_image = asyncio.Event()
     gate.set()
     async with async_playwright() as p:
         options = {'headless': True, 'args': ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-precise-memory-info']}
@@ -87,6 +88,7 @@ async def run(url):
                     return
                 try:
                     if state['block_images'] and 'mapbox.satellite/' in parts.path:
+                        blocked_image.set()
                         await asyncio.wait_for(gate.wait(), 40)
                     if parts.path.endswith('.json'):
                         credit = '© <a href="https://www.mapbox.com/about/maps">Mapbox</a> <a href="https://www.mapbox.com/contribute/">Improve this map</a> '
@@ -108,8 +110,20 @@ async def run(url):
             await route.continue_()
         await context.route('**/*', route_request)
         page.on('response', lambda r: http_errors.append({'status': r.status, 'path': urlsplit(r.url).path}) if r.status >= 400 else None)
+        async def ready_window(side):
+            await page.wait_for_function('''side => {
+              const stream=window.__ZERANA_STREAM_DEBUG__,terrain=window.__ZERANA_TERRAIN_DEBUG__;
+              if(stream?.error) throw Error(stream.error);
+              return stream?.mode===`sliding-${side}x${side}` && !stream.waitingForWindow &&
+                stream.shownKeys.length===side*side && terrain.cellCount===side*side &&
+                terrain.seams.edgePairs===2*side*(side-1);
+            }''', arg=side, timeout=90000)
+            return await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
         try:
-            await page.goto(query(url, level='19'), wait_until='domcontentloaded')
+            start_url = query(url, level='19', hydro='0')
+            if LIVE:
+                start_url = query(start_url, side='3')
+            await page.goto(start_url, wait_until='domcontentloaded')
             await page.wait_for_function('window.__ZERANA_PLAYER_DEBUG__?.active && window.__ZERANA_STREAM_DEBUG__?.active', timeout=60000)
             expected = os.getenv('ZERANA_EXPECTED_SHA')
             if expected:
@@ -122,18 +136,50 @@ async def run(url):
             assert not await page.locator('#stream-toggle').is_visible()
             report['checks'].append('site-token-default-mapbox-automatic-stream-and-player-collapsed-tools')
             if not LIVE:
-                state['block_images'] = True
-                gate.clear()
+                wide = await ready_window(5)
+                assert await page.input_value('#side') == '5'
+                assert await page.evaluate('window.__ZERANA_PLAYER_DEBUG__.activeColliderCount') == 25
+                assert await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.seams.maxGapMeters') < .001
+                report['checks'].append('default-mapbox-window-presents-25-cells-with-40-seams')
+                options_summary = page.locator('#world-options summary')
+                await options_summary.click()
+                await page.select_option('#side', '3')
+                await options_summary.click()
+                compact = await ready_window(3)
+                assert set(compact['shownKeys']).issubset(wide['shownKeys'])
+                assert compact['centerKey'] == wide['centerKey']
+                assert compact['bvhBuildCount'] == wide['bvhBuildCount']
+                await page.wait_for_function('window.__ZERANA_STREAM_DEBUG__.recycledKeys.length <= 12')
+                report['checks'].append('compact-window-reuses-the-center-and-existing-colliders')
             await page.wait_for_function('window.__ZERANA_STREAM_DEBUG__.preparedBvhAdoptions>=8 && !window.__ZERANA_STREAM_DEBUG__.waitingForWindow', timeout=60000)
             stream = await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
             assert stream['mainThreadBvhBuildCount'] == 1, stream
             assert stream['preparedBvhAdoptions'] >= 8 and worker_paths
+            assert not stream['imageryEnabled'] and stream['imageryCells'] == 0 and not any('mapbox.satellite' in path for path in requests)
+            report['checks'].append('terrain-and-collision-ready-without-satellite-traffic')
             if not LIVE:
-                assert stream['imageryInstalled'] == 0, stream
-                report['checks'].append('terrain-and-collision-ready-while-imagery-deliberately-delayed')
+                state['block_images'] = True
+                gate.clear()
+                await page.click('#map-satellite')
+                await asyncio.wait_for(blocked_image.wait(), 15)
+                await page.wait_for_function('window.__ZERANA_STREAM_DEBUG__.imageryPending')
+                await page.click('#map-satellite')
                 state['block_images'] = False
                 gate.set()
-            await page.wait_for_function('window.__ZERANA_STREAM_DEBUG__.imageryInstalled>=1', timeout=60000)
+                await page.wait_for_function('!window.__ZERANA_STREAM_DEBUG__.imageryPending')
+                off = await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
+                assert not off['imageryEnabled'] and off['imageryCells'] == 0 and off['active']
+                assert off['imageryReservationBytes'] == 0 and off['httpActual'] <= off['httpCharged'] <= off['httpLimit']
+                report['checks'].append('toggle-off-aborts-pending-satellite-without-stopping-streaming')
+            geom = await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.geometryIds')
+            await page.click('#map-satellite')
+            await page.wait_for_function('window.__ZERANA_STREAM_DEBUG__.imageryCells>=1', timeout=60000)
+            await page.click('#map-reference')
+            assert await page.locator('#map-reference').get_attribute('aria-pressed') == 'true'
+            await page.click('#map-walk')
+            await page.wait_for_function('!window.__ZERANA_STREAM_DEBUG__.imageryEnabled && window.__ZERANA_STREAM_DEBUG__.imageryCells===0')
+            assert set(geom).issubset(await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.geometryIds'))
+            report['checks'].append('opt-in-satellite-photo-reference-and-material-only-return-to-foot')
             report['checks'].append('new-cell-bvhs-built-in-worker-validated-and-adopted')
             # Direct keyboard input, no click on a walk/start button.
             await walk(page, 'ArrowUp', 6)
@@ -157,7 +203,7 @@ async def run(url):
             assert stream['preparedBvhAdoptions'] > 8 and stream['mainThreadBvhBuildCount'] == 1
             assert stream['httpCharged'] <= stream['httpLimit'] and stream['residentPayloadBytes'] <= stream['maxResidentPayloadBytes']
             report['stream'] = stream
-            report['checks'].append('walking-real-cells-with-progressive-images-and-bounded-quota')
+            report['checks'].append('walking-real-cells-without-imagery-and-bounded-quota')
             await page.screenshot(path=str(OUTPUT/'experience.png'))
             if not LIVE:
                 # Independent non-network soak. Force-GC probes are for retention

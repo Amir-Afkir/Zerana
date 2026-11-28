@@ -99,7 +99,7 @@ async function sha256(bytes) {
   return [...hash].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 /** Session-scoped, bounded parallel loading. No persistence, token storage or background prefetch. */
-export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, onHttpAttempt = () => {}, layers = 'all' }) {
+export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, onHttpAttempt = () => {}, layers = 'terrain' }) {
   if (!['all','terrain','imagery'].includes(layers)) throw new Error('INVALID_RASTER_LAYERS');
   if (allowPreview !== true) throw new Error('VERTICAL_DATUM_UNRESOLVED — active explicitement l’aperçu approximatif.');
   aborted(signal);

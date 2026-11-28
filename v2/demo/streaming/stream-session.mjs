@@ -6,9 +6,11 @@ import { ROAD_SURFACE_LIMITS,roadSurfaceBytes } from '../../src/generation/roads
 import './stream.css';
 import { CellAdmission } from './cell-admission.mjs';
 import { CellScheduler } from '../../src/streaming/scheduler.ts';
-import { selectSlidingWindow } from '../../src/streaming/sliding-window.ts';
+import { cellWindow, selectSlidingWindow } from '../../src/streaming/sliding-window.ts';
 import { RecyclingIndex } from '../../src/streaming/recycling.ts';
 import { MercatorCellScheme } from '../../src/geo/mercator-cell-scheme.ts';
+import { ecefToGeodetic } from '../../src/geo/ecef.ts';
+import { terrainPatchCells } from '../../src/world/terrain-patch.ts';
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { selectStreamCells, streamCellKey, STREAM_LIMITS, DEFAULT_STREAM } from '../../src/streaming/selection.ts';
 import { measureTerrainSeams } from '../../src/debug/seam-metrics.ts';
@@ -16,19 +18,30 @@ import { planRasterTiles } from '../../src/providers/raster/request-plan.ts';
 import { StreamWorkerPool } from './worker-pool.mjs';
 import { packetBytes, validatePacket } from './packet.mjs';
 import { clearPersistentPackets } from './indexed-cache.mjs';
+import { COLLISION } from '../../src/physics/terrain-physics.ts';
 
 const HTTP_LIMIT=256;
 const scheme=new MercatorCellScheme();
+function streamNotice(code){
+  switch(code){
+    case 'STREAM_HTTP_BUDGET': return 'Budget Mapbox atteint pour les nouvelles tuiles. Le terrain chargé reste accessible.';
+    case 'PROVIDER_AUTH': case 'ROAD_PROVIDER_AUTH': return 'Mapbox a refusé le chargement. Le terrain chargé reste accessible.';
+    case 'PROVIDER_RATE_LIMIT': case 'ROAD_RATE_LIMIT': return 'Mapbox limite temporairement les chargements. Le terrain chargé reste accessible.';
+    default: return code?'Une cellule reste indisponible. Le terrain chargé reste accessible.':'';
+  }
+}
 /** Owns one immutable source configuration; no fake player or world position.
  * All scene/physics commits happen at the beginning of a render frame. */
 export class StreamSession {
-  constructor(view,player,onChanged) {
+  constructor(view,player,onChanged,onNotice) {
     this.view=view;this.player=player;this.onChanged=onChanged;this.active=false;this.disposed=false;
-    this.layerPayloadBytes=()=>0;this.loaded=new Map();this.controllers=new Map();this.epoch=0;this.error=null;
+    this.onNotice=onNotice;this.lastNotice='';
+    this.layerPayloadBytes=()=>0;this.loaded=new Map();this.controllers=new Map();this.epoch=0;this.mapRevision=0;this.error=null;
+    this.imageSerial=1000000;this.imageFailures=new Set();
     this.events=new AbortController();
     this.panel=document.createElement('section');this.panel.className='stream-panel';
     this.panel.innerHTML=`<h2>Monde continu</h2>
-      <label>Fenêtre de chargement<select id="stream-radius"><option value="window" selected>3×3 + préchargement + recyclage</option><option value="normal">120 m visibles / 200 m retenus</option><option value="small">20 m / 35 m — test rapproché</option></select></label>
+      <label>Fenêtre de chargement<select id="stream-radius"><option value="window" selected>Par cellules + préchargement</option><option value="normal">120 m visibles / 200 m retenus</option><option value="small">20 m / 35 m — test rapproché</option></select></label>
       <label class="stream-check"><input type="checkbox" id="stream-cache" checked /> Cache local synthétique (16 Mio max.)</label>
       <label class="stream-check" id="stream-network-option" hidden><input type="checkbox" id="stream-network-consent" /> J’autorise jusqu’à 256 requêtes Mapbox supplémentaires.</label>
       <div class="stream-actions"><button id="stream-toggle" type="button" disabled>Activer le streaming</button><button id="stream-clear" type="button">Vider le cache</button></div>
@@ -41,93 +54,161 @@ export class StreamSession {
     this.$('stream-network-consent').addEventListener('change',()=>{if(this.active&&this.config.source==='mapbox'&&!this.$('stream-network-consent').checked)this.stop('STREAM_CONSENT_REVOKED');},{signal:this.events.signal});
     this.view.onBeforeFrame=dt=>this.update(dt);
     this.player.beforeRespawn=()=>{
-      if(this.sliding&&this.pinned?.size){this.present(this.pinned);this.nextSelection=0;}
+      if(!this.sliding||!this.pinned?.size)return;
+      if(this.windowSide===5){
+        const visible=this.visibleWindow(this.player.origin);
+        if(!this.present(visible,new Set([...this.pinned,...visible])))this.present(this.spawnShown,this.pinned);
+        this.nextSelection=0;
+        return;
+      }
+      const visible=this.windowSide===3?this.spawnShown:this.visibleWindow(this.player.origin);
+      if(!this.present(visible,this.pinned))this.present(this.spawnShown,this.pinned);
+      this.nextSelection=0;
     };
   }
   message(text){this.$('stream-status').textContent=text;}
   buttons(){
-    this.$('stream-toggle').disabled=!this.config||!this.player.player||this.player.loading;
+    this.$('stream-toggle').disabled=!this.config||this.config.staticPatch||!this.player.player||this.player.loading;
     this.$('stream-toggle').textContent=this.active?'Arrêter le streaming':'Activer le streaming';
     this.$('stream-radius').disabled=this.active;this.$('stream-cache').disabled=this.active;
   }
-  install(packets,textures,config,bootstrap=null) {
-    this.stop();this.sliding=false;this.recycling=null;this.plan=null;this.config=Object.freeze({...config});this.loaded.clear();
+  install(packets,textures,config,bootstrap=null,visibleKeys=null) {
+    this.stop();this.disposeImageryPool();this.mapRevision++;this.imageFlight=null;this.imageReady=null;
+    this.imageFailures.clear();this.imageryError=null;this.imageryInstalled=0;
+    this.httpCharged=this.httpActual=bootstrap?.httpActual||0;this.sourceCacheBytes=bootstrap?.sourceCacheBytes||0;
+    this.sliding=false;this.recycling=null;this.plan=null;this.config=Object.freeze({...config,imagery:config.source==='mapbox'&&config.imagery===true});this.loaded.clear();
     for(const packet of packets)this.loaded.set(streamCellKey(packet.id),{packet,
-      texture:textures?.get(`${packet.id.level}/${packet.id.x}/${packet.id.y}`)||null,evidence:[],attributions:[]});
+      texture:this.config.imagery?textures?.get(`${packet.id.level}/${packet.id.x}/${packet.id.y}`)||null:null,evidence:[],attributions:[]});
     if(bootstrap){
-      this.seedPool=bootstrap;
+      if(bootstrap.pool)this.seedPool=bootstrap;
       for(const bundle of bootstrap.bundles)this.loaded.set(streamCellKey(bundle.packet.id),bundle);
     }
+    for(const bundle of this.loaded.values()){
+      if(!this.config.imagery){bundle.texture=null;this.view.clearTexture(bundle.packet.id);}
+      if(bundle.landCover)this.view.applyLandCover(bundle.packet.id,bundle.landCover);
+    }
     // The small original spawn patch is pinned for safe respawn, with a fixed cap.
-    this.shown=new Set(this.loaded.keys());this.seen=new Set(this.shown);
-    this.pinned=new Set(this.loaded.keys());this.$('stream-network-option').hidden=config.source!=='mapbox';this.$('stream-network-consent').checked=false;this.error=null;this.buttons();this.report();
+    this.windowSide=config.windowSide??3;
+    this.shown=visibleKeys??new Set(this.loaded.keys());this.seen=new Set(this.shown);
+    this.spawnShown=this.shown;
+    this.pinned=new Set(this.loaded.keys());this.supported=this.pinned;
+    this.view.setVisibleCells([...this.shown].map(key=>this.loaded.get(key).packet.id));
+    this.$('stream-network-option').hidden=config.source!=='mapbox';this.$('stream-network-consent').checked=false;this.error=null;this.buttons();this.report();
+    if(config.staticPatch)this.message('Scène d’essai hors ligne. Déplacement limité à la zone chargée.');
   }
+  /** Affects only the optional imagery decoration of resident cells. */
+  setImageryEnabled(enabled){
+    if(!this.config||this.disposed)return false;
+    const requested=this.config.source==='mapbox'&&enabled===true;
+    if(this.config.imagery===requested)return requested;
+    this.config=Object.freeze({...this.config,imagery:requested});
+    this.imageFailures.clear();this.imageryError=null;
+    if(!requested){
+      this.imageFlight?.controller.abort();this.imageReady=null;
+      if(!this.imageFlight||this.imageFlight.pool!==this.imagePool)this.disposeImageryPool();
+      for(const [key,bundle] of this.loaded)if(bundle.texture){
+        this.view.clearTexture(bundle.packet.id);bundle.texture=null;
+        this.recycling?.resize(key,packetBytes(bundle)+this.layerPayloadBytes(key));
+      }
+    }
+    this.metricsDirty=true;this.report();return requested;
+  }
+  disposeImageryPool(){this.imagePool?.dispose();this.imagePool=null;}
   discardGround(){
-    this.stop();this.config=null;this.loaded.clear();this.shown?.clear();this.pinned?.clear();this.seen?.clear();
+    this.stop();this.disposeImageryPool();this.mapRevision++;this.imageFlight=null;this.config=null;this.loaded.clear();this.shown?.clear();this.pinned?.clear();this.supported?.clear();this.seen?.clear();
     this.recycling=null;this.plan=null;this.metricsDirty=false;this.buttons();this.report();
   }
   start() {
-    if(!this.config||!this.player.player||this.player.loading||this.disposed)return;
+    if(!this.config||this.config.staticPatch||!this.player.player||this.player.loading||this.disposed)return;
     if(this.config.source==='mapbox'&&!this.$('stream-network-consent').checked){this.message('Autorise explicitement le budget Mapbox avant de lancer le streaming.');return;}
     if(![16,32].includes(this.config.subdivisions)){this.message('Streaming limité à 16/32 subdivisions. Régénère la scène en 32.');return;}
     const radii=this.$('stream-radius').value==='small'?{physicsRadiusMeters:4,visibleRadiusMeters:20,retentionRadiusMeters:35}:{};
     const sliding=this.$('stream-radius').value==='window';
     const settings={...DEFAULT_STREAM,...radii,level:this.config.level},velocity=[0,0,0];
-    let recycling;
+    let recycling,plan;
     // Prepare and validate before changing the stopped session's presentation mode.
     // A rejected mode/capacity must not break the hidden spawn or active colliders.
     try{
       const position=this.player.player.state.ecefPosition;
-      const plan=sliding?selectSlidingWindow(position,velocity,this.config.level):selectStreamCells(position,velocity,settings);
+      plan=sliding?selectSlidingWindow(position,velocity,this.config.level,this.windowSide===5?5:3):selectStreamCells(position,velocity,settings);
       this.checkCapacity(plan);
-      recycling=new RecyclingIndex(64,sliding?32*1048576:64*1048576);
+      recycling=new RecyclingIndex(STREAM_LIMITS.maxCells,(sliding&&!this.config.wideWindow?32:64)*1048576);
       for(const [key,bundle] of this.loaded)recycling.insert(key,packetBytes(bundle)+this.layerPayloadBytes(key));
+      const triangleCapacity=this.config.wideWindow?STREAM_LIMITS.maxCells*COLLISION.maxStreamCellTriangles:COLLISION.maxTriangles;
+      this.player.physics.setCapacity(STREAM_LIMITS.maxCells,triangleCapacity);
     }catch(error){this.message(`${error.message} — choisis un niveau moins fin ou un rayon réduit.`);return;}
-    this.player.physics.setCapacity(STREAM_LIMITS.maxCells);
     this.sliding=sliding;this.settings=settings;this.velocity=velocity;this.recycling=recycling;
     if(!this.sliding){this.shown=new Set(this.loaded.keys());this.view.setVisibleCells([...this.loaded.values()].map(b=>b.packet.id));this.player.physics.setActiveCells(null);}
-    else this.player.physics.setActiveCells([...this.shown].map(k=>this.loaded.get(k).packet.id));
-    this.reused=0;this.windowSwitches=0;this.maxSwitchMs=0;this.waiting=false;this.plan=null;
+    else this.player.physics.setActiveCells([...this.supported].map(k=>this.loaded.get(k).packet.id));
+    this.reused=0;this.windowSwitches=0;this.maxSwitchMs=0;
+    this.waiting=sliding&&[...plan.activeKeys].some(key=>!this.loaded.has(key));this.plan=null;
     this.epoch++;this.active=true;this.error=null;this.nextSelection=0;this.lastReport=0;this.now=0;
     this.scheduler=new CellScheduler();this.cache=new WeightedLru(STREAM_LIMITS.cacheBytes,STREAM_LIMITS.cacheEntries);
     const seed=this.seedPool;this.seedPool=null;
     this.pool=seed?.pool||new StreamWorkerPool(this.config.source==='mapbox'?1:Math.max(1,Math.min(2,(navigator.hardwareConcurrency||2)-2)));
-    this.admission=null;this.imageFlight=null;this.imageReady=null;this.imageFailures=new Set();this.imageSerial=1000000;
-    this.imageryInstalled=0;this.maxStageMs={};this.maxCellWorkMs=0;this.currentCellWorkMs=0;
-    this.httpCharged=seed?.httpActual||0;this.httpActual=seed?.httpActual||0;this.diskHits=0;this.workerCompleted=0;this.evicted=0;
-    this.installed=0;this.peakCells=this.loaded.size;this.peakQueuedBytes=0;this.maxCommitMs=0;this.sourceCacheBytes=seed?.sourceCacheBytes||0;
+    this.admission=null;this.imageFlight?.controller.abort();
+    if(!this.imageFlight||this.imageFlight.pool!==this.imagePool)this.disposeImageryPool();
+    this.maxStageMs={};this.maxCellWorkMs=0;this.currentCellWorkMs=0;
+    this.diskHits=0;this.workerCompleted=0;this.evicted=0;
+    this.installed=0;this.peakCells=this.loaded.size;this.peakQueuedBytes=0;this.maxCommitMs=0;
     this.persistent=this.$('stream-cache').checked&&this.config.source==='synthetic';
     for(const [key,bundle] of this.loaded)this.scheduler.seed({key,id:bundle.packet.id,priority:0,distanceMeters:0,visible:true,physics:true});
-    this.message(this.config.source==='mapbox'?'Streaming Mapbox expérimental : budget 256 requêtes.':this.sliding?'Fenêtre 3×3 active : préparation des voisines.':'Streaming métrique synthétique actif.');
+    this.message(this.config.source==='mapbox'?'Streaming Mapbox expérimental : budget 256 requêtes.':this.sliding?'Préparation des cellules voisines.':'Streaming métrique synthétique actif.');
     this.buttons();this.report();
   }
-  select(position){return this.sliding?selectSlidingWindow(position,this.velocity,this.config.level):selectStreamCells(position,this.velocity,this.settings);}
-  protectedKeys(){return new Set([...(this.plan?.wanted||[]).map(i=>i.key),...this.shown,...this.pinned]);}
-  /** Commit only an entirely ready window. One synchronous render/physics switch. */
-  present(keys){
-    if([...keys].some(key=>!this.loaded.has(key)))return false;
-    if(keys.size===this.shown.size&&[...keys].every(k=>this.shown.has(k)))return true;
-    const start=performance.now(),ids=[...keys].map(k=>this.loaded.get(k).packet.id);
-    const previous=[...this.shown].map(k=>this.loaded.get(k).packet.id);
-    this.player.physics.setActiveCells(ids);
-    try{this.view.setVisibleCells(ids);}catch(error){this.player.physics.setActiveCells(previous);throw error;}
-    for(const key of keys)if(!this.shown.has(key)&&this.seen.has(key))this.reused++;
-    this.shown=new Set(keys);for(const key of keys)this.seen.add(key);
-    this.recycling?.touch(keys);this.windowSwitches++;this.metricsDirty=true;this.player.report();
+  select(position){return this.sliding?selectSlidingWindow(position,this.velocity,this.config.level,this.windowSide===5?5:3):selectStreamCells(position,this.velocity,this.settings);}
+  visibleWindow(position){
+    return new Set(terrainPatchCells(ecefToGeodetic(position),this.config.level,this.windowSide,true).map(streamCellKey));
+  }
+  setWindowSide(side){
+    if(!this.config||this.config.profile==='district'||(![1,2,3].includes(side)&&(side!==5||!this.config.wideWindow)))return;
+    this.windowSide=side;
+    this.config=Object.freeze({...this.config,windowSide:side});
+    this.nextSelection=0;
+    this.metricsDirty=true;
+    if(this.active&&this.sliding&&this.player.player)this.followPlayerWindow();
+  }
+  followPlayerWindow(){
+    if(!this.active||!this.sliding||!this.player.player)return;
+    if(this.windowSide>=3)return;
+    // Keep the capsule supported on both sides of a seam, while advancing the
+    // displayed window in the same frame as the player's interpolated pose.
+    const position=(this.player.active?this.player.lastPose?.footEcef:null)??this.player.player.state.ecefPosition;
+    this.present(this.visibleWindow(position),this.supported);
+  }
+  protectedKeys(){return new Set([...(this.plan?.wanted||[]).map(i=>i.key),...this.shown,...this.supported,...this.pinned]);}
+  /** Commit a complete visible window and its collision support together. */
+  present(keys,support=keys){
+    if([...support].some(key=>!this.loaded.has(key))||[...keys].some(key=>!support.has(key)))return false;
+    const sameView=keys.size===this.shown.size&&[...keys].every(k=>this.shown.has(k));
+    const sameSupport=support.size===this.supported.size&&[...support].every(k=>this.supported.has(k));
+    if(sameView&&sameSupport)return true;
+    const start=performance.now(),ids=set=>[...set].map(k=>this.loaded.get(k).packet.id);
+    if(!sameSupport)this.player.physics.setActiveCells(ids(support));
+    try{if(!sameView)this.view.setVisibleCells(ids(keys));}catch(error){if(!sameSupport)this.player.physics.setActiveCells(ids(this.supported));throw error;}
+    this.supported=support;
+    if(!sameView){
+      for(const key of keys)if(!this.shown.has(key)&&this.seen.has(key))this.reused++;
+      this.shown=keys;for(const key of keys)this.seen.add(key);
+      this.windowSwitches++;
+    }
+    this.recycling?.touch(support);this.metricsDirty=true;this.player.report();
     this.maxSwitchMs=Math.max(this.maxSwitchMs,performance.now()-start);return true;
   }
   trimRecycled(reservedBytes=0,reservedCells=0){
     const key=this.recycling.victim(this.protectedKeys(),reservedBytes,reservedCells);
-    if(key&&this.scheduler.evictRetained(key))this.evict([key]);
+    if(!key||!this.scheduler.evictRetained(key))return false;
+    this.evict([key]);return true;
   }
   checkCapacity(plan){if(new Set([...plan.wanted.map(i=>i.key),...this.pinned]).size>STREAM_LIMITS.maxCells)throw new Error('STREAM_RESIDENCY_BUDGET');}
   stop(reason=null) {
     this.epoch++;this.active=false;
     this.admission?.cancel();this.admission=null;
-    this.imageFlight?.controller.abort();this.imageFlight=null;this.imageReady=null;
+    this.imageFlight?.controller.abort();this.imageReady=null;
     for(const controller of this.controllers.values())controller.abort();this.controllers.clear();
     this.pool?.dispose();this.seedPool?.pool.dispose();this.seedPool=null;this.scheduler?.dispose();this.cache?.clear();
-    if(reason){this.error=reason;this.message(`Streaming arrêté : ${reason}. Terrain déjà chargé conservé.`);}
+    this.error=reason;
+    if(reason)this.message(`Streaming arrêté : ${reason}. Terrain déjà chargé conservé.`);
     else this.message('Streaming arrêté. Terrain déjà chargé conservé.');
     this.buttons();this.report();
   }
@@ -142,38 +223,43 @@ export class StreamSession {
       if(this.imageFlight?.key===key)this.imageFlight.controller.abort();
       this.imageFailures?.delete(key);
       const value=this.loaded.get(key);this.view.removeCell(value.packet.id);this.loaded.delete(key);
+      value.texture=null;
       this.cache.set(key,value,packetBytes(value));this.recycling?.delete(key);this.seen?.delete(key);this.shown?.delete(key);this.evicted++;}
     this.metricsDirty=true;
   }
   dispatch(job) {
-    const {ticket,interest}=job,epoch=this.epoch;
+    const {ticket,interest}=job,epoch=this.epoch,revision=this.mapRevision;
     const cached=this.cache.take(ticket.key);
     if(cached){this.scheduler.complete(ticket,cached,packetBytes(cached));return;}
     let grant=0;
     if(this.config.source==='mapbox') {
       const dem=planRasterTiles([interest.id],Math.min(interest.id.level,15),256,this.config.subdivisions,1);
       grant=Math.min((this.config.engineering||this.config.hydro)?128:2*(dem.length+1),HTTP_LIMIT-this.httpCharged);
-      if(grant<=0){this.stop('STREAM_HTTP_BUDGET');return;}
+      // A resident source region can still generate cells with a zero grant.
+      // The worker checks the grant before each actual HTTP attempt.
       this.httpCharged+=grant; // Reserve worst case BEFORE starting network work.
     }
     const controller=new AbortController();this.controllers.set(ticket.revision,controller);
     const input={...this.config,id:interest.id,persistent:this.persistent,httpGrant:grant,layer:'terrain'};
     const account=attempts=>{
       // On crash/termination, retain the whole reservation: never reset a hidden quota.
-      if(Number.isInteger(attempts)&&attempts>=0&&attempts<=grant){this.httpCharged-=grant-attempts;this.httpActual+=attempts;}
+      if(revision===this.mapRevision&&Number.isInteger(attempts)&&attempts>=0&&attempts<=grant){this.httpCharged-=grant-attempts;this.httpActual+=attempts;}
     };
     this.pool.run(ticket,input,controller.signal).then(result=>{
-      if(epoch!==this.epoch||this.disposed)return;
-      account(result.attempts);this.workerCompleted++;if(result.cacheHit)this.diskHits++;
+      account(result.attempts);if(epoch!==this.epoch||this.disposed)return;
+      this.workerCompleted++;if(result.cacheHit)this.diskHits++;
       this.sourceCacheBytes=result.sourceCacheBytes;
       validatePacket(result.bundle,input);
-      this.scheduler.complete(ticket,result.bundle,packetBytes(result.bundle));
+      const bytes=packetBytes(result.bundle);
+      if(!this.scheduler.complete(ticket,result.bundle,bytes)&&input.source==='mapbox')this.cache.set(ticket.key,result.bundle,bytes);
       this.peakQueuedBytes=Math.max(this.peakQueuedBytes,this.scheduler.queuedBytes);
     }).catch(error=>{
-      if(epoch!==this.epoch||this.disposed)return;
-      account(error.attempts);
-      const code=error.message;this.scheduler.fail(ticket,code,this.now,!code.startsWith('ROAD_')&&!code.startsWith('HYDRO_')&&!['ABORTED','PROVIDER_AUTH','PROVIDER_NOT_FOUND','STREAM_HTTP_BUDGET'].includes(code));
-      if(['PROVIDER_AUTH','ROAD_PROVIDER_AUTH','STREAM_HTTP_BUDGET'].includes(code))this.stop(code);
+      account(error.attempts);if(epoch!==this.epoch||this.disposed)return;
+      const code=error.message, retryable=code==='ROAD_NETWORK_OR_CORS'||
+        (code==='STREAM_HTTP_BUDGET'&&this.httpCharged<HTTP_LIMIT)||
+        !code.startsWith('ROAD_')&&!code.startsWith('HYDRO_')&&!['ABORTED','PROVIDER_AUTH','PROVIDER_NOT_FOUND','STREAM_HTTP_BUDGET'].includes(code);
+      this.scheduler.fail(ticket,code,this.now,retryable);
+      if(['PROVIDER_AUTH','ROAD_PROVIDER_AUTH'].includes(code))this.stop(code);
     }).finally(()=>{if(epoch===this.epoch)this.controllers.delete(ticket.revision);});
   }
   measureStage(stage,ms){
@@ -181,55 +267,77 @@ export class StreamSession {
     this.maxStageMs[stage]=Math.max(this.maxStageMs[stage]||0,ms);
     this.maxCommitMs=Math.max(this.maxCommitMs,ms);this.currentCellWorkMs+=ms;
   }
-  /** One low-priority image job at a time, sharing workers and the SAME HTTP
-   * quota with terrain. A slow image never blocks terrain admission. */
+  /** One optional, low-priority image job at a time with terrain's HTTP quota. */
   updateImagery(){
-    if(this.config.source!=='mapbox')return;
+    if(!this.config?.imagery)return;
     if(this.imageReady){
       const result=this.imageReady;this.imageReady=null;
       const bundle=this.loaded.get(result.key);
-      if(bundle!==result.bundle||bundle.texture)return;
+      if(bundle!==result.bundle||bundle.texture||!this.shown.has(result.key))return;
       const next={...bundle,texture:result.texture};
       try{
         validatePacket(next,{...this.config,id:bundle.packet.id});
         const bytes=packetBytes(next),extra=bytes-packetBytes(bundle);
-        if(!this.recycling.fits(extra,0)){this.trimRecycled(extra,0);this.imageReady=result;return;}
+        if(this.recycling&&!this.recycling.fits(extra,0)){
+          if(this.active&&this.trimRecycled(extra,0)){this.imageReady=result;return;}
+          throw new Error('STREAM_IMAGERY_RESIDENCY_BUDGET');
+        }
         const start=performance.now();this.view.applyTexture(bundle.packet.id,result.texture);
-        this.recycling.resize(result.key,bytes+this.layerPayloadBytes(result.key));bundle.texture=result.texture;
+        this.recycling?.resize(result.key,bytes+this.layerPayloadBytes(result.key));bundle.texture=result.texture;
         this.imageryInstalled++;this.metricsDirty=true;this.pendingAttributions=result.attributions;
         this.measureStage('imagery',performance.now()-start);
-      }catch{this.imageFailures.add(result.key);this.error='STREAM_IMAGERY_ERROR';}
+      }catch(error){
+        this.view.clearTexture(bundle.packet.id);this.imageFailures.add(result.key);
+        this.imageryError=error.message==='STREAM_IMAGERY_RESIDENCY_BUDGET'?error.message:'STREAM_IMAGERY_ERROR';
+      }
+      if(!this.active)this.report();
       return;
     }
-    if(this.imageFlight||this.pool.available<1||this.scheduler.queuedBytes+this.scheduler.reservedBytes+STREAM_LIMITS.reservedCellBytes>STREAM_LIMITS.maxQueuedBytes)return;
-    const interest=[...this.plan.wanted].sort((a,b)=>Number(this.shown.has(b.key))-Number(this.shown.has(a.key))||a.priority-b.priority)
-      .find(i=>this.loaded.has(i.key)&&!this.loaded.get(i.key).texture&&!this.imageFailures.has(i.key));
+    if(this.imageFlight||this.imageryError==='PROVIDER_AUTH'||this.imageryError==='STREAM_HTTP_BUDGET')return;
+    if(this.active&&(this.pool.available<1||this.scheduler.snapshot().states.QUEUED>0||
+      this.scheduler.queuedBytes+this.scheduler.reservedBytes+STREAM_LIMITS.reservedCellBytes>STREAM_LIMITS.maxQueuedBytes))return;
+    const wanted=this.active?this.plan.wanted:[...this.shown].map(key=>({key,id:this.loaded.get(key)?.packet.id,priority:0}));
+    const interest=[...wanted].sort((a,b)=>a.priority-b.priority)
+      .find(i=>this.shown.has(i.key)&&this.loaded.has(i.key)&&!this.loaded.get(i.key).texture&&!this.imageFailures.has(i.key));
     if(!interest)return;
-    const bundle=this.loaded.get(interest.key),epoch=this.epoch;
+    const bundle=this.loaded.get(interest.key),revision=this.mapRevision;
     const tiles=planRasterTiles([interest.id],Math.min(interest.id.level,18),256,256,1);
     const grant=Math.min(2*(tiles.length+1),HTTP_LIMIT-this.httpCharged);
-    if(grant<=0){this.stop('STREAM_HTTP_BUDGET');return;}
+    if(grant<=0){this.imageryError='STREAM_HTTP_BUDGET';this.report();return;}
+    const pool=this.active?this.pool:(this.imagePool??=new StreamWorkerPool(1));
     this.httpCharged+=grant;
     const controller=new AbortController(),ticket={key:`imagery:${interest.key}`,revision:++this.imageSerial};
-    const flight={key:interest.key,controller};this.imageFlight=flight;
+    const flight={key:interest.key,controller,pool};this.imageFlight=flight;
     const account=attempts=>{if(Number.isSafeInteger(attempts)&&attempts>=0&&attempts<=grant){this.httpCharged-=grant-attempts;this.httpActual+=attempts;}};
-    this.pool.run(ticket,{...this.config,id:interest.id,layer:'imagery',persistent:false,httpGrant:grant},controller.signal).then(result=>{
-      if(epoch!==this.epoch||this.disposed)return;
-      account(result.attempts);this.sourceCacheBytes=result.sourceCacheBytes;
-      if(!controller.signal.aborted&&this.loaded.get(interest.key)===bundle)
+    pool.run(ticket,{...this.config,id:interest.id,subdivisions:bundle.packet.subdivisions===16?16:32,
+      layer:'imagery',persistent:false,httpGrant:grant},controller.signal).then(result=>{
+      if(revision!==this.mapRevision||this.disposed)return;
+      account(result.attempts);
+      if(pool===this.pool)this.sourceCacheBytes=result.sourceCacheBytes;
+      if(this.config?.imagery&&!controller.signal.aborted&&this.loaded.get(interest.key)===bundle)
         this.imageReady={key:interest.key,bundle,texture:result.texture,attributions:result.attributions};
     }).catch(error=>{
-      if(epoch!==this.epoch||this.disposed)return;
+      if(revision!==this.mapRevision||this.disposed)return;
       account(error.attempts);
-      if(error.message!=='ABORTED')this.imageFailures.add(interest.key);
-      if(['PROVIDER_AUTH','STREAM_HTTP_BUDGET'].includes(error.message))this.stop(error.message);
-    }).finally(()=>{if(this.imageFlight===flight)this.imageFlight=null;});
+      if(this.config?.imagery&&!controller.signal.aborted&&error.message!=='ABORTED'){
+        this.imageFailures.add(interest.key);this.imageryError=error.message;
+      }
+    }).finally(()=>{
+      if(this.imageFlight!==flight)return;
+      this.imageFlight=null;
+      if(pool===this.imagePool&&(!this.config?.imagery||this.active))this.disposeImageryPool();
+      this.report();
+    });
   }
   update(dt) {
-    this.buttons();
-    if(!this.active||this.disposed||document.hidden||this.player.loading||!this.player.player)return;
+    this.buttons();this.didGpuWork=false;
+    if(this.disposed||document.hidden||this.player.loading)return;
+    if(!this.active||!this.player.player){
+      if(this.config?.imagery){this.maxStageMs??={};this.maxCommitMs??=0;this.currentCellWorkMs=0;this.updateImagery();}
+      return;
+    }
     this.now+=Math.min(Math.max(dt,0),.1)*1000;
-    const frameStart=performance.now();this.didGpuWork=false;
+    const frameStart=performance.now();
     try {
       const state=this.player.player.state;
       // Exponential velocity filter; one authoritative player's ECEF velocity.
@@ -240,7 +348,9 @@ export class StreamSession {
         // In window mode, residency is bounded by LRU/count/bytes, not distance.
         const plan=this.sliding?{...this.plan,retained:new Set([...this.plan.retained,...this.loaded.keys()])}:this.plan;
         const actions=this.scheduler.reconcile(plan,this.pinned);
-        for(const ticket of actions.cancel)this.controllers.get(ticket.revision)?.abort();
+        // Finishing an obsolete provider job keeps its data and request count.
+        // Killing it can charge the entire reservation and discard the warm worker cache.
+        if(this.config.source!=='mapbox')for(const ticket of actions.cancel)this.controllers.get(ticket.revision)?.abort();
         this.evict(actions.evict);
       }
       // Cooperative validation, mesh creation, shader compilation and upload
@@ -261,13 +371,13 @@ export class StreamSession {
           if(this.loaded.size<STREAM_LIMITS.maxCells&&this.recycling.fits(packetBytes(ready.value))){
             try{
               if(!this.admission){
-                if(ready.value.hydro)admitHydroCohort(ready.value,[...this.loaded.values()]);
+                if(ready.value.hydro)admitHydroCohort(ready.value,[...this.loaded.values()],this.config);
                 if(ready.value.engineering){
                   assertReadSetsCompatible(ready.value.engineering.readSet,[...this.loaded.values()].map(b=>b.engineering?.readSet||[]));
                   const revisions=new Map([...this.loaded.values()].flatMap(b=>(b.engineering?.regions||[]).map(r=>[r.regionKey,r.sourceRevision])));
                   if(ready.value.engineering.regions.some(r=>revisions.has(r.regionKey)&&revisions.get(r.regionKey)!==r.sourceRevision))throw new Error('ROAD_ENGINEERING_SOURCE_REVISION_CONFLICT');
                   const resident=[...this.loaded.values()].reduce((n,b)=>n+(b.roadSurface?roadSurfaceBytes(b.roadSurface):0),0);
-                  if(resident+roadSurfaceBytes(ready.value.roadSurface)>ROAD_SURFACE_LIMITS.residentBytes){
+                  if(!ready.value.hydro&&resident+roadSurfaceBytes(ready.value.roadSurface)>ROAD_SURFACE_LIMITS.residentBytes){
                     const protect=this.protectedKeys(),victim=[...this.loaded.keys()].find(k=>!protect.has(k));
                     if(victim&&this.scheduler.evictRetained(victim)){this.evict([victim]);return;}
                     throw new Error('ROAD_SURFACE_RESIDENCY_BUDGET');
@@ -283,8 +393,9 @@ export class StreamSession {
                 const neighbors=scheme.getNeighbors(bundle.packet.id).map(id=>this.loaded.get(streamCellKey(id))?.packet).filter(Boolean);
                 const seams=measureTerrainSeams([bundle.packet,...neighbors],this.player.player.frame,{allowSourceSnapshots:true});
                 if(seams.mismatchedKeys||seams.maxGapMeters>.001||seams.maxNormalDelta>.001)throw new Error('STREAM_SEAM_MISMATCH');
-                if(bundle.hydro)admitHydroCohort(bundle,[...this.loaded.values()]);
-                this.player.physics.syncPackets(next,new Map([[bundle.packet,bundle.colliderIndex]]));
+                if(bundle.hydro)admitHydroCohort(bundle,[...this.loaded.values()],this.config);
+                const walkable=bundle.streetIndex?new Map([[bundle.packet,bundle.streetIndex]]):undefined;
+                this.player.physics.syncPackets(next,new Map([[bundle.packet,bundle.colliderIndex]]),walkable);
                 this.loaded.set(ready.ticket.key,bundle);this.recycling.insert(ready.ticket.key,packetBytes(bundle));
                 this.scheduler.installed(ready.ticket);this.installed++;
                 this.admission.finish();this.admission=null;
@@ -302,17 +413,26 @@ export class StreamSession {
         }
       }
       if(this.sliding){
-        this.waiting=!this.present(this.plan.activeKeys);
+        const displayPosition=(this.player.active?this.player.lastPose?.footEcef:null)??state.ecefPosition;
+        const visible=this.windowSide>=3?this.plan.activeKeys:this.visibleWindow(displayPosition);
+        this.waiting=!this.present(visible,this.plan.activeKeys);
+        const blocked=this.waiting&&this.windowSide===5&&this.scheduler.terminalFailure(this.plan.activeKeys);
+        if(this.waiting&&this.windowSide===5&&(this.shown.size<9||blocked)){
+          const center=this.plan.wanted[0].id;
+          const inner=new Set(cellWindow(center).map(streamCellKey));
+          if(this.shown.size<inner.size||blocked)this.present(inner);
+        }
         this.trimRecycled();
       }
       // Generation may not outrun the small byte-bounded CPU-ready/upload queue.
       for(let i=0;i<2&&this.pool.available>0&&this.active;i++){
         const imageReservation=(this.imageFlight||this.imageReady)?STREAM_LIMITS.reservedCellBytes:0;
         if(this.scheduler.queuedBytes+this.scheduler.reservedBytes+imageReservation+STREAM_LIMITS.reservedCellBytes>STREAM_LIMITS.maxQueuedBytes)break;
+        if(this.config.source==='mapbox'&&this.imageFlight&&this.httpCharged>=HTTP_LIMIT)break;
         const job=this.scheduler.next(this.now);if(!job)break;this.dispatch(job);
       }
       if(this.active){
-        if(this.imageFlight && (!this.plan.wanted.some(i=>i.key===this.imageFlight.key) || this.scheduler.snapshot().states.QUEUED>0))this.imageFlight.controller.abort();
+        if(this.imageFlight&&(!this.shown.has(this.imageFlight.key)||this.scheduler.snapshot().states.QUEUED>0))this.imageFlight.controller.abort();
         if(!this.admission&&!this.didGpuWork&&performance.now()<deadline)this.updateImagery();
       }
       if(this.now-this.lastReport>200){this.report();this.lastReport=this.now;}
@@ -325,7 +445,7 @@ export class StreamSession {
       this.onChanged(values.map(v=>v.packet),this.pendingAttributions);this.pendingAttributions=null;this.metricsDirty=false;
     }
     const summary={active:this.active,source:this.config?.source,epoch:this.epoch,settings:this.settings,
-      mode:this.sliding?'sliding-3x3':'metric-radius',shownKeys:[...(this.shown||[])],
+      mode:this.sliding?`sliding-${this.windowSide}x${this.windowSide}`:'metric-radius',shownKeys:[...(this.shown||[])],
       activeKeys:[...(this.plan?.activeKeys||[])],prefetchKeys:[...(this.plan?.prefetchKeys||[])],
       recycledKeys:[...this.loaded.keys()].filter(k=>!this.shown?.has(k)&&!this.plan?.wanted.some(i=>i.key===k)&&!this.pinned?.has(k)),
       reused:this.reused||0,windowSwitches:this.windowSwitches||0,waitingForWindow:this.waiting||false,
@@ -334,7 +454,9 @@ export class StreamSession {
       mainThreadBvhBuildCount:this.player.physics?.mainThreadBvhBuildCount||0,
       preparedBvhAdoptions:this.player.physics?.preparedBvhAdoptions||0,
       admissionStage:this.admission?.stage||null,maxStageMs:this.maxStageMs||{},maxCellWorkMs:this.maxCellWorkMs||0,
-      imageryInstalled:this.imageryInstalled||0,imageryPending:!!(this.imageFlight||this.imageReady),
+      imageryEnabled:this.config?.imagery===true,imageryInstalled:this.imageryInstalled||0,
+      imageryCells:[...this.loaded.values()].filter(bundle=>bundle.texture).length,imageryError:this.imageryError||null,
+      imageryPending:!!(this.imageFlight||this.imageReady),
       imageryReservationBytes:(this.imageFlight||this.imageReady)?STREAM_LIMITS.reservedCellBytes:0,
       error:this.error,installed:this.installed||0,evicted:this.evicted||0,workerCompleted:this.workerCompleted||0,
       workers:this.pool?{created:this.pool.created,terminated:this.pool.terminated,available:this.pool.available}:null,
@@ -352,6 +474,7 @@ export class StreamSession {
       maxWaterAboveRawTerrainMeters:b.hydro.maxWaterAboveRawTerrainMeters,levelAuthority:b.hydro.levelAuthority,
       waterTriangles:b.water.triangleCount,waterLevelMin:b.water.minLevelMeters,waterLevelMax:b.water.maxLevelMeters,
       certificate:b.hydro.certificate,deferredStructures:b.hydro.deferredStructures,
+      shoreWalls:b.hydro.shoreWalls,shoreContactGapMeters:b.hydro.shoreContactGapMeters,
       terrainSourceId:b.packet.sourceId,waterTerrainSourceId:b.water.terrainSourceId,
       colliderPrepared:!!b.collider,waterGeometryId:this.view.findCell(b.packet.id)?.waterSurface?.geometry.uuid||null}));
     const maxima=hydroCells.map(c=>c.certificate.maxTerrainAboveWaterMeters).filter(v=>v!==null);
@@ -374,6 +497,12 @@ export class StreamSession {
       sameTerrainAndCollider:true,waterCollider:false,renderLiftMeters:0};
     let hydroPanel=this.panel.querySelector('#hydro-status');
     if(this.config?.hydro&&!hydroPanel){hydroPanel=document.createElement('pre');hydroPanel.id='hydro-status';hydroPanel.className='footnote';hydroPanel.style.whiteSpace='pre-wrap';this.panel.append(hydroPanel);}
+    if(hydroPanel){
+      const visible=hydroCells.filter(c=>c.visible);
+      hydroPanel.dataset.quaySegments=String(visible.reduce((sum,c)=>sum+c.shoreWalls,0));
+      hydroPanel.dataset.shoreContactGapMeters=String(Math.max(0,...visible.map(c=>c.shoreContactGapMeters)));
+      hydroPanel.dataset.shoreProjectionMeters=String(Math.max(0,...visible.map(c=>c.certificate.maxBankContactWidthMeters??0)));
+    }
     if(hydroPanel){hydroPanel.hidden=!this.config?.hydro;const h=window.__ZERANA_HYDRO_DEBUG__;hydroPanel.textContent=`HYDRO · PREVIEW / DATUM NON RÉSOLU\nRégions : ${[...new Set(hydroCells.map(c=>c.region))].join(', ')}\nTypes : ${[...new Set(hydroCells.flatMap(c=>c.kinds))].join(', ')}\nClearance artificielle : 0,25 / 0,50 m\nRaccord extérieur : 4 m + 6 m de transition\nConflit max terrain/eau : ${h.maxTerrainAboveWaterMeters===null?'aucune eau':h.maxTerrainAboveWaterMeters.toFixed(6)+' m'}\nEau au-dessus du DEM brut (max) : ${h.maxWaterAboveRawTerrainMeters===null?'aucune eau':h.maxWaterAboveRawTerrainMeters.toFixed(3)+' m'}\nColonne eau/sol aménagé (max) : ${h.maxWaterAboveConditionedTerrainMeters===null?'aucune eau':h.maxWaterAboveConditionedTerrainMeters.toFixed(3)+' m'}\nÉchantillons abaissés : ${h.modifiedSamples}\nVersions : ${hydroCells.map(c=>c.revision.slice(0,12)).filter((v,i,a)=>a.indexOf(v)===i).join(', ')}\nReadsets complets : __ZERANA_HYDRO_DEBUG__\nStructures différées : ${Math.max(0,...hydroCells.map(c=>c.deferredStructures))}\nTerrain rendu et collider : même maillage`;}
     const engineered=[...this.loaded].filter(([,b])=>b.engineering);
     window.__ZERANA_REAL_ENGINEERING_DEBUG__={active:this.config?.engineering===true,
@@ -389,8 +518,11 @@ export class StreamSession {
       ['Cache mémoire',`${(summary.cacheBytes/1048576).toFixed(2)} Mio`],['Cache disque : hits',summary.diskHits],
       ['Requêtes Mapbox',`${summary.httpActual} / ${HTTP_LIMIT}`],['Étape d’intégration max.',`${summary.maxCommitMs.toFixed(1)} ms`]];
     this.$('stream-metrics').replaceChildren(...rows.flatMap(([key,value])=>{const a=document.createElement('dt'),b=document.createElement('dd');a.textContent=key;b.textContent=String(value);return[a,b];}));
-    if(this.active&&this.sliding&&!summary.scheduler?.errors.length)this.message(this.waiting?'Préparation de la fenêtre suivante ; terrain précédent conservé.':'Fenêtre 3×3 prête. Les cellules quittées restent en recyclage.');
+    const blocked=this.active?this.waiting&&this.plan?.activeKeys&&this.scheduler.terminalFailure(this.plan.activeKeys):this.error;
+    const notice=streamNotice(blocked);
+    if(notice!==this.lastNotice){this.lastNotice=notice;this.onNotice?.(notice);}
+    if(this.active&&this.sliding&&!summary.scheduler?.errors.length)this.message(this.waiting?'Préparation de la fenêtre suivante ; terrain précédent conservé.':`Fenêtre ${this.windowSide}×${this.windowSide} prête. Les cellules quittées restent en recyclage.`);
     if(this.active&&summary.scheduler?.errors.length)this.message(`Chargements en erreur : ${summary.scheduler.errors.join(', ')}. Le sol valide est conservé.`);
   }
-  dispose(){this.stop();this.disposed=true;this.loaded.clear();this.seen?.clear();this.events.abort();this.view.onBeforeFrame=null;this.player.beforeRespawn=null;this.panel.remove();window.__ZERANA_STREAM_DEBUG__={disposed:true};window.__ZERANA_REAL_ENGINEERING_DEBUG__={disposed:true};window.__ZERANA_HYDRO_DEBUG__={disposed:true};delete window.__ZERANA_HYDRO_VIEW_PROBE__;}
+  dispose(){this.stop();this.disposed=true;this.disposeImageryPool();this.imageFlight=null;this.loaded.clear();this.seen?.clear();this.events.abort();this.view.onBeforeFrame=null;this.player.beforeRespawn=null;this.panel.remove();window.__ZERANA_STREAM_DEBUG__={disposed:true};window.__ZERANA_REAL_ENGINEERING_DEBUG__={disposed:true};window.__ZERANA_HYDRO_DEBUG__={disposed:true};delete window.__ZERANA_HYDRO_VIEW_PROBE__;}
 }

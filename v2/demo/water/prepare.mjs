@@ -1,14 +1,123 @@
 import earcut from 'earcut';
 import { WATER_LIMITS as L } from '../../src/generation/water/model.ts';
-import { bounds,area2,intersect,rectangle,overlaps } from '../../src/generation/water/geometry.ts';
-import { fraction,value,sub,mul,add,div,compare } from '../../src/generation/roads/exact.ts';
+import { bounds,area2,intersect,rectangle,overlaps,cross } from '../../src/generation/water/geometry.ts';
+import { ZERO,ONE,fraction,value,sub,mul,add,div,compare,interpolate,key as fractionKey } from '../../src/generation/roads/exact.ts';
 import { pointInRing } from '../../src/generation/environment/kernel.ts';
+import { canonicalBasinRings } from '../../src/generation/hydro/profiles.ts';
+import { metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
+import { stitchPondOutlines } from './stitch-pond.mjs';
 
 const WIDTH={RIVER:6,CANAL:4,STREAM:1.5,DRAIN:1,DITCH:.8};
 function inside(rings,p){return pointInRing(p,rings[0])!=='outside'&&rings.slice(1).every(r=>pointInRing(p,r)==='outside');}
+
+function contained(b,core) {
+  return compare(b.west,core.west)>0&&compare(b.east,core.east)<0&&
+    compare(b.north,core.north)>0&&compare(b.south,core.south)<0;
+}
+
+// Through-flow requires two bank crossings on one continuous path.
+// Touches and coinciding segments leave the inside state unchanged.
+function crossesBothBanks(path,ring,spend) {
+  let previous=null, crossings=0;
+  for(let i=1;i<path.length;i++) {
+    const a=path[i-1],b=path[i],taps=new Map([['0',ZERO],['1',ONE]]);
+    for(let j=0;j<ring.length;j++) {
+      if(!spend())return true; // Unresolved topology keeps the variable profile.
+      const c=ring[j],d=ring[(j+1)%ring.length];
+      const x=cross(c,d,a),y=cross(c,d,b),p=cross(a,b,c),q=cross(a,b,d);
+      if(x.n>0n&&y.n>0n||x.n<0n&&y.n<0n||p.n>0n&&q.n>0n||p.n<0n&&q.n<0n||compare(x,y)===0)continue;
+      const at=div(x,sub(x,y));
+      if(compare(at,ZERO)>0&&compare(at,ONE)<0)taps.set(fractionKey(at),at);
+    }
+    const cuts=[...taps.values()].sort(compare);
+    for(let j=1;j<cuts.length;j++) {
+      if(!spend(ring.length))return true;
+      const next=pointInRing(interpolate(a,b,div(add(cuts[j-1],cuts[j]),fraction(2))),ring);
+      if(next==='boundary')continue;
+      if(previous&&previous!==next&&++crossings===2)return true;
+      previous=next;
+    }
+  }
+  return false;
+}
+
+function permitsStandingWater(rings,lines) {
+  const ring=rings[0], b=bounds(ring), north=value(b.north),south=value(b.south);
+  const metric=metricFactors((north+south)/2), width=(value(b.east)-value(b.west))*metric[0],depth=(south-north)*metric[1];
+  const aspect=Math.max(width,depth)/Math.min(width,depth);
+  const area=value(area2(ring))*metric[0]*metric[1]/2;
+  // A wide, compact impoundment may carry the narrow mapped stream which
+  // supplies and drains it. A river/canal or elongated channel stays flowing.
+  const compact=Math.min(width,depth)>=20&&Math.max(width,depth)<=300&&aspect<=2.5&&area>=width*depth*.35;
+  let remaining=L.maxOperations;
+  const spend=(n=1)=>(remaining-=n)>=0;
+  for(const line of lines) {
+    const kind=line.attributes.water;
+    if(!WIDTH[kind]||line.attributes.intermittent||!overlaps(line.bounds,b)||compact&&kind==='STREAM')continue;
+    if(line.paths.some(path=>crossesBothBanks(path,ring,spend)))return false;
+  }
+  return true;
+}
+
+function completeCopies(group) {
+  const { b, tile }=group[0],n=2**tile.z;
+  if(group.some(p=>contained(p.b,p.tile.core)))return true;
+  const west=value(b.west)*n,east=value(b.east)*n,north=value(b.north)*n,south=value(b.south)*n;
+  if(west<=0||east>=n||north<=0||south>=n||[west,east,north,south].some(Number.isInteger))return false;
+  const spanX=Math.floor(east)-Math.floor(west),spanY=Math.floor(south)-Math.floor(north);
+  if(spanX+spanY!==1)return false;
+  const voters=new Set(group.map(p=>`${p.tile.x}/${p.tile.y}`));
+  return voters.has(`${Math.floor(west)}/${Math.floor(north)}`)&&voters.has(`${Math.floor(east)}/${Math.floor(south)}`);
+}
+
+/** Reconcile only a complete contour or one unambiguous join of two neighbouring
+ * source-core fragments. Tile-local rendering still clips the shared outline. */
+export function prepareHydroWaterGeometries(tiles) {
+  const lines=tiles.flatMap(tile=>tile.features.filter(f=>f.attributes.layer==='waterway'));
+  const groups=new Map(),byTile=new Map(),stood=new Map(),partners=new Map();
+  for(const tile of tiles) {
+    const bodies=[];
+    byTile.set(`${tile.x}/${tile.y}`,bodies);
+    for(const shape of tile.features)if(shape.attributes.layer==='water')for(const [i,rings] of shape.polygons.entries()) {
+      const b=bounds(rings[0]);
+      if(!overlaps(b,tile.core))continue;
+      const body={tile,rings,b,key:`${shape.key}/polygon/${i}`};
+      const identity=canonicalBasinRings(rings).key;
+      const members=groups.get(identity)||[];
+      members.push(body);groups.set(identity,members);bodies.push(body);
+    }
+  }
+  for(const group of groups.values())if(completeCopies(group)&&permitsStandingWater(group[0].rings,lines)) {
+    const {rings}=canonicalBasinRings(group[0].rings);
+    for(const p of group)stood.set(p.key,rings);
+  }
+  const record=(k,other,rings)=>{const found=partners.get(k)||[];found.push({other,rings});partners.set(k,found);};
+  let comparisons=0;
+  for(const tile of tiles)for(const [x,y] of [[tile.x+1,tile.y],[tile.x,tile.y+1]]) {
+    const local=byTile.get(`${tile.x}/${tile.y}`),adjacent=byTile.get(`${x}/${y}`)||[];
+    for(const a of local)for(const b of adjacent) {
+      if(++comparisons>L.maxOperations)return tiles.map(tile=>prepare(tile,stood));
+      if(stood.has(a.key)||stood.has(b.key)||a.rings.length!==1||b.rings.length!==1)continue;
+      const ring=stitchPondOutlines(a.tile,a.rings[0],b.tile,b.rings[0]);
+      if(!ring)continue;
+      const {rings}=canonicalBasinRings([ring]);
+      record(a.key,b.key,rings);record(b.key,a.key,rings);
+    }
+  }
+  for(const [k,options] of partners)if(options.length===1) {
+    const {other,rings}=options[0];
+    if(partners.get(other).length!==1||stood.has(k)||!permitsStandingWater(rings,lines))continue;
+    stood.set(k,rings);stood.set(other,rings);
+  }
+  return tiles.map(tile=>prepare(tile,stood));
+}
+
 /** Uses the already locked Earcut adapter, then restores ORIGINAL exact source
  * vertices. It never confuses a clipped tile boundary with a natural bank. */
 export function prepareWaterGeometry(tile){
+  return prepare(tile,null);
+}
+function prepare(tile,standing){
   const primitives=[],basins=[],core=rectangle(tile.core);let count=0,deferredWaterways=0;
   const append=(polygon,key,kind,basinKey=null)=>{
     const ccw=area2(polygon).n<0n?[...polygon].reverse():polygon;
@@ -19,7 +128,8 @@ export function prepareWaterGeometry(tile){
   const lines=tile.features.filter(f=>f.attributes.layer==='waterway');
   for(const shape of tile.features.filter(f=>f.attributes.layer==='water')){
     for(let k=0;k<shape.polygons.length;k++){
-      const rings=shape.polygons[k],points=[],flat=[],holes=[];
+      const key=`${shape.key}/polygon/${k}`, corrected=standing?.get(key);
+      const rings=corrected||shape.polygons[k],points=[],flat=[],holes=[];
       for(let i=0;i<rings.length;i++){
         if(i)holes.push(points.length);
         for(const p of rings[i]){
@@ -29,12 +139,11 @@ export function prepareWaterGeometry(tile){
       }
       const indices=earcut(flat,holes,2);
       if(!indices.length||earcut.deviation(flat,holes,2,indices)>1e-9)throw new Error('WATER_TRIANGULATION_UNRESOLVED');
-      const b=bounds(rings[0]),key=`${shape.key}/polygon/${k}`;
+      const b=bounds(rings[0]);
       // A complete enclosed footprint is a LEVEL preview, not a certified lake.
       // Open bodies and bodies with mapped flowing axes retain regional profiles.
-      const complete=compare(b.west,tile.core.west)>0&&compare(b.east,tile.core.east)<0&&compare(b.north,tile.core.north)>0&&compare(b.south,tile.core.south)<0;
-      const flowing=lines.some(l=>overlaps(l.bounds,b));
-      const basinKey=complete&&!flowing?key:null,samples=[];
+      const enclosed=standing?!!corrected:contained(b,tile.core)&&!lines.some(l=>overlaps(l.bounds,b));
+      const basinKey=enclosed?key:null,samples=[];
       for(let i=0;i<indices.length;i+=3){
         const triangle=indices.slice(i,i+3).map(j=>points[j]),weight=Math.abs(value(area2(triangle)));
         const center={u:div(triangle.reduce((s,p)=>add(s,p.u),fraction(0)),fraction(3)),v:div(triangle.reduce((s,p)=>add(s,p.v),fraction(0)),fraction(3))};

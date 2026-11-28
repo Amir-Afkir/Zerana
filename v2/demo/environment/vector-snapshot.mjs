@@ -4,6 +4,48 @@ import { decodeRoadLayer, MAX_MVT_BYTES } from '../roads/mvt-roads.mjs';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 import { ENV_LAYERS, ENV_LIMITS as L } from '../../src/generation/environment/model.ts';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
+import { decodeBuildingLayer } from '../buildings/mapbox-buildings.mjs';
+
+function decodeStreetStructure(tile,id){
+  const layer=tile.layers.structure;
+  const result={crossings:[],dressingFeatures:[],structureBytes:0};
+  if(!layer||![1,2].includes(layer.version)||!Number.isInteger(layer.extent)||layer.extent<1||
+    layer.extent>L.maxTileExtent||layer.length>4096)return result;
+  const extent=layer.extent,n=2**id.z;
+  const coordinate=([x,y])=>[(id.x+x/extent)/n,(id.y+y/extent)/n];
+  let used=0;
+  for(let index=0;index<layer.length&&used<8192;index++){
+    try{
+      const feature=layer.feature(index),kind=feature.properties.class;
+      if(!((feature.type===1&&kind==='crosswalk')||(feature.type===2&&kind==='hedge')))continue;
+      if(kind==='hedge'){
+        const path=environmentPaths(feature,8192-used);
+        used+=path.points;
+        for(const points of path.paths){
+          result.dressingFeatures.push({kind,id:`mapbox/hedge/${id.z}/${id.x}/${id.y}/${index}/${result.dressingFeatures.length}`,
+            coordinates:points.map(coordinate)});
+        }
+        continue;
+      }
+      const p=feature._pbf;
+      p.pos=feature._geometry;
+      const end=p.readVarint()+p.pos,cmd=p.readVarint(),count=Math.floor(cmd/8);
+      if(end>p.length||cmd%8!==1||count<1||count>64||used+count>8192)continue;
+      let x=0,y=0;
+      const points=[];
+      for(let i=0;i<count;i++){
+        x+=p.readSVarint();y+=p.readSVarint();
+        if(x>=0&&x<extent&&y>=0&&y<extent){
+          const [u,v]=coordinate([x,y]);points.push({u,v});
+        }
+      }
+      used+=count;
+      if(p.pos===end)result.crossings.push(...points);
+    }catch{/* Skip a corrupt optional structure without rejecting the road. */}
+  }
+  result.structureBytes=used*128+result.dressingFeatures.length*256+256;
+  return result;
+}
 
 /** Bounded command decoder. ClosePath is consumed, not materialized as an extra
  * point. No unbounded loadGeometry(), global prototype patch or raw-byte cache. */
@@ -37,9 +79,11 @@ export function environmentPaths(feature,remaining){
 }
 /** ONE protobuf tile and one shared immutable source snapshot for all layers.
  * Environmental corruption is isolated: a valid road tile remains usable. */
-export function decodeVectorSnapshot(bytes,id,metadata){
+export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
   if(!(bytes instanceof Uint8Array)||bytes.byteLength>MAX_MVT_BYTES)throw new Error('ROAD_RESPONSE_BUDGET');
   const tile=new VectorTile(new Pbf(bytes)),road=decodeRoadLayer(tile,id,metadata);
+  const buildings=includeBuildings?decodeBuildingLayer(tile,id,metadata,environmentPaths):null;
+  const structure=includeBuildings?decodeStreetStructure(tile,id):null;
   try{
     let points=0,features=0,ignored=0;const layers=[];
     for(const name of ENV_LAYERS){
@@ -57,9 +101,9 @@ export function decodeVectorSnapshot(bytes,id,metadata){
     }
     const decodedBytes=road.decodedBytes+points*192+features*1024+1024;
     if(decodedBytes>16*1048576)throw new Error('ENV_SOURCE_CACHE_BUDGET');
-    return {...road,roadDecodedBytes:road.decodedBytes,environment:canonicalizeEnvironmentTile({...metadata,...id,layers}),environmentError:null,ignoredEnvironmentGeometries:ignored,
-      decodedBytes};
+    return {...road,...buildings,...structure,roadDecodedBytes:road.decodedBytes,environment:canonicalizeEnvironmentTile({...metadata,...id,layers}),environmentError:null,ignoredEnvironmentGeometries:ignored,
+      decodedBytes:decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0)};
   }catch(error){
-    return {...road,roadDecodedBytes:road.decodedBytes,environment:null,environmentError:/^ENV_[A-Z_]+$/.test(error.message)?error.message:'ENV_DECODE_FAILED'};
+    return {...road,...buildings,...structure,decodedBytes:road.decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0),roadDecodedBytes:road.decodedBytes,environment:null,environmentError:/^ENV_[A-Z_]+$/.test(error.message)?error.message:'ENV_DECODE_FAILED'};
   }
 }

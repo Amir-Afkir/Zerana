@@ -1,6 +1,6 @@
 # Laboratoire terrain Zerana V2
 
-**Démo synthétique isolée — ce n'est pas encore le jeu V2.**
+Préversion jouable avec terrain synthétique hors ligne ou relief et satellite Mapbox.
 
 Prérequis : Node >=22, dépendances verrouillées du dépôt racine installées (`npm ci`).
 Le noyau n'importe ni Three.js ni Vite ; seule cette démo utilise leurs dépendances racine.
@@ -15,6 +15,70 @@ npm --prefix v2 run demo:dev
 ```
 
 Ouvrir `http://127.0.0.1:5174/Zerana/v2/`.
+Pour démarrer directement dans le monde réel, renseigner `VITE_MAPBOX_API_KEY`
+dans `.env.local` à la racine du dépôt ou dans l’environnement de lancement.
+Tu peux aussi saisir le token public dans les réglages du monde réel.
+
+Le **quartier généré** (`?source=district`) démarre en vue subjective sur une rue. Le
+terrain, les parcelles, les façades, les toits, les arbres, les lampadaires et les matériaux de rue
+sont calculés autour du joueur, puis réinstallés à mesure des déplacements.
+Le choix du lieu influence la palette architecturale. Les rues de ce mode sont fictives.
+Dans le monde réel, les empreintes cartographiées disponibles servent d’entrée aux
+mêmes générateurs de bâtiments. Les façades ajoutées rapprochent l’apparence de la région.
+
+### Données régionales
+
+Prépare des exports GeoJSON WGS84 de la zone jouable. Le générateur accepte les
+collections `buildings`, `landCover`, `trees`, `hedges` et `bridges` avec leurs
+propres dates et attributions. Exemple de configuration pour un export IGN BD TOPO.
+
+```json
+{
+  "revision": "semoy-2025-05",
+  "levels": [16],
+  "sources": [{
+    "id": "ign-bdtopo-batiments",
+    "provider": "IGN BD TOPO",
+    "attribution": "© IGN — BD TOPO",
+    "collection": "buildings",
+    "input": "batiments.geojson",
+    "observedAt": "2025-05-01",
+    "idProperty": "cleabs",
+    "buildingHeightReference": "eave"
+  }]
+}
+```
+
+```sh
+node v2/scripts/prepare-regional-data.mjs sources.json /tmp/zerana-regional
+```
+
+Renseigne le millésime des données. `featureDateProperty` permet de lire la date
+par objet quand elle est disponible. `landCover` accepte les couverts naturels et
+les revêtements comme `CONCRETE`, `PAVERS`, `ASPHALT` et `GRAVEL`. Le champ OSM
+`surface` est lu s’il est présent. `kindProperty`, `kind` ou `kindValues`
+permettent de choisir la classe pour d’autres exports. Filtre les arbres,
+alignements et haies avant l’export.
+Découpe les grands exports géographiques avant compilation s’ils dépassent le budget.
+
+`bridges` accepte des axes `LineString` ou `MultiLineString` avec `bridge:structure`,
+`bridge:movable`, `bridge=viaduct` ou `bridgeStyle`. Ces données précisent la forme
+du pont quand l’axe régional correspond au tracé du monde reconstruit.
+
+Sers le dossier produit sur le domaine de la démo ou un hôte HTTP(S) avec CORS.
+Indique son URL dans `ZERANA_DEMO_REGIONAL_URL` au lancement ou au build.
+Mapbox couvre les cellules sans données régionales.
+
+| Mode | Comportement |
+| --- | --- |
+| `source=district` | Quartier procédural hors ligne, avec façades, arbres et collisions des murs. Démarrage par défaut en l’absence de token. |
+| `source=bridges` | Ponts d’essai hors ligne. Choisis le type dans le sélecteur ou avec `bridge=overpass`, `bridge=railway` ou `bridge=arch`. `bridge-open=1` ouvre un pont levant ou basculant au chargement. |
+| Mapbox en exploration automatique | Relief, eau et collisions calculés ensemble. Fenêtre 5×5 par défaut. La résolution effective est L19 avec 32 subdivisions, ou L21 si sélectionné. |
+| `hydro=1` | Active explicitement cette même filière, y compris dans le laboratoire manuel. |
+| `hydro=0` | Affiche l’eau en couche séparée sur le relief Mapbox brut. |
+| `water=0` | Charge le relief brut et désactive la couche d’eau. La combinaison avec `hydro=1` est refusée en mode Mapbox ordinaire. |
+| `engineering=1` | Priorité au terrassement routier expérimental en mode Mapbox. |
+| `lab=manual` | Démarre dans le laboratoire synthétique et conserve le parcours statique de diagnostic après sélection de la source. |
 
 Build séparé, sans remplacer `dist/` du jeu existant :
 
@@ -39,8 +103,9 @@ Les captures et résultats sont dans `v2/browser-results/`.
 
 ## Contrôles
 
-Choisir longitude/latitude, 1/4/9 cellules, niveau 15/17/19/21, relief `flat` ou
-`waves`, puis générer. Le bouton Échelle humaine cadre une capsule de 1,80 m.
+Les touches ZQSD, WASD ou les flèches déplacent le joueur. Les réglages permettent
+de choisir les coordonnées, la source, la taille du patch de départ et sa résolution.
+Le bouton Échelle humaine cadre une capsule de 1,80 m.
 Déplacer l'origine applique la transformation rigide aux cellules et à la caméra,
 sans recréer leurs buffers. La donnée exposée à `window.__ZERANA_TERRAIN_DEBUG__`
 sert aux vérifications, sans accès à un secret ou à un provider.
@@ -51,9 +116,19 @@ NO rouge, NE bleu, SO jaune, SE blanc. La grille métrique est tangente, pas gé
 
 ## Limites
 
-Pas de Mapbox/OSM, pas de satellite/DEM, pas de joueur mobile, pas de collider,
-pas de streaming, pas de LOD mixte, pas de worker. La génération à la demande est
-synchrone et bornée. L'estimation de raccord Float32 ne remplace pas une mesure GPU.
-Les nombres affichés ne prouvent pas la fluidité sur une carte graphique réelle.
+Le monde réel reconstruit génère les ponts routiers, piétons et ferroviaires
+cartographiés qui disposent d’approches compatibles et franchissent de l’eau,
+une voie inférieure ou un creux du terrain. Le tablier, les trottoirs et les
+garde-corps utilisent la même géométrie pour le rendu et les collisions. Les
+hauteurs du tablier et la position des piles sont estimées. Quand les données
+précisent la forme, le générateur s’en sert. Un profil à poutres ou un viaduc est
+estimé à partir du tracé si la forme manque.
+
+Les ponts levants et basculants sont fermés par défaut. Le réglage de prévisualisation
+ouvre le tablier et bloque ses accès au prochain chargement.
+
+Les altitudes Mapbox et les niveaux d’eau restent des estimations. Le streaming
+dispose d’un budget Mapbox de 256 tentatives par activation. La fluidité sur GPU
+matériel reste à mesurer.
 
 Décision et formules : `../../docs/adr/ADR-002-synthetic-terrain-patches.md`.

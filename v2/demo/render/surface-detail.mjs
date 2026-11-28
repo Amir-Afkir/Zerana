@@ -1,0 +1,298 @@
+import * as THREE from 'three';
+import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+
+const PERIOD_METERS = 16;
+const TEXTURE_SIZE = 256;
+const wrap = (n, period) => ((n % period) + period) % period;
+
+function randomSample(x, y, seed) {
+  let hash = Math.imul(x + seed, 374761393) ^ Math.imul(y + seed, 668265263);
+  hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
+  return ((hash ^ (hash >>> 16)) >>> 0) / 0xffffffff;
+}
+
+function seamlessNoise(u, v, period, seed) {
+  const x = Math.floor(u * period), y = Math.floor(v * period);
+  const dx = u * period - x, dy = v * period - y;
+  const s = dx * dx * (3 - 2 * dx), t = dy * dy * (3 - 2 * dy);
+  const nextX = (x + 1) % period, nextY = (y + 1) % period;
+  const a = randomSample(x, y, seed), b = randomSample(nextX, y, seed);
+  const c = randomSample(x, nextY, seed), d = randomSample(nextX, nextY, seed);
+  return (a + (b - a) * s) * (1 - t) + (c + (d - c) * s) * t;
+}
+
+/** One reusable linear RG texture packs cover variation and fine aggregate. */
+export function createSurfaceDetailTexture(maxAnisotropy) {
+  const data = new Uint8Array(TEXTURE_SIZE * TEXTURE_SIZE * 4);
+  for (let row = 0; row < TEXTURE_SIZE; row++) {
+    for (let col = 0; col < TEXTURE_SIZE; col++) {
+      const u = col / TEXTURE_SIZE, v = row / TEXTURE_SIZE;
+      const offset = (row * TEXTURE_SIZE + col) * 4;
+      const cover = 0.62 * seamlessNoise(u, v, 5, 71) + 0.38 * seamlessNoise(u, v, 23, 37);
+      const aggregate = 0.44 * seamlessNoise(u, v, 51, 92) + 0.56 * randomSample(col, row, 193);
+      data[offset] = Math.round(cover * 255);
+      data[offset + 1] = Math.round(aggregate * 255);
+      data[offset + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, TEXTURE_SIZE, TEXTURE_SIZE);
+  texture.name = 'procedural-metric-surface-detail';
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.anisotropy = Math.min(8, maxAnisotropy);
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+const GROUND = /* glsl */`
+  vec3 variation = mix(vec3(.66, .74, .75), vec3(1.24, 1.19, .95), zeranaDetail.r);
+  variation *= mix(.76, 1.27, zeranaDetail.g);
+  diffuseColor.rgb *= mix(vec3(1.0), variation, 1.0 - smoothstep(32.0, 115.0, distanceMeters));
+`;
+const COVER_FUNCTIONS = /* glsl */`
+  float zeranaJoint(vec2 p, vec2 repeat, vec2 aa, float stagger, float width) {
+    vec2 course = p * repeat;
+    course.x += mod(floor(course.y), 2.0) * stagger;
+    vec2 edge = abs(fract(course + .5) - .5);
+    vec2 pixel = clamp(aa * repeat, vec2(.002), vec2(.23));
+    vec2 gap = 1.0 - smoothstep(vec2(width), vec2(width) + pixel, edge);
+    vec2 visible = 1.0 - smoothstep(vec2(.13), vec2(.46), aa * repeat);
+    return max(gap.x * visible.x, gap.y * visible.y);
+  }
+
+  float zeranaPavedJoints(vec3 position, vec3 aa, vec3 weights, vec2 repeat, float stagger, float width) {
+    return zeranaJoint(position.yz, repeat, aa.yz, stagger, width) * weights.x
+      + zeranaJoint(position.xz, repeat, aa.xz, stagger, width) * weights.y
+      + zeranaJoint(position.xy, repeat, aa.xy, stagger, width) * weights.z;
+  }
+`;
+const id = cover => `${LAND_SURFACE_IDS[cover]}.0`;
+const COVER_GROUND = /* glsl */`
+  float coverId = floor(texture2D(zeranaCoverIds, vZeranaTileUv).r * 255.0 + .5);
+  float closeDetail = 1.0 - smoothstep(17.0, 66.0, distanceMeters);
+  float macroGrain = zeranaDetail.r - .5;
+  float microGrain = zeranaDetail.g - .5;
+  vec3 phaseWidth = fwidth(surfacePosition);
+  // Take derivatives of the continuous grain, never of the categorical mask.
+  vec2 grainDerivative = vec2(dFdx(microGrain), dFdy(microGrain));
+  vec3 tint = vec3(1.0 + .25 * macroGrain + .19 * microGrain);
+  float coverRoughness = .95;
+  float relief = .012;
+  if (coverId == ${id('GRASS')} || coverId == ${id('SCRUB')} || coverId == ${id('WOOD')}) {
+    tint += macroGrain * vec3(.34, .49, .15) + microGrain * vec3(.10, .15, .08);
+    relief = .021;
+  } else if (coverId == ${id('CROPS')}) {
+    tint += macroGrain * vec3(.24, .37, .18);
+    relief = .018;
+  } else if (coverId == ${id('SAND')} || coverId == ${id('WET_SAND')}) {
+    bool wetSand = coverId == ${id('WET_SAND')};
+    tint = vec3(1.0 + .14 * macroGrain + (wetSand ? .08 : .15) * microGrain);
+    coverRoughness = wetSand ? .71 : .97;
+    relief = wetSand ? .004 : .008;
+  } else if (coverId == ${id('ASPHALT')}) {
+    tint = vec3(1.0 + .11 * macroGrain + .29 * microGrain);
+    coverRoughness = .86;
+    relief = .012;
+  } else if (coverId == ${id('CONCRETE')} || coverId == ${id('PAVERS')}) {
+    bool pavers = coverId == ${id('PAVERS')};
+    // Repeat counts divide the ECEF origin wrap. Even counts keep the running
+    // bond identical on both sides of a cell boundary and after rebasing.
+    vec2 repeat = pavers ? vec2(32.0,64.0) : vec2(8.0);
+    vec3 pavingWeights = weights * weights;
+    pavingWeights /= pavingWeights.x + pavingWeights.y + pavingWeights.z;
+    float joint = zeranaPavedJoints(surfacePosition, phaseWidth, pavingWeights,
+      repeat, pavers ? .5 : 0.0, pavers ? .025 : .011);
+    tint = vec3(1.0 + .17 * macroGrain + .12 * microGrain - (pavers ? .42 : .33) * joint);
+    coverRoughness = pavers ? .90 : .78;
+    relief = pavers ? .011 : .006;
+  } else if (coverId == ${id('GRAVEL')}) {
+    tint = vec3(1.0 + .18 * macroGrain + .39 * microGrain);
+    relief = .028;
+  } else if (coverId == ${id('DIRT')} || coverId == ${id('ROCK')}) {
+    tint += vec3(.22 * macroGrain + .13 * microGrain);
+    relief = .019;
+  } else if (coverId == ${id('ICE')} || coverId == ${id('WETLAND')}) {
+    tint = vec3(1.0 + .20 * macroGrain + .05 * microGrain);
+    coverRoughness = coverId == ${id('ICE')} ? .53 : .86;
+    relief = .005;
+  } else if (coverId == ${id('WATER')}) {
+    tint = vec3(1.0);
+    relief = .0;
+  }
+  diffuseColor.rgb *= mix(vec3(1.0), tint, closeDetail);
+  relief *= 1.0 - smoothstep(11.0, 34.0, distanceMeters);
+`;
+const COVER_NORMAL = /* glsl */`
+  vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
+  vec3 rx = cross(dy, normal), ry = cross(normal, dx);
+  float zeranaDet = dot(dx, rx);
+  if (abs(zeranaDet) > 1e-12) {
+    vec3 slope = (grainDerivative.x * rx + grainDerivative.y * ry) * relief;
+    normal = normalize(normal - clamp(slope / zeranaDet, vec3(-.35), vec3(.35)));
+  }
+`;
+const IMAGERY = /* glsl */`
+  float grain = .5 * zeranaDetail.r + .5 * zeranaDetail.g;
+  float nearby = 1.0 - smoothstep(12.0, 55.0, distanceMeters);
+  diffuseColor.rgb *= mix(1.0, mix(.62, 1.38, grain), nearby);
+`;
+const ROAD = district => /* glsl */`
+  diffuseColor.rgb *= .72 + .28 * zeranaDetail.r + .28 * zeranaDetail.g;
+  float across = abs(vZeranaRoad.y);
+  float antialias = clamp(fwidth(vZeranaRoad.y), .001, .08);
+  float alongAA = fwidth(vZeranaRoad.x);
+  float paintRange = 1.0 - smoothstep(80.0, 160.0, distanceMeters);
+  float mode = vZeranaRoad.z;
+  if (mode > 7.5) {
+    vec2 slab = vZeranaRoad.xy / vec2(.67, .42);
+    vec2 distanceToJoint = abs(fract(slab + .5) - .5);
+    vec2 slabAA = clamp(fwidth(slab), vec2(.002), vec2(.18));
+    vec2 limits = smoothstep(vec2(.013), vec2(.013) + slabAA, distanceToJoint);
+    float nearby = 1.0 - smoothstep(20.0, 45.0, distanceMeters);
+    diffuseColor.rgb *= mix(1.0, .76 + .24 * min(limits.x, limits.y), nearby);
+  } else if (mode > 4.5) {
+    float laneEdge = 1.0 - smoothstep(.017, .017 + antialias, abs(across - .58));
+    float markedSide = step(6.5, mode) + (mode < 5.5 ? 1.0 - step(0.0, vZeranaRoad.y) : step(0.0, vZeranaRoad.y));
+    float dash = 1.0 - smoothstep(.28, .28 + clamp(alongAA / 4.0, .001, .2), abs(fract(vZeranaRoad.x / 4.0) - .5));
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.52, .50, .45), laneEdge * min(markedSide, 1.0) * dash * paintRange);
+  } else if (mode > 3.5) {
+    // Crossing X runs from curb to curb. Repeat across the road so each
+    // white bar extends along the carriageway.
+    float spacing = 1.05;
+    float halfStripe = .25 / spacing;
+    float station = vZeranaRoad.x / spacing;
+    float stripe = abs(fract(station) - .5);
+    float stripeAA = clamp(alongAA / spacing, .001, halfStripe);
+    float zebra = 1.0 - smoothstep(halfStripe - stripeAA, halfStripe + stripeAA, stripe);
+    zebra *= 1.0 - smoothstep(.91, .98, across);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.57, .55, .49) * (.78 + .22 * zeranaDetail.g), zebra * paintRange);
+  } else if (mode > 2.5 && ${district ? 'false' : 'true'}) {
+    float verge = smoothstep(.74 - antialias, .74 + antialias, across);
+    float jointDistance = abs(fract(vZeranaRoad.x / .8 + .5) - .5);
+    float jointAA = clamp(alongAA / .8, .001, .2);
+    float joint = smoothstep(.016, .016 + jointAA, jointDistance);
+    float bevel = smoothstep(.78, .86 + antialias, across);
+    vec3 paving = mix(vec3(.115, .107, .094), vec3(.32, .298, .264), bevel);
+    paving *= .78 + .22 * joint + .22 * zeranaDetail.g;
+    diffuseColor.rgb = mix(diffuseColor.rgb, paving, verge);
+  } else if (mode > .5 && mode < 2.5) {
+    float shoulder = 1.0 - smoothstep(.012, .012 + antialias, abs(across - .89));
+    float dashDistance = abs(fract(vZeranaRoad.x / 8.0) - .5);
+    float dashAA = clamp(alongAA / 8.0, .001, .1);
+    float dash = 1.0 - smoothstep(.18, .18 + dashAA, dashDistance);
+    float centre = 1.0 - smoothstep(.012, .012 + antialias, across);
+    float painted = (mode > 1.5 ? max(shoulder, centre * dash) : shoulder) * paintRange;
+    vec3 offWhite = vec3(.53, .50, .42) * (.73 + .27 * zeranaDetail.g);
+    diffuseColor.rgb = mix(diffuseColor.rgb, offWhite, painted * .86);
+  }
+`;
+const DISTRICT_GROUND = paths => /* glsl */`
+  ${GROUND}
+  vec2 tile = vec2(vZeranaTileUv.x, 1.0 - vZeranaTileUv.y);
+  vec2 grid = zeranaGridOrigin + tile * zeranaGridScale;
+  vec2 axis = floor(grid + .5);
+  vec2 axisMetric = mix(zeranaMetricNorth, zeranaMetricSouth, tile.y);
+  vec2 metresToAxis = abs(grid - axis) * axisMetric;
+  vec2 arterial = 1.0 - step(vec2(.5), mod(axis, zeranaArterialEvery));
+  vec2 roadHalfWidth = mix(vec2(zeranaHalfWidths.x), vec2(zeranaHalfWidths.y), arterial);
+  // Union of the two roads, so sidewalks form a single corner around junctions.
+  vec2 margins = metresToAxis - roadHalfWidth;
+  float edge = min(margins.x, margins.y);
+  float edgeAA = clamp(max(fwidth(margins.x), fwidth(margins.y)), .012, .16);
+  float sidewalk = 1.0 - smoothstep(zeranaSidewalkWidth - edgeAA, zeranaSidewalkWidth + edgeAA, edge);
+  float pavement = smoothstep(-.09 - edgeAA, -.09 + edgeAA, edge) * sidewalk;
+  float path = ${paths ? 'texture2D(zeranaPathMap, vZeranaTileUv).r' : '0.0'};
+
+  // Square slabs on the sidewalk, a lighter border at the asphalt seam.
+  vec2 slabs = grid * axisMetric * 1.75;
+  vec2 mortarDistance = abs(fract(slabs + .5) - .5);
+  vec2 mortarAA = clamp(fwidth(slabs), vec2(.005), vec2(.23));
+  vec2 joint = smoothstep(vec2(.017), vec2(.017) + mortarAA, mortarDistance);
+  float curb = 1.0 - smoothstep(.13 - edgeAA, .20 + edgeAA, abs(edge));
+  vec3 slab = vec3(.37, .36, .327) * (.85 + .30 * zeranaDetail.r + .13 * zeranaDetail.g);
+  slab *= mix(.72, 1.0, min(joint.x, joint.y));
+  slab = mix(slab, vec3(.52, .49, .42), curb * .72);
+  diffuseColor.rgb = mix(diffuseColor.rgb, slab, max(pavement, path));
+`;
+
+/** Project in ECEF for stable depth and phase at boundaries and floating-origin
+ * rebases. The anchor translation is reduced modulo the texture repeat before
+ * conversion to Float32. No Earth-size position enters the shader. */
+export function addSurfaceDetail(material, detail, anchor, kind, district = null, cover = null) {
+  const road = kind === 'road' || kind === 'district-road';
+  const paths = district?.paths;
+  const tileUv = district || cover;
+  const appearance = road ? ROAD(kind === 'district-road') : kind === 'imagery' ? IMAGERY :
+    district ? DISTRICT_GROUND(paths) : cover ? COVER_GROUND : GROUND;
+  const { ecefToEnu: r, ecef } = anchor;
+  const basis = new THREE.Matrix3().set(r[0], r[6], -r[3], r[1], r[7], -r[4], r[2], r[8], -r[5]);
+  const offset = new THREE.Vector3(
+    wrap(ecef.xMeters, PERIOD_METERS), wrap(ecef.yMeters, PERIOD_METERS), wrap(ecef.zMeters, PERIOD_METERS));
+
+  material.customProgramCacheKey = () => `zerana-surface-detail-v4/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}`;
+  material.onBeforeCompile = shader => {
+    shader.uniforms.zeranaDetailMap = { value: detail };
+    shader.uniforms.zeranaBasis = { value: basis };
+    shader.uniforms.zeranaOffset = { value: offset };
+    if (cover) shader.uniforms.zeranaCoverIds = { value: cover };
+    if (district) {
+      shader.uniforms.zeranaGridOrigin = { value: district.origin };
+      shader.uniforms.zeranaGridScale = { value: district.gridScale };
+      shader.uniforms.zeranaMetricNorth = { value: district.metricNorth };
+      shader.uniforms.zeranaMetricSouth = { value: district.metricSouth };
+      shader.uniforms.zeranaArterialEvery = { value: district.arterialEvery };
+      shader.uniforms.zeranaHalfWidths = { value: district.halfWidths };
+      shader.uniforms.zeranaSidewalkWidth = { value: district.sidewalkWidth };
+      if (paths) shader.uniforms.zeranaPathMap = { value: paths };
+    }
+    shader.vertexShader = /* glsl */`
+      varying vec3 vZeranaPosition;
+      varying vec3 vZeranaNormal;
+      uniform mat3 zeranaBasis;
+      uniform vec3 zeranaOffset;
+      ${road ? 'attribute vec3 roadPaint; varying vec3 vZeranaRoad;' : ''}
+      ${tileUv ? 'varying vec2 vZeranaTileUv;' : ''}
+      ${shader.vertexShader}
+    `.replace('#include <begin_vertex>', /* glsl */`
+      #include <begin_vertex>
+      vZeranaPosition = zeranaBasis * position + zeranaOffset;
+      vZeranaNormal = zeranaBasis * normal;
+      ${road ? 'vZeranaRoad = roadPaint;' : ''}
+      ${tileUv ? 'vZeranaTileUv = uv;' : ''}
+    `);
+    shader.fragmentShader = /* glsl */`
+      uniform sampler2D zeranaDetailMap;
+      varying vec3 vZeranaPosition;
+      varying vec3 vZeranaNormal;
+      ${road ? 'varying vec3 vZeranaRoad;' : ''}
+      ${tileUv ? 'varying vec2 vZeranaTileUv;' : ''}
+      ${cover ? `uniform sampler2D zeranaCoverIds; ${COVER_FUNCTIONS}` : ''}
+      ${district ? `
+        uniform vec2 zeranaGridOrigin, zeranaMetricNorth, zeranaMetricSouth, zeranaHalfWidths;
+        uniform float zeranaGridScale, zeranaArterialEvery, zeranaSidewalkWidth;
+        ${paths ? 'uniform sampler2D zeranaPathMap;' : ''}
+      ` : ''}
+      ${shader.fragmentShader}
+    `.replace('#include <color_fragment>', /* glsl */`
+      #include <color_fragment>
+      vec3 surfacePosition = vZeranaPosition * ${1 / PERIOD_METERS};
+      vec3 weights = pow(abs(normalize(vZeranaNormal)), vec3(4.0));
+      weights /= weights.x + weights.y + weights.z;
+      vec2 zeranaDetail = texture2D(zeranaDetailMap, surfacePosition.yz).rg * weights.x;
+      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xz).rg * weights.y;
+      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy).rg * weights.z;
+      float distanceMeters = length(vViewPosition);
+      ${appearance}
+    `);
+    if (cover) shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', /* glsl */`
+      #include <roughnessmap_fragment>
+      roughnessFactor *= coverRoughness;
+    `).replace('#include <normal_fragment_maps>', /* glsl */`
+      #include <normal_fragment_maps>
+      ${COVER_NORMAL}
+    `);
+  };
+  return material;
+}

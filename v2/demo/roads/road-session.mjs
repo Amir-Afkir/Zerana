@@ -1,13 +1,14 @@
 import { StreamWorkerPool } from '../streaming/worker-pool.mjs';
 import { ROAD_HTTP_LIMIT } from './road-source.mjs';
 import { roadCellKey } from '../../src/generation/roads/kernel.ts';
+import { cellWindow } from '../../src/streaming/sliding-window.ts';
 
 /** Stage 9: explicit bounded snapshot diagnostic, NOT a second world streamer. */
 export class RoadSession {
-  constructor(view,getConfig,credit,onChanged=()=>{}){
-    this.onChanged=onChanged;this.view=view;this.getConfig=getConfig;this.credit=credit;this.epoch=0;this.worldEpoch=0;this.httpLimit=ROAD_HTTP_LIMIT;this.charged=0;this.active=false;
+  constructor(view,getConfig,credit,onChanged=()=>{},getCenterKey=()=>null){
+    this.onChanged=onChanged;this.view=view;this.getConfig=getConfig;this.credit=credit;this.getCenterKey=getCenterKey;this.epoch=0;this.worldEpoch=0;this.httpLimit=ROAD_HTTP_LIMIT;this.charged=0;this.active=false;
     this.panel=document.createElement('section');this.panel.className='road-panel';
-    this.panel.innerHTML=`<h2>Routes — surfaces et diagnostic</h2><p class="footnote">Diagnostic optionnel des axes cartographiques. Cyan : routes · jaune : chemins. Ponts, tunnels et escaliers restent en données, sans faux tracé au sol.</p><button type="button" id="road-load">Analyser la zone visible</button><button type="button" id="road-cancel" hidden>Annuler</button><label class="consent"><input type="checkbox" id="road-visible" checked /> Afficher les axes</label><p id="road-status" role="status">Diagnostic des axes à la demande. Les surfaces suivent le streaming automatique lorsqu’il est activé.</p>`;
+    this.panel.innerHTML=`<h2>Routes — surfaces et diagnostic</h2><p class="footnote">Cyan : axes routiers · jaune : chemins. Les ponts 3D sont générés automatiquement quand leurs accès peuvent être raccordés au terrain.</p><button type="button" id="road-load">Analyser la zone visible</button><button type="button" id="road-cancel" hidden>Annuler</button><label class="consent"><input type="checkbox" id="road-visible" checked /> Afficher les axes</label><p id="road-status" role="status">Diagnostic des axes à la demande. Les surfaces suivent le streaming automatique lorsqu’il est activé.</p>`;
     this.$=id=>this.panel.querySelector(`#${id}`);this.events=new AbortController();
     this.$('road-load').addEventListener('click',()=>void this.load(),{signal:this.events.signal});
     this.$('road-cancel').addEventListener('click',()=>this.cancel(),{signal:this.events.signal});
@@ -25,8 +26,14 @@ export class RoadSession {
   reset(){this.worldEpoch++;this.surfaceLayer?.reset();this.cancel();this.pool?.dispose();this.pool=null;this.charged=0;this.view.clearRoadDebug();this.report({state:'idle',summary:null,error:null});}
   async load(){
     const config=this.getConfig();if(this.active||!config||this.pool?.available===0)return;
-    const cells=this.view.cellViews.filter(c=>c.root.visible);
-    if(!cells.length||cells.length>9)return;
+    const visible=this.view.cellViews.filter(c=>c.root.visible);
+    if(!visible.length)return;
+    let cells=visible;
+    if(visible.length>9){
+      const key=this.getCenterKey(),center=visible.find(c=>roadCellKey(c.packet.id)===key)??visible[0];
+      const nearby=new Set(cellWindow(center.packet.id).map(roadCellKey));
+      cells=visible.filter(c=>nearby.has(roadCellKey(c.packet.id)));
+    }
     const epoch=++this.epoch,controller=new AbortController();this.controller=controller;this.active=true;
     this.$('road-load').disabled=true;this.$('road-cancel').hidden=false;
     this.$('road-status').textContent='Analyse des axes dans un worker…';this.report({state:'loading',error:null});
@@ -44,7 +51,8 @@ export class RoadSession {
       this.view.setRoadDebugVisible(this.$('road-visible').checked);this.onChanged();
       if(result.attribution)this.credit(result.attribution);
       this.report({state:'ready',summary:result.summary,attachedCells:valid.size});
-      this.$('road-status').textContent=`${result.summary.fragments} fragments · ${result.summary.debugSegments} segments affichables. ${result.summary.unresolvedSourcePorts} extrémités source non raccordées (diagnostic). Instantané : relance après déplacement.`;
+      const scope=cells.length<visible.length?`${cells.length} cellules autour du joueur · `:'';
+      this.$('road-status').textContent=`${scope}${result.summary.fragments} fragments · ${result.summary.debugSegments} segments affichables. ${result.summary.unresolvedSourcePorts} extrémités source non raccordées (diagnostic). Instantané : relance après déplacement.`;
     }catch(error){if(epoch!==this.epoch)return;account(error.attempts);this.report({state:'error',error:error.message});this.$('road-status').textContent=`Analyse non publiée : ${error.message}. Terrain conservé.`;}
     finally{if(epoch===this.epoch){this.active=false;this.$('road-load').disabled=false;this.$('road-cancel').hidden=true;this.report();}}
   }

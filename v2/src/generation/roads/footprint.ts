@@ -8,6 +8,8 @@ import { resolveRoadSurfaceStyle, MAX_ROAD_WIDTH_METERS } from './surface-style.
 import type { RoadSurfaceStyle } from './surface-style.js';
 import type { Point2, ConvexPolygon } from './convex.js';
 import { signedArea } from './convex.js';
+import { appendStreetDetails, streetCrossingMarkings } from './street-layout.js';
+import type { StreetCrossingMarking, StreetCrossingPoint, StreetDetailsOptions, StreetSegment } from './street-layout.js';
 
 export const FOOTPRINT_LIMITS = Object.freeze({ maxPrimitives: 4096,
   maxSegmentMeters: 32, roundErrorMeters: .025, maxRoundSides: 40 });
@@ -16,6 +18,13 @@ export interface RoadFootprint {
   /** Normalized unwrapped Mercator coordinates; never projected metres used as ground metres. */
   readonly polygon: ConvexPolygon;
   readonly style: RoadSurfaceStyle;
+  readonly heightAt?: (point: Point2) => number;
+  readonly paintProjection?: {
+    readonly origin: Point2;
+    /** Metres along, plus transverse coordinates scaled by the material. */
+    readonly along: Point2;
+    readonly across: Point2;
+  };
 }
 const point = (p: RoadPoint): Point2 => [value(p.u), value(p.v)];
 /** Differential WGS84 horizontal metric. N and M are prime-vertical and
@@ -37,34 +46,74 @@ function side(p: Point2, delta: Point2, radius: number): Point2 {
   if (length < 1e-9) throw new Error('ROAD_SURFACE_ZERO_SEGMENT');
   return [-y / length * radius, x / length * radius];
 }
-/** Primitives are generated BEFORE WorldCell clipping. Adjacent cells evaluate
- * the same source segment and shared vertex, independent of their anchors. */
-export function roadFootprints(graph: RoadGraph, cell: WorldCellId): readonly RoadFootprint[] {
+function footprintFrame(cell: WorldCellId, details: boolean) {
   const n = 2 ** cell.level, center: Point2 = [(cell.x + .5) / n, (cell.y + .5) / n];
   const m = metricAt([center[0], center[1] > .5 ? (cell.y + 1) / n : cell.y / n]);
-  // All primitives are contained inside the source corridor half-width.
-  const marginX = (MAX_ROAD_WIDTH_METERS / 2 + 1) / m[0];
-  const marginY = (MAX_ROAD_WIDTH_METERS / 2 + 1) / m[1];
+  // Keep source context for curb relief, crossing ramps, and corner joins.
+  const marginX = (MAX_ROAD_WIDTH_METERS / 2 + (details ? 5 : 1)) / m[0];
+  const marginY = (MAX_ROAD_WIDTH_METERS / 2 + (details ? 5 : 1)) / m[1];
   const xmin = cell.x / n - marginX, xmax = (cell.x + 1) / n + marginX;
   const ymin = cell.y / n - marginY, ymax = (cell.y + 1) / n + marginY;
   const near = (p: Point2): Point2 => [p[0] + Math.round(center[0] - p[0]), p[1]];
   const overlaps = (a: Point2, b: Point2): boolean =>
     Math.max(a[0], b[0]) >= xmin && Math.min(a[0], b[0]) <= xmax &&
     Math.max(a[1], b[1]) >= ymin && Math.min(a[1], b[1]) <= ymax;
-  const result: RoadFootprint[] = [], eligible = new Map<string, { edge: RoadEdge; style: RoadSurfaceStyle }>();
-  const append = (key: string, polygon: ConvexPolygon, style: RoadSurfaceStyle): void => {
-    if (result.length >= FOOTPRINT_LIMITS.maxPrimitives) throw new Error('ROAD_SURFACE_PRIMITIVE_BUDGET');
-    result.push({ key, polygon: signedArea(polygon) < 0 ? [...polygon].reverse() : polygon, style });
-  };
+  return {near, overlaps};
+}
+
+/** Pick crossing directions from the full graph, including link roads
+ * later assigned to bridge approach meshes. */
+export function collectRoadCrossings(graph: RoadGraph, cell: WorldCellId,
+  points: readonly StreetCrossingPoint[] = []): readonly StreetCrossingMarking[] {
+  const {near, overlaps} = footprintFrame(cell, true);
+  const segments: StreetSegment[] = [];
   for (const edge of graph.edges) {
     const style = resolveRoadSurfaceStyle(edge.attributes);
     if (!style) continue;
-    eligible.set(edge.key, { edge, style });
     const a = near(point(edge.a)), b = near(point(edge.b));
+    if (overlaps(a, b)) segments.push({edge, style, a, b});
+  }
+  return streetCrossingMarkings(segments, points, near, overlaps, metricAt);
+}
+
+/** Primitives are generated BEFORE WorldCell clipping. Adjacent cells evaluate
+ * the same source segment and shared vertex, independent of their anchors. */
+export function roadFootprints(graph: RoadGraph, cell: WorldCellId,
+  details?: StreetDetailsOptions): readonly RoadFootprint[] {
+  const {near, overlaps} = footprintFrame(cell, details?.streetDetails === true);
+  const result: RoadFootprint[] = [], eligible = new Map<string, { edge: RoadEdge; style: RoadSurfaceStyle }>();
+  const nearby: StreetSegment[] = [];
+  const append = (key: string, polygon: ConvexPolygon, style: RoadSurfaceStyle,
+    paintProjection?: RoadFootprint['paintProjection'], heightAt?: RoadFootprint['heightAt']): void => {
+    if (result.length >= FOOTPRINT_LIMITS.maxPrimitives) throw new Error('ROAD_SURFACE_PRIMITIVE_BUDGET');
+    result.push({ key, polygon: signedArea(polygon) < 0 ? [...polygon].reverse() : polygon, style,
+      ...(paintProjection ? { paintProjection } : {}), ...(heightAt ? { heightAt } : {}) });
+  };
+  for (const edge of graph.edges) {
+    const a = near(point(edge.a)), b = near(point(edge.b));
+    const baseStyle = resolveRoadSurfaceStyle(edge.attributes);
+    if (!baseStyle) continue;
+    let style = baseStyle;
+    if (details?.streetDetails && !details.paintOnly) {
+      if (overlaps(a, b)) nearby.push({edge, style, a, b});
+      if (edge.attributes.pedestrianRole === 'crossing') continue;
+      const side = edge.attributes.bikeLane;
+      const bikePaint = side === 'left' ? 5 : side === 'right' ? 6 : side === 'both' ? 7 : null;
+      if (style.material === 'asphalt' && edge.attributes.structure === 'ground' && bikePaint !== null)
+        style = { ...style, paintMode: bikePaint };
+      else if (style.paintMode === 3) style = { ...style, paintMode: 0 };
+    } else if (edge.attributes.pedestrianRole === 'crossing') continue;
+    eligible.set(edge.key, { edge, style });
     if (!overlaps(a, b)) continue;
     const delta: Point2 = [b[0] - a[0], b[1] - a[1]];
     const mm = metricAt([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
     const length = Math.hypot(delta[0] * mm[0], delta[1] * mm[1]);
+    const paintProjection: RoadFootprint['paintProjection'] = style.paintMode && length > 1e-9 ? {
+      origin: a,
+      along: [delta[0] * mm[0] ** 2 / length, delta[1] * mm[1] ** 2 / length],
+      across: [-delta[1] * mm[0] * mm[1] / length * 2 / style.widthMeters,
+        delta[0] * mm[0] * mm[1] / length * 2 / style.widthMeters],
+    } : undefined;
     const count = Math.max(1, Math.ceil(length / FOOTPRINT_LIMITS.maxSegmentMeters));
     if (count > FOOTPRINT_LIMITS.maxPrimitives) throw new Error('ROAD_SURFACE_LENGTH_BUDGET');
     for (let i = 0; i < count; i++) {
@@ -73,7 +122,7 @@ export function roadFootprints(graph: RoadGraph, cell: WorldCellId): readonly Ro
       if (!overlaps(p, q)) continue;
       const v = side(p, delta, style.widthMeters / 2), w = side(q, delta, style.widthMeters / 2);
       append(`${edge.key}/${i}`, [offset(p, v[0], v[1]), offset(q, w[0], w[1]),
-        offset(q, -w[0], -w[1]), offset(p, -v[0], -v[1])], style);
+        offset(q, -w[0], -w[1]), offset(p, -v[0], -v[1])], style, paintProjection);
     }
   }
   for (const node of graph.nodes) {
@@ -92,6 +141,7 @@ export function roadFootprints(graph: RoadGraph, cell: WorldCellId): readonly Ro
       radius * Math.cos(i / sides * 2 * Math.PI), radius * Math.sin(i / sides * 2 * Math.PI)));
     append(`node/${node.key}`, polygon, style);
   }
+  if (details?.streetDetails && !details.paintOnly) appendStreetDetails(nearby, details, near, overlaps, metricAt, append);
   // Explicit material priority and stable geometric tie-break. Provider arrival
   // order must never change which pavement owns overlapping ground coverage.
   return result.sort((a, b) => b.style.priority - a.style.priority || a.key.localeCompare(b.key));

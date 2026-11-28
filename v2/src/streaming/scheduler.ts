@@ -77,6 +77,14 @@ export class CellScheduler<T> {
     this.drop(entry); entry.phase = 'ERROR'; entry.error = code;
     entry.nextRetry = retryable ? now + 500 * 2 ** (entry.attempts - 1) : Infinity;
   }
+  terminalFailure(keys: Iterable<string>): string | null {
+    for (const key of keys) {
+      const entry = this.entries.get(key);
+      if (entry?.phase === 'ERROR' && (entry.nextRetry === Infinity || entry.attempts >= STREAM_LIMITS.maxAttempts))
+        return entry.error ?? null;
+    }
+    return null;
+  }
   ready(): {ticket:CellTicket; value:T; bytes:number} | null {
     const e = this.ordered().find(item => item.wanted && item.phase === 'CPU_READY');
     return e && e.value !== undefined ? {ticket:e.ticket, value:e.value, bytes:e.bytes} : null;

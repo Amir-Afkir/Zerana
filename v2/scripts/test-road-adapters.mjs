@@ -1,10 +1,10 @@
 import {buildSync} from 'esbuild';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-for(const name of ['roads','real-engineering','environment','water','hydro']) {
+for(const name of ['roads','real-engineering','environment','water','hydro','buildings','regional','address','stream-session']) {
 const input=fileURLToPath(new URL(`../tests/adapters/${name}.test.mjs`,import.meta.url));
 const output=fileURLToPath(new URL(`../build/${name}-adapters.test.mjs`,import.meta.url));
-buildSync({entryPoints:[input],outfile:output,bundle:true,platform:'node',format:'esm',packages:'external'});
+buildSync({entryPoints:[input],outfile:output,bundle:true,platform:'node',format:'esm',packages:'external',loader:{'.css':'empty'}});
 execFileSync(process.execPath,['--test',output],{stdio:'inherit'});
 
 }

@@ -1,13 +1,42 @@
 import type { CanonicalEnvironmentTile } from '../environment/kernel.js';
 import type { TerrainHeightSource } from '../terrain/elevation-source.js';
 import type { HydroRegion, WaterGeometry } from '../water/model.js';
-import { value } from '../roads/exact.js';
+import { pointKey, value } from '../roads/exact.js';
+import type { Polygon } from '../water/geometry.js';
 import { waterHeight } from '../water/hydro.js';
 import { HYDRO_POLICY, inRing, metricFactors } from './conditioned-elevation.js';
 import type { HydroFootprint, WaterSurfaceProfile, Point2, HydroKind } from './conditioned-elevation.js';
 
 const wrap = (u: number) => ((u % 1) + 1) % 1;
 const median = (values: number[]) => { values.sort((a,b) => a-b); return values[Math.floor((values.length-1)/2)]!; };
+
+function compactBasin(ring: readonly Point2[]): boolean {
+  let west=Infinity, east=-Infinity, north=Infinity, south=-Infinity;
+  for(const [u,v] of ring){
+    west=Math.min(west,u);east=Math.max(east,u);
+    north=Math.min(north,v);south=Math.max(south,v);
+  }
+  const [mx,my]=metricFactors((north+south)/2);
+  const width=(east-west)*mx, depth=(south-north)*my;
+  return Math.max(width,depth)<=HYDRO_POLICY.maxCompactBasinSpanMeters&&
+    Math.max(width,depth)<=4*Math.min(width,depth);
+}
+
+/** Normalize ring starts and hole order so two exact buffered source copies
+ * sample the same shoreline, even when their MVT command order differs. */
+export function canonicalBasinRings(rings: readonly Polygon[]) {
+  const canonical = rings.map(ring => {
+    const names = ring.map(pointKey);
+    let first = 0;
+    for (let i = 1; i < names.length; i++) if (names[i]! < names[first]!) first = i;
+    return {
+      key: [...names.slice(first), ...names.slice(0, first)].join(';'),
+      ring: [...ring.slice(first), ...ring.slice(0, first)],
+    };
+  });
+  const ordered = [canonical[0]!, ...canonical.slice(1).sort((a, b) => a.key.localeCompare(b.key))];
+  return { key: ordered.map(r => r.key).join('|'), rings: ordered.map(r => r.ring) };
+}
 /** A shared, bounded profile field, independent of the requested WorldCell.
  * Closed bodies use BANK observations, not their possibly bumpy interior DEM.
  * Flowing bodies project filtered elevations onto available mapped centreline
@@ -31,7 +60,7 @@ export function buildWaterSurfaceProfile(
   const n = 2 ** z, scale = n * HYDRO_POLICY.profileGridDivisions;
   const byTile = new Map(tiles.map(t => [`${t.x}/${t.y}`, t]));
   if (byTile.size !== tiles.length || tiles.some(t => t.z !== z)) throw new Error('HYDRO_CONTEXT_CONTRACT');
-  const footprints: HydroFootprint[] = [], basinLevels = new Map<string, number>();
+  const footprints: HydroFootprint[] = [], basinLevels = new Map<string, number>(), sharedBasinLevels = new Map<string, number>();
   const axes: {a: Point2;b: Point2;core: readonly [number, number, number, number]}[] = [];
   for (const tile of tiles) for (const f of tile.features) {
     if (f.attributes.layer !== 'waterway' || f.attributes.intermittent || f.attributes.water === 'UNKNOWN') continue;
@@ -45,35 +74,46 @@ export function buildWaterSurfaceProfile(
     const tile = tiles[j]!, geometry = geometries[j]!;
     if (geometry.sourceKey !== tile.sourceKey) throw new Error('HYDRO_CONTEXT_CONTRACT');
     const core = [tile.x/n,tile.y/n,(tile.x+1)/n,(tile.y+1)/n] as const;
-    for (const b of geometry.basins) {
+    const basinsForTile = new Map(geometry.basins.map(b => [b.key, b]));
+    for (const b of basinsForTile.values()) {
+      const shore = canonicalBasinRings(b.rings);
+      const cached = sharedBasinLevels.get(shore.key);
+      if (cached !== undefined) { basinLevels.set(b.key, cached); continue; }
       const heights: number[] = []; let bankCeiling=Infinity;
       // Fixed subdivisions of each original bank edge. Never dependent on cells.
-      for (let i = 0; i < b.rings[0]!.length; i++) {
-        const a = b.rings[0]![i]!, c = b.rings[0]![(i+1)%b.rings[0]!.length]!;
+      for (let i = 0; i < shore.rings[0]!.length; i++) {
+        const a = shore.rings[0]![i]!, c = shore.rings[0]![(i+1)%shore.rings[0]!.length]!;
         const av:Point2=[value(a.u),value(a.v)],cv:Point2=[value(c.u),value(c.v)],m=metricFactors((av[1]+cv[1])/2);
-        const steps=Math.max(1,Math.ceil(Math.hypot((cv[0]-av[0])*m[0],(cv[1]-av[1])*m[1])/8));
+        const steps=Math.max(1,Math.ceil(Math.hypot((cv[0]-av[0])*m[0],(cv[1]-av[1])*m[1])/4));
         if (heights.length + steps > 4096) throw new Error('HYDRO_PROFILE_BUDGET');
         for(let k=0;k<steps;k++) {
           const u0=av[0]+(cv[0]-av[0])*k/steps,v0=av[1]+(cv[1]-av[1])*k/steps;
           const u1=av[0]+(cv[0]-av[0])*(k+1)/steps,v1=av[1]+(cv[1]-av[1])*(k+1)/steps;
-          const support=HYDRO_POLICY.gridSupportMeters+HYDRO_POLICY.shoreFalloffMeters;
-          bankCeiling=Math.min(bankCeiling,lowerBound(Math.min(u0,u1)-support/m[0],Math.min(v0,v1)-support/m[1],
-            Math.max(u0,u1)+support/m[0],Math.max(v0,v1)+support/m[1]));
+          // The terrain falloff band is not a water-level measurement. Bound
+          // the shoreline itself so a separate ditch cannot lower a whole pond.
+          bankCeiling=Math.min(bankCeiling,lowerBound(Math.min(u0,u1),Math.min(v0,v1),Math.max(u0,u1),Math.max(v0,v1)));
           heights.push(waterHeight(raw,u0,v0));
         }
       }
       if(!heights.length) throw new Error('HYDRO_PROFILE_UNRESOLVED');
       // A high quay/bridge pixel must not lift a whole basin above its lowest
       // bank. Preserve deep interior DEM values: these are NOT bed observations.
-      basinLevels.set(b.key,Math.min(median(heights),bankCeiling-HYDRO_POLICY.waterEmbedMeters));
+      const level = Math.min(median(heights),bankCeiling-HYDRO_POLICY.waterEmbedMeters);
+      sharedBasinLevels.set(shore.key, level);
+      basinLevels.set(b.key, level);
     }
     for (const f of tile.features.filter(f => f.attributes.layer === 'water')) for(let i=0;i<f.polygons.length;i++) {
       const key=`${f.key}/polygon/${i}`, level=basinLevels.get(key)??null;
-      const poly=f.polygons[i]!.map(r=>r.map(p=>[value(p.u),value(p.v)] as const));
+      const rings=basinsForTile.get(key)?.rings ?? f.polygons[i]!;
+      const poly=rings.map(r=>r.map(p=>[value(p.u),value(p.v)] as const));
       const bounds=f.bounds;
       const flowing=axes.some(a=>Math.max(a.a[0],a.b[0])>=value(bounds.west)&&Math.min(a.a[0],a.b[0])<=value(bounds.east)&&
         Math.max(a.a[1],a.b[1])>=value(bounds.north)&&Math.min(a.a[1],a.b[1])<=value(bounds.south));
-      const kind:HydroKind=level!==null?'CLOSED_STANDING_WATER':flowing?'FLOWING_WATER':'COASTAL_OPEN_WATER';
+      // Determine compactness from a verified complete basin, after source
+      // tile copies and cuts have been reconciled.
+      const kind:HydroKind=level!==null
+        ?compactBasin(poly[0]!)?'COMPACT_STANDING_WATER':'CLOSED_STANDING_WATER'
+        :flowing?'FLOWING_WATER':'COASTAL_OPEN_WATER';
       footprints.push({key,kind,rings:poly,core,level});
     }
     for(const p of geometry.primitives.filter(p=>p.kind==='waterway')) footprints.push({key:p.key,kind:'LINEAR_WATERWAY',

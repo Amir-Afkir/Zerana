@@ -136,6 +136,28 @@ test('walking up a 30-degree ramp maintains capsule clearance',()=>{
   const p=ecefToThreeLocal(player.state.ecefPosition,anchor);
   assert(p[0]>5);assert(p[1]>=Math.tan(Math.PI/6)*p[0]);assert(player.state.grounded);
 });
+test('a prepared street curb is walkable in both directions and taller walls still block',()=>{
+  const ground=plane();
+  function walkable(height){
+    const curb=packet([0,0,-5,0,height,-5,0,0,5,0,height,5,4,height,-5,4,height,5],
+      [0,2,1,1,2,3,1,3,4,4,3,5]);
+    return new TriangleIndex(curb.positions,curb.indices);
+  }
+  const world=new TerrainPhysics([ground],anchor,{walkable:new Map([[ground,walkable(.12)]])});
+  assert.equal(world.streetTriangleCount,4);
+  const player=new MetricPlayer(threeLocalToEcef([-1,0,0],anchor),anchor,world);
+  for(let i=0;i<45;i++)player.step(1/60,{...idle,right:1});
+  const top=ecefToThreeLocal(player.state.ecefPosition,anchor);
+  assert(top[0]>1.5 && top[1]>.13,JSON.stringify(top));
+  assert(player.state.grounded);
+  for(let i=0;i<65;i++)player.step(1/60,{...idle,right:-1});
+  const street=ecefToThreeLocal(player.state.ecefPosition,anchor);
+  assert(street[0]<-1 && street[1]<.02,JSON.stringify(street));
+  const wallWorld=new TerrainPhysics([ground],anchor,{walkable:new Map([[ground,walkable(.5)]])});
+  const blocked=new MetricPlayer(threeLocalToEcef([-1,0,0],anchor),anchor,wallWorld);
+  for(let i=0;i<45;i++)blocked.step(1/60,{...idle,right:1});
+  assert(ecefToThreeLocal(blocked.state.ecefPosition,anchor)[0]<0);
+});
 test('steep ramp cannot turn forward motion into climbing',()=>{
   const ramp=packet([0,0,-20,20,Math.tan(Math.PI/3)*20,-20,0,0,20,20,Math.tan(Math.PI/3)*20,20]);
   const {player}=setup([plane(),ramp],[-2,0,0]);

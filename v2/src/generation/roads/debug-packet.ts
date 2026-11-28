@@ -17,7 +17,8 @@ export function buildRoadDebugPackets(graph:RoadGraph,terrains:readonly TerrainC
     validateTerrainGrid(terrain.id,terrain.subdivisions);
     const cellKey=roadCellKey(terrain.id),positions:number[]=[],colors:number[]=[];let fragmentCount=0;
     for(const f of fragments){
-      if(f.cellKey!==cellKey||!['ground','ford'].includes(f.edge.attributes.structure)||f.edge.attributes.category==='STEPS')continue;
+      if(f.cellKey!==cellKey||!['ground','ford'].includes(f.edge.attributes.structure)||
+        ['STEPS','RAILWAY'].includes(f.edge.attributes.category))continue;
       fragmentCount++;
       const color=['FOOTWAY','TRAIL','CYCLEWAY'].includes(f.edge.attributes.category)?[1,.78,.2]:f.edge.attributes.category==='UNKNOWN'?[1,.3,.8]:[.1,.95,1];
       const ts=parameters(f.a,f.b,terrain);

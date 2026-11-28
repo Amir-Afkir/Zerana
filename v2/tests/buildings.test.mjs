@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { geodeticDegrees } from '../dist/geo/geodetic.js';
+import { cellId, MercatorCellScheme } from '../dist/geo/mercator-cell-scheme.js';
+import { projectMercator } from '../dist/geo/mercator.js';
+import { degrees, meters } from '../dist/geo/units.js';
+import { buildBuildingPacket, buildingPacketBytes, validateBuildingPacket } from '../dist/generation/buildings/generator.js';
+import { BUILDING_LIMITS, fitBuildingPacket } from '../dist/generation/buildings/model.js';
+import { pitchedRoofFrame } from '../dist/generation/buildings/roof.js';
+import { DISTRICT_GRID, syntheticBuildingFootprints, syntheticDistrictRoadLines, syntheticDistrictStreetStart } from '../dist/generation/buildings/synthetic.js';
+import { buildTerrainCell } from '../dist/generation/terrain/terrain-builder.js';
+import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
+import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevation.js';
+import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
+import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
+
+const scheme = new MercatorCellScheme();
+const geo = (lon,lat) => geodeticDegrees(degrees(lon),degrees(lat),meters(0));
+const source = syntheticElevation('flat');
+const terrain = id => buildTerrainCell(id,new TerrainSampler(source),16);
+const rect = (w,n,e,s) => [[w,n],[e,n],[e,s],[w,s]];
+
+test('district is a metric walkable lattice and resolves into two regional palettes', () => {
+  const {step,sourceLevel,extent} = DISTRICT_GRID;
+  const roads = syntheticDistrictRoadLines();
+  assert.equal(roads.length, 2*extent/step);
+  for (const {lines} of roads) {
+    const [a,b] = lines[0];
+    assert.ok(a[0]===b[0] ? a[0]%step===0 : a[1]===b[1]&&a[1]%step===0);
+  }
+  for (const [loc,profile] of [[geo(2.35,48.86),'masonry'],[geo(-5.81,35.76),'coastal']]) {
+    const start = syntheticDistrictStreetStart(loc), p=projectMercator(start.longitudeRad,start.latitudeRad);
+    const row = p.v*(2**sourceLevel)*extent/step;
+    assert.ok(Math.abs(row-Math.round(row))<1e-8);
+    const centre=scheme.getCellAt(start,19), ids=[centre,...scheme.getNeighbors(centre)];
+    const results = ids.flatMap(id => {
+      const t=terrain(id), candidates=syntheticBuildingFootprints(id);
+      const packet=buildBuildingPacket(t,candidates,source);
+      validateBuildingPacket(packet,t);
+      assert.deepEqual(buildBuildingPacket(t,[...candidates].reverse(),source),packet);
+      assert.ok(buildingPacketBytes(packet)<=BUILDING_LIMITS.maxCellBytes);
+      return packet.buildings;
+    });
+    assert.ok(results.length>=12);
+    assert.equal(new Set(results.map(b=>b.id)).size,results.length);
+    assert.ok(results.some(b=>b.profile===profile));
+    assert.ok(results.every(b=>b.baseY>=Math.max(...b.outer.map(p=>p[1]))&&b.heightAuthority==='estimated'));
+  }
+});
+
+test('a mapped building crossing a WorldCell edge has one owner and preserves its measured height', () => {
+  const id=scheme.getCellAt(geo(2.35,48.86),19), n=2**id.level;
+  const t=terrain(id), next=terrain(cellId(id.level,id.x+1,id.y));
+  const outer=rect((id.x+.7)/n,(id.y+.2)/n,(id.x+1.15)/n,(id.y+.45)/n);
+  const f={id:'mapped-test', sourceKey:'fixture/v1', outer,holes:[],kind:'residential',heightMeters:11.2,levels:3,roofHint:'gable'};
+  const a=buildBuildingPacket(t,[f,f],source), b=buildBuildingPacket(next,[f],source);
+  assert.equal(a.buildings.length,1);
+  assert.equal(b.buildings.length,0);
+  const rawPreview=buildBuildingPacket(t,[f]);
+  validateBuildingPacket(rawPreview,t);
+  assert.equal(rawPreview.buildings.length,1);
+  assert.ok(Math.max(...rawPreview.buildings[0].outer.map(p=>p[0]))>t.bounds.max[0]+1);
+  const shortCoverage={...source,heightAt:()=>{throw new RangeError('Missing raster coverage: fixture');}};
+  assert.deepEqual(buildBuildingPacket(t,[f],shortCoverage),rawPreview);
+  const first=a.buildings[0];
+  assert.equal(first.heightAuthority,'mapped');
+  assert.equal(first.height+first.roofHeight,11.2);
+  assert.ok(first.roofHeight>0);
+  validateBuildingPacket(a,t);
+  assert.throws(()=>validateBuildingPacket({...a,terrainSourceId:'wrong'},t),/BUILDING_PACKET_CONTRACT/);
+  assert.throws(()=>validateBuildingPacket({...a,buildings:[first,first]},t),/BUILDING_PACKET_CONTRACT/);
+});
+
+test('wet footprints exclude overlapping foundations, while a dry island remains usable', () => {
+  const id=scheme.getCellAt(geo(2.35,48.86),19), n=2**id.level, t=terrain(id);
+  const w=id.x/n,e=(id.x+1)/n,h=id.y/n,s=(id.y+1)/n;
+  const u=q=>w+(e-w)*q, v=q=>h+(s-h)*q;
+  const outer=rect(u(.4),v(.4),u(.6),v(.6)), dryHole=rect(u(.32),v(.32),u(.68),v(.68));
+  const water={key:'water',kind:'CLOSED_STANDING_WATER',rings:[rect(w,h,e,s)],core:[w,h,e,s],level:5};
+  const house={id:'building',sourceKey:'fixture/v1',outer,holes:[],kind:'residential',heightMeters:null,levels:2};
+  assert.equal(buildBuildingPacket(t,[house],source,{waterFootprints:[water]}).buildings.length,0);
+  const dry=buildBuildingPacket(t,[house],source,{waterFootprints:[{...water,rings:[...water.rings,dryHole]}]});
+  assert.equal(dry.buildings.length,1);
+  assert.equal(dry.buildings[0].heightAuthority,'levels');
+});
+
+test('a building at the antimeridian stays local and keeps one half-open owner', () => {
+  const n=2**19, west=terrain(cellId(19,n-1,n/2)), east=terrain(cellId(19,0,n/2));
+  const footprint={id:'dateline',sourceKey:'fixture/v1',outer:rect((n-.15)/n,.5+.2/n,.1/n,.5+.45/n),
+    holes:[],kind:'residential',heightMeters:8,levels:2};
+  const a=buildBuildingPacket(west,[footprint],source), b=buildBuildingPacket(east,[footprint],source);
+  assert.equal(a.buildings.length,1);
+  assert.equal(b.buildings.length,0);
+  validateBuildingPacket(a,west);
+  assert.ok(a.buildings[0].outer.every(([x,y,z])=>Math.hypot(x,y,z)<90));
+});
+
+test('cartographic street rejects a crossing foundation and orients the closest facade', () => {
+  const id=cellId(19,2**18,2**18), n=2**id.level, t=terrain(id);
+  const u=x=>(id.x+x)/n, v=y=>(id.y+y)/n;
+  const graph=buildRoadGraph([{providerId:'fixture',version:'1',digest:'0'.repeat(64),z:19,x:id.x,y:id.y,extent:4096,
+    features:[{attributes:normalizeMapboxRoad({class:'street',type:'residential',structure:'none',layer:0,surface:'paved'}),
+      lines:[[[0,1600],[4096,1600]]]},
+    {attributes:normalizeMapboxRoad({class:'path',type:'footway',structure:'none',layer:0,surface:'paved'}),
+      lines:[[[1000,1800],[1000,2300]]]}]}]);
+  const f={id:'street-side',sourceKey:'fixture/v1',outer:rect(u(.2),v(.55),u(.5),v(.8)),holes:[],kind:'commercial',heightMeters:null,levels:4};
+  const crossing={...f,id:'crossing',outer:rect(u(.2),v(.2),u(.6),v(.5))};
+  const narrowSetback={...f,id:'narrow-setback',outer:rect(u(.55),v(.4),u(.75),v(.63))};
+  const result=buildBuildingPacket(t,[crossing,f,narrowSetback],source,{roadGraph:graph});
+  assert.deepEqual(result.buildings.map(b=>b.id),[narrowSetback.id,f.id]);
+  assert.ok(result.buildings.every(b=>b.entryEdge===0));
+});
+
+test('dense mapped blocks and surveyed buildings on slopes keep their footprints', () => {
+  const id=cellId(19,2**18,2**18), n=2**id.level;
+  const u=x=>(id.x+x)/n, v=y=>(id.y+y)/n;
+  const slope={...source,heightAt:position=>meters(30*projectMercator(position.longitudeRad,position.latitudeRad).u*n-30*id.x)};
+  const t=buildTerrainCell(id,new TerrainSampler(slope),16);
+  const footprint={id:'steep-site',sourceKey:'fixture',outer:rect(u(.26),v(.05),u(.68),v(.18)),holes:[],
+    kind:'civic',heightMeters:15,levels:3};
+  const lots=Array.from({length:28},(_,i)=>{
+    const x=.07+i%7*.12, y=.3+Math.floor(i/7)*.15;
+    return {...footprint,id:`lot-${i}`,outer:rect(u(x),v(y),u(x+.08),v(y+.08))};
+  });
+  const small={...footprint,id:'small-annex',outer:rect(u(.94),v(.27),u(.95),v(.282))};
+  const packet=buildBuildingPacket(t,[footprint,...lots,small],slope);
+  validateBuildingPacket(packet,t);
+  assert.equal(packet.buildings.length,30);
+  const steep=packet.buildings.find(b=>b.id===footprint.id);
+  assert.ok(steep.baseY-Math.min(...steep.outer.map(v=>v[1]))>8);
+  assert.equal(steep.height+steep.roofHeight,15);
+  const slice={...packet,buildings:packet.buildings.slice(0,2)};
+  assert.deepEqual(fitBuildingPacket(packet,buildingPacketBytes(slice)),slice);
+  assert.equal(fitBuildingPacket(packet,255),null);
+});
+
+test('tagged roof forms retain height references through simplification and modern skins',()=>{
+  const id=scheme.getCellAt(geo(2.35,48.86),19), n=2**id.level, t=terrain(id);
+  const u=x=>(id.x+x)/n, v=y=>(id.y+y)/n;
+  const outer=rect(u(.2),v(.35),u(.62),v(.59));
+  const footprint={id:'roof-tags',sourceKey:'fixture',outer,holes:[],kind:'industrial',typology:'warehouse',
+    use:'industrial',heightMeters:12,levels:2,roofHeightMeters:2};
+  const generate = attributes => {
+    const packet=buildBuildingPacket(t,[{...footprint,...attributes}],source);
+    validateBuildingPacket(packet,t);
+    return packet.buildings[0];
+  };
+  for (const roofHint of ['gable','hip','shed','mansard','pyramid','terrace']) {
+    const b=generate({roofHint});
+    assert.equal(b.profile,'modern');
+    assert.equal(b.roofStyle,roofHint);
+    assert.equal(b.roofAuthority,'tagged');
+    assert.equal(b.height+b.roofHeight,12);
+  }
+  const eave=generate({heightReference:'eave',roofHint:'mansard'});
+  assert.ok(Math.abs(eave.height-12)<.001);
+  assert.equal(eave.roofHeight,2);
+  assert.equal(eave.groundFloorUse,'loading');
+  assert.equal(generate({levels:null}).floors,1);
+  const courtyard=generate({heightReference:'eave',roofHint:'mansard',holes:[rect(u(.3),v(.4),u(.5),v(.55))]});
+  assert.equal(courtyard.roofStyle,'flat');
+  assert.equal(courtyard.roofAuthority,'simplified');
+  assert.ok(Math.abs(courtyard.height-14)<.001);
+  const storefront=generate({typology:'apartment',use:'residential',groundFloorUse:'retail',wallMaterial:'brick',roofHint:'flat'});
+  assert.equal(storefront.typology,'apartment');
+  assert.equal(storefront.use,'residential');
+  assert.equal(storefront.groundFloorUse,'retail');
+  assert.equal(storefront.wallMaterial,'brick');
+  assert.equal(storefront.roofHeight,0);
+});
+
+test('roof ridge follows documented long edge, across hint or downhill axis',()=>{
+  const flat=[[0,0,0],[12,0,0],[12,0,8],[0,0,8]];
+  assert.equal(pitchedRoofFrame(flat).ridgeLength,12);
+  assert.equal(pitchedRoofFrame(flat,'across').ridgeLength,8);
+  assert.equal(pitchedRoofFrame(flat,undefined,90).ridgeLength,8);
+  assert.equal(pitchedRoofFrame([...flat].reverse(),undefined,180).ridgeLength,12);
+});

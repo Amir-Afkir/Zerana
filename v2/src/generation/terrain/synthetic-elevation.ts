@@ -12,17 +12,17 @@ export interface EllipsoidElevationSource {
   readonly provenance: 'synthetic';
   heightAt(position: GeodeticPosition): Meters;
 }
-export type SyntheticProfile = 'flat' | 'waves' | 'engineering' | 'engineering-raw';
+export type SyntheticProfile = 'flat' | 'waves' | 'district' | 'engineering' | 'engineering-raw';
 
 export function syntheticElevation(profile: SyntheticProfile): EllipsoidElevationSource {
   if (profile === 'engineering' || profile === 'engineering-raw') return engineeringFixtureSource(profile === 'engineering-raw');
-  if (profile !== 'flat' && profile !== 'waves') throw new RangeError('Unknown synthetic profile');
+  if (profile !== 'flat' && profile !== 'waves' && profile !== 'district') throw new RangeError('Unknown synthetic profile');
   return Object.freeze({
     id: `synthetic-${profile}-v1`,
     verticalReference: 'ELLIPSOIDAL_WGS84' as const,
     provenance: 'synthetic' as const,
     heightAt(position: GeodeticPosition): Meters {
-      if (profile === 'flat') return meters(0);
+      if (profile !== 'waves') return meters(0);
       const base = geodeticToEcef(geodeticRadians(position.longitudeRad, position.latitudeRad, meters(0)));
       // Fixed global field in metres, not per-cell noise. No random state or network.
       return meters(35 + 12 * Math.sin(base.xMeters / 180) +

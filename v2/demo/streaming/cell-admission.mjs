@@ -11,6 +11,9 @@ export class CellAdmission {
     this.bundle = ready.value;this.roads=new RoadSurfaceView(view);this.roadHandle=null;this.waterView=new WaterSurfaceView(view);this.waterHandle=null;
     this.validator = this.bundle.colliderIndex ? null : TriangleIndex.adopt(
       this.bundle.collider, this.bundle.packet.positions, this.bundle.packet.indices);
+    const road=this.bundle.roadSurface;
+    this.streetValidator=this.bundle.streetCollider&&!this.bundle.streetIndex
+      ?TriangleIndex.adopt(this.bundle.streetCollider,road.positions,road.walkableIndices):null;
   }
   advance(deadline) {
     const start = performance.now(), stage = this.stage;
@@ -23,10 +26,18 @@ export class CellAdmission {
           do { result = this.validator.next(); } while (!result.done && performance.now() < deadline);
           if (!result.done) return false;
           this.bundle.colliderIndex = result.value;
+          this.validator = null;
+        }
+        if(this.streetValidator){
+          let result;
+          do{result=this.streetValidator.next();}while(!result.done&&performance.now()<deadline);
+          if(!result.done)return false;
+          this.bundle.streetIndex=result.value;
+          this.streetValidator=null;
         }
         this.stage = 'mesh';
       } else if (stage === 'mesh') {
-        this.view.addCell(this.bundle.packet, this.bundle.texture, {visible:false});
+        this.view.addCell(this.bundle.packet, this.bundle.texture, {visible:false,landCover:this.bundle.landCover});
         this.staged = true; this.stage = 'shader';
       } else if (stage === 'shader') {
         this.stage = 'waiting-shader';
@@ -57,9 +68,9 @@ export class CellAdmission {
       if (!stage.startsWith('waiting')) this.measure(stage, performance.now() - start);
     }
   }
-  finish() { this.staged = false; this.cancelled = true; this.validator = null; }
+  finish() { this.staged = false; this.cancelled = true; this.validator = null; this.streetValidator=null; }
   cancel() {
-    this.cancelled = true; this.validator = null;
+    this.cancelled = true; this.validator = null; this.streetValidator=null;
     this.roads.remove(this.roadHandle);this.roadHandle=null;this.waterView.remove(this.waterHandle);this.waterHandle=null;
     if (this.staged) this.view.removeCell(this.bundle.packet.id);
     this.staged = false;

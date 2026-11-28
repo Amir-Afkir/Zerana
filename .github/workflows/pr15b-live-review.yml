@@ -1,7 +1,7 @@
 name: PR15b - bounded live hydro review (no deployment)
 on:
   push:
-    branches: [fix/pr15b-hydro-reconciliation, fix/pr15b-water-levels]
+    branches: [fix/pr15b-hydro-reconciliation, fix/pr15b-water-levels, fix/hydro-default-on]
 permissions:
   contents: read
 concurrency:

@@ -4,7 +4,7 @@ import { geodeticRadians } from '../../geo/geodetic.js';
 import { unprojectMercator } from '../../geo/mercator.js';
 import { meters } from '../../geo/units.js';
 import { ROAD_LIMITS,attributesKey,validateTile } from './model.js';
-import type { DecodedRoadTile,RoadEdge,RoadGraph,RoadNode } from './model.js';
+import type { BridgeStructuralStyle,DecodedRoadTile,RoadEdge,RoadGraph,RoadNode } from './model.js';
 import { fraction,box,clip,pointKey,same,value,add,compare } from './exact.js';
 import type { RoadPoint } from './exact.js';
 
@@ -32,7 +32,7 @@ export function buildRoadGraph(tiles:readonly DecodedRoadTile[]):RoadGraph {
     if(old&&old.digest!==tile.digest)throw new Error('ROAD_SNAPSHOT_CONFLICT');
     tileMap.set(k,tile);
   }
-  const edges=new Map<string,RoadEdge>();let duplicates=0;
+  const edges=new Map<string,RoadEdge>(),styles=new Map<string,BridgeStructuralStyle|null>();let duplicates=0;
   for(const [tileKey,tile] of [...tileMap].sort(([a],[b])=>a.localeCompare(b))){
     const bounds=box(tile.z,tile.x,tile.y);
     for(const feature of tile.features){
@@ -46,9 +46,17 @@ export function buildRoadGraph(tiles:readonly DecodedRoadTile[]):RoadGraph {
           if(same(originalA,originalB))continue;
           const clipped=clip(originalA,originalB,bounds);if(!clipped)continue;
           let [a,b]=clipped,context:readonly [RoadPoint,RoadPoint]=[originalA,originalB];
-          if(feature.attributes.oneway==='both'&&pointKey(a)>pointKey(b)){[a,b]=[b,a];context=[originalB,originalA];}
+          const side=feature.attributes.bikeLane;
+          if(feature.attributes.oneway==='both'&&side!=='left'&&side!=='right'&&pointKey(a)>pointKey(b)){
+            [a,b]=[b,a];context=[originalB,originalA];
+          }
           const k=JSON.stringify(['roads-v1',tile.providerId,tile.version,tile.z,semantic,pointKey(a),pointKey(b)]);
           const evidence=`${tileKey}@${tile.digest}`;
+          const style=feature.attributes.bridgeStyle;
+          if(feature.attributes.structure==='bridge'&&style){
+            const previous=styles.get(k);
+            styles.set(k,previous===undefined||previous===style?style:null);
+          }
           if(edges.has(k)){
             const old=edges.get(k);duplicates++;
             const contextKey=(c:readonly [RoadPoint,RoadPoint]):string=>JSON.stringify(c.map(pointKey));
@@ -61,13 +69,22 @@ export function buildRoadGraph(tiles:readonly DecodedRoadTile[]):RoadGraph {
       }
     }
   }
+  // Structural details describe the same axis. Keep a single unambiguous style
+  // if metadata on identical axes differs, independently of feature order.
+  const orderedEdges=[...edges.values()].sort((a,b)=>a.key.localeCompare(b.key)).map(edge=>{
+    const style=styles.get(edge.key);
+    if(style===undefined||style===edge.attributes.bridgeStyle)return edge;
+    const {bridgeStyle,...attributes}=edge.attributes;
+    return {...edge,attributes:style?{...attributes,bridgeStyle:style}:attributes};
+  });
   const nodes=new Map<string,{point:RoadPoint;edges:string[];sourceBoundary:boolean}>();
-  for(const edge of [...edges.values()].sort((a,b)=>a.key.localeCompare(b.key))){
+  for(const edge of orderedEdges){
     for(const p of [edge.a,edge.b]){
       const a=edge.attributes;
       // Unknown vertical strata remain isolated. Even equal known strata provide
       // only a CARTOGRAPHIC junction candidate, not a proven navigable junction.
-      const stratum=a.structure!=='unknown'&&a.layer!==null?`${a.structure}/${a.layer}`:edge.key;
+      const mode=a.category==='RAILWAY'?'railway/':'';
+      const stratum=a.structure!=='unknown'&&a.layer!==null?`${mode}${a.structure}/${a.layer}`:edge.key;
       const k=`${stratum}:${pointKey(p)}`;
       const z=tiles[0]!.z,n=2n**BigInt(z);
       const boundary=(p.u.n*n)%p.u.d===0n||(p.v.n*n)%p.v.d===0n;
@@ -77,7 +94,7 @@ export function buildRoadGraph(tiles:readonly DecodedRoadTile[]):RoadGraph {
   }
   const result:RoadNode[]=[...nodes].sort(([a],[b])=>a.localeCompare(b)).map(([k,n])=>({key:k,...n,edges:n.edges.sort()}));
   return {schema:'zerana-road-kernel-v1',topologyAuthority:'cartographic-not-routable',
-    edges:[...edges.values()].sort((a,b)=>a.key.localeCompare(b.key)),nodes:result,
+    edges:orderedEdges,nodes:result,
     duplicateSegments:duplicates,unresolvedSourcePorts:result.filter(n=>n.sourceBoundary&&n.edges.length===1).length,
     sourceTiles:[...tileMap].map(([k,t])=>`${k}@${t.digest}`).sort()};
 }

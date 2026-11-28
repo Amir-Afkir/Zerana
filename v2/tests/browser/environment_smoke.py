@@ -22,7 +22,7 @@ LIVE = os.getenv('ZERANA_LIVE_ENVIRONMENT') == '1'
 OUTPUT = ROOT / 'browser-results' / ('environment-live' if LIVE else 'environment')
 LIMIT = 128
 
-def environmental_mvt(bad=False):
+def environmental_mvt(bad=False, dry=False):
     output = mvt()
     rect = lambda x,y,w,h: [(x,y),(x+w,y),(x+w,y+h),(x,y+h)]
     layers = [('water',3,[rect(1300,900,2100,2800),list(reversed(rect(2250,1800,400,400)))],''),
@@ -30,6 +30,8 @@ def environmental_mvt(bad=False):
               ('landuse',3,[rect(100,100,3950,3800)],'wood'),
               ('landuse_overlay',3,[rect(900,100,600,3800)],'wetland')]
     for name,kind,paths,cls in layers:
+        if dry and name in ['water', 'waterway']:
+            continue
         layer = field(1,2,name.encode())+field(15,0,2)+field(5,0,4096)
         layer += field(3,2,b'class')+field(4,2,field(1,2,cls.encode()))
         geom=[];x=y=0
@@ -110,7 +112,7 @@ async def run(base):
             await select_source('mapbox')
             return await ready()
         try:
-            await page.goto(query(base,source='synthetic',level='19',environment='1'),wait_until='domcontentloaded')
+            await page.goto(query(base,source='synthetic',level='19',environment='1',hydro='0',side='3'),wait_until='domcontentloaded')
             initial=await ready();report['commit']=initial['terrain']['buildSha']
             if os.getenv('ZERANA_EXPECTED_SHA'):assert report['commit']==os.environ['ZERANA_EXPECTED_SHA']
             assert any(c['segmentCount']>0 for c in initial['env']['cells']) and not vectors

@@ -2,8 +2,10 @@ import type { RoadPoint } from './exact.js';
 
 export const ROAD_LIMITS=Object.freeze({maxTiles:16,maxFeatures:12000,maxPoints:120000,
   maxEdges:60000,maxFragments:30000,maxDebugSegments:60000,maxCells:9,maxExtent:65536});
-export type RoadCategory='MOTORWAY'|'TRUNK'|'PRIMARY'|'SECONDARY'|'TERTIARY'|'STREET'|'SERVICE'|'TRACK'|'PEDESTRIAN'|'CYCLEWAY'|'FOOTWAY'|'TRAIL'|'STEPS'|'CONSTRUCTION'|'UNKNOWN';
+export type RoadCategory='MOTORWAY'|'TRUNK'|'PRIMARY'|'SECONDARY'|'TERTIARY'|'STREET'|'SERVICE'|'TRACK'|'PEDESTRIAN'|'CYCLEWAY'|'FOOTWAY'|'TRAIL'|'STEPS'|'CONSTRUCTION'|'RAILWAY'|'UNKNOWN';
 export type RoadStructure='ground'|'bridge'|'tunnel'|'ford'|'unknown';
+export type BridgeStructuralStyle='beam'|'arch'|'cable-stayed'|'suspension'|'viaduct'|'lift'|'bascule';
+export type BikeLane='left'|'right'|'both'|'yes'|'no'|'unknown';
 export interface RoadAttributes {
   readonly category:RoadCategory;
   readonly sourceClass:string; readonly sourceType:string;
@@ -11,6 +13,9 @@ export interface RoadAttributes {
   readonly oneway:'forward'|'both'|'unknown';
   readonly surface:'paved'|'unpaved'|'unknown'; readonly access:'restricted'|'unknown';
   readonly widthMeters:number|null; readonly widthProvenance:'unknown';
+  readonly pedestrianRole?:'sidewalk'|'crossing';
+  readonly bikeLane?:BikeLane;
+  readonly bridgeStyle?:BridgeStructuralStyle;
 }
 export interface DecodedRoadFeature { readonly attributes:RoadAttributes; readonly lines:readonly (readonly (readonly [number,number])[])[]; }
 export interface DecodedRoadTile {
@@ -31,7 +36,8 @@ export interface RoadGraph {
   readonly sourceTiles:readonly string[];
 }
 export function attributesKey(a:RoadAttributes):string {
-  return JSON.stringify([a.category,a.sourceClass,a.sourceType,a.structure,a.layer,a.oneway,a.surface,a.access]);
+  const base=[a.category,a.sourceClass,a.sourceType,a.structure,a.layer,a.oneway,a.surface,a.access];
+  return JSON.stringify(a.bikeLane&&a.bikeLane!=='unknown'?[...base,a.bikeLane]:base);
 }
 export function validateTile(t:DecodedRoadTile):void {
   const n=2**t.z;

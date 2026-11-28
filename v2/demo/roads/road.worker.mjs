@@ -6,6 +6,8 @@ import { buildRoadGraph,clipRoadGraph } from '../../src/generation/roads/kernel.
 import { buildRoadDebugPackets } from '../../src/generation/roads/debug-packet.ts';
 
 import { buildRoadSurface } from '../../src/generation/roads/surface.ts';
+import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 
 let current=null;const source=new RoadSource(),waterSource=new WaterSource();
 self.onmessage=async({data})=>{
@@ -15,7 +17,7 @@ self.onmessage=async({data})=>{
   try{
     if(!['synthetic','mapbox'].includes(job.source)||!Array.isArray(job.terrains)||job.terrains.length<1||job.terrains.length>9)throw new Error('ROAD_JOB_CONTRACT');
     const ids=job.terrains.map(t=>t.id),started=performance.now();
-    const result=job.source==='mapbox'?await source.load(ids,job.token,controller.signal,job.httpGrant):{tiles:syntheticRoadTiles(ids,job.profile),attempts:0,attribution:null,cacheHits:0,cacheBytes:0};
+    const result=job.source==='mapbox'?await source.load(ids,job.token,controller.signal,job.httpGrant,undefined,job.visuals===true):{tiles:syntheticRoadTiles(ids,job.profile),attempts:0,attribution:null,cacheHits:0,cacheBytes:0};
     attempts=result.attempts;
     const graph=buildRoadGraph(result.tiles);
     if(job.mode==='surface'){
@@ -39,10 +41,16 @@ self.onmessage=async({data})=>{
           onAttempt:()=>{if(attempts>=job.httpGrant)throw new Error('WATER_HTTP_BUDGET');attempts++;}});
         water=w.packet;waterAttributions=w.attributions;waterCacheBytes=w.cacheBytes;
       }catch(e){waterError=/^WATER_[A-Z_]+$/.test(e.message)?e.message:'WATER_SOURCE_UNAVAILABLE';}
+      let buildings=null;
+      if(job.visuals)try{
+        const terrain=job.terrains[0];
+        const footprints=job.profile==='district'?syntheticBuildingFootprints(terrain.id):result.tiles.flatMap(t=>t.buildings||[]);
+        buildings=buildBuildingPacket(terrain,footprints,undefined,{roadGraph:graph});
+      }catch(e){if(job.profile==='district')throw e;}
       if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
-      self.postMessage({kind:'result',ticket,surface,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,attribution:result.attribution,attempts,
+      self.postMessage({kind:'result',ticket,surface,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,
         summary:{decodedSnapshots:result.decodedSnapshots||0,cacheBytes:result.cacheBytes,cacheHits:result.cacheHits,generationMs:performance.now()-started}},
-        [...(surface?[surface.positions.buffer,surface.normals.buffer,surface.colors.buffer,surface.uvs.buffer,surface.indices.buffer]:[]),...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,water.uvs.buffer,water.indices.buffer]:[])]);
+        [...(surface?[surface.positions.buffer,surface.normals.buffer,surface.colors.buffer,surface.uvs.buffer,surface.paintCoordinates.buffer,surface.indices.buffer]:[]),...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer]:[])]);
       return;
     }
     const fragments=clipRoadGraph(graph,ids),packets=buildRoadDebugPackets(graph,job.terrains);

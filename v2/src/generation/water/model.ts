@@ -1,7 +1,7 @@
 import type { RoadPoint,ExactBox } from '../roads/exact.js';
 import type { Polygon } from './geometry.js';
 import type { HeightReference } from '../terrain/elevation-source.js';
-export const WATER_VERSION='water-preview-v1';
+export const WATER_VERSION='water-preview-v2';
 export const WATER_LIMITS=Object.freeze({gridDivisions:16,maxSourceTriangles:16384,maxSourcePoints:16384,
   maxVertices:16000,maxTriangles:20000,maxOperations:150000,maxPieces:128,
   packetBytes:1048576,residentBytes:4194304,regionEntries:4,regionBytes:16777216});

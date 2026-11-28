@@ -43,7 +43,7 @@ jobs:
         run: npm --prefix v2 run check
       - name: Validate bounded road MVT adapters
         run: node v2/scripts/test-road-adapters.mjs
-      - name: Build V1 and isolated V2 preview
+      - name: Build V2 Pages site
         env:
           VITE_MAPBOX_API_KEY: ${{ secrets.VITE_MAPBOX_API_KEY }}
         run: node scripts/build-pages.mjs
@@ -66,7 +66,7 @@ jobs:
         run: python v2/tests/browser/engineering_smoke.py
       - name: Validate automatic road surfaces before publication
         run: python v2/tests/browser/road_surface_smoke.py
-      - name: Validate combined site without real provider calls
+      - name: Validate V2 site without real provider calls
         run: python v2/tests/browser/preview_smoke.py
       - name: Validate metric player before publication
         run: python v2/tests/browser/player_smoke.py
@@ -82,7 +82,7 @@ jobs:
         run: python v2/tests/browser/roads_smoke.py
       - name: Configure Pages
         uses: actions/configure-pages@v5
-      - name: Upload combined Pages artifact
+      - name: Upload V2 Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist
@@ -106,7 +106,7 @@ jobs:
         uses: actions/deploy-pages@v4
 
   verify-published:
-    name: Verify published V1 and V2
+    name: Verify published V2 site
     needs: deploy
     runs-on: ubuntu-latest
     timeout-minutes: 30

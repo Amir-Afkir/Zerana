@@ -5,6 +5,7 @@ import {VectorTile} from '@mapbox/vector-tile';
 import {decodeRoadMvt,MAX_MVT_BYTES} from '../../demo/roads/mvt-roads.mjs';
 import {RoadSource,planRoadTiles,parseRoadMetadata} from '../../demo/roads/road-source.mjs';
 import {buildRoadGraph} from '../../src/generation/roads/kernel.ts';
+import {WeightedLru} from '../../src/streaming/weighted-lru.ts';
 const id={z:16,x:32768,y:32768};
 const meta={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
 const cells=[{scheme:'web-mercator',level:17,x:65536,y:65536}];
@@ -57,6 +58,45 @@ test('identical source tiles reused without another download or decode',async()=
  const first=await source.load(cells,'pk.fixture',new AbortController().signal,32);assert.equal(first.attempts,10);
  const second=await source.load(cells,'pk.fixture',new AbortController().signal,22);assert.equal(second.attempts,0);assert.ok(second.cacheHits>=9);
  assert.equal(requests.length,10);assert.strictEqual(first.tiles[0],second.tiles[0]);
+});
+test('a shifting source halo reuses all warm tiles under cache pressure',async()=>{
+ const source=new RoadSource(async url=>url.includes('.json?')?new Response(JSON.stringify(json)):new Response(encode()));
+ source.cache=new WeightedLru(16*1048576,9);
+ const signal=new AbortController().signal,west=[{...cells[0],x:cells[0].x-2}];
+ const first=await source.load(cells,'pk.fixture',signal,32);
+ const next=await source.load(west,'pk.fixture',signal,3);
+ const key=({z,x,y})=>`${z}/${x}/${y}`;
+ assert.equal(next.attempts,3);
+ assert.equal(next.decodedSnapshots,12);
+ assert.deepEqual(next.tiles.map(key),planRoadTiles(west,16).map(key));
+ assert.equal(next.tiles.filter(tile=>first.tiles.includes(tile)).length,6);
+ assert.equal(source.cache.size,9);
+});
+test('requested building tiles have priority over the halo under vector and building budgets',async()=>{
+ const source=new RoadSource(()=>{throw Error('unexpected HTTP');});
+ source.token='pk.fixture';source.metadata=parseRoadMetadata(json);
+ const ids=planRoadTiles(cells,16),key=t=>`${t.z}/${t.x}/${t.y}`;
+ const cached=ids.map(tile=>({...tile,buildingBytes:524288,decodedBytes:4096+524288,
+  environment:{tile:key(tile)},buildings:[{id:key(tile)}]}));
+ for(const tile of cached)source.cache.set(`${key(tile)}:1`,tile,tile.decodedBytes);
+ const owner=tiles=>tiles.find(t=>key(t)===key(id));
+ const signal=new AbortController().signal;
+ const retained=await source.load(cells,'pk.fixture',signal,0,()=>{},true);
+ assert.deepEqual(retained.tiles.map(key),ids.map(key));
+ assert.strictEqual(owner(retained.tiles),owner(cached));
+ assert.equal(retained.tiles.filter(tile=>tile.buildings.length).length,4);
+ assert.ok(retained.tiles.every(tile=>tile.environment));
+ assert.equal(retained.attempts,0);
+ assert.ok(cached.every(tile=>tile.buildings.length===1));
+
+ const dense=new Map(cached.map(tile=>[`${key(tile)}:1`,{...tile,decodedBytes:Math.floor(31*1048576/9)+tile.buildingBytes}]));
+ source.cache.get=cacheKey=>dense.get(cacheKey);
+ const crowded=await source.load(cells,'pk.fixture',signal,0,()=>{},true);
+ assert.deepEqual(crowded.tiles.map(key),ids.map(key));
+ assert.equal(owner(crowded.tiles).buildings.length,1);
+ assert.equal(crowded.tiles.filter(tile=>tile.buildings.length).length,2);
+ assert.ok(crowded.tiles.every(tile=>tile.environment));
+ assert.ok(crowded.tiles.reduce((bytes,tile)=>bytes+tile.decodedBytes,0)<=32*1048576);
 });
 test('real attempt grant is checked before network and retained on failure',async()=>{
  let count=0;const source=new RoadSource(async()=>{count++;return new Response(JSON.stringify(json));});

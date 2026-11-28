@@ -16,6 +16,8 @@ STATE='''({water:window.__ZERANA_WATER_DEBUG__,road:window.__ZERANA_ROAD_SURFACE
  env:window.__ZERANA_ENVIRONMENT_DEBUG__,stream:window.__ZERANA_STREAM_DEBUG__,
  terrain:window.__ZERANA_TERRAIN_DEBUG__,player:window.__ZERANA_PLAYER_DEBUG__})'''
 READY='''() => {const w=window.__ZERANA_WATER_DEBUG__,s=window.__ZERANA_STREAM_DEBUG__,r=window.__ZERANA_ROAD_SURFACE_DEBUG__;
+ const status=document.querySelector('#status.error');if(status)throw Error(status.textContent);
+ if(w?.terrainModified)throw Error('EXPECTED_LEGACY_WATER');
  if(w?.error)throw Error(w.error);if(s?.error)throw Error(s.error);if(r?.error)throw Error(r.error);
  return s?.active&&!s.waitingForWindow&&s.shownKeys.length===9&&s.shownKeys.every(k=>w?.cells.some(c=>c.key===k&&c.ready)&&r?.cells.some(c=>c.key===k));}'''
 
@@ -98,7 +100,7 @@ async def run(base):
                 report.setdefault('visibleWaterPixels',{})[name]=pixels
             await page.screenshot(path=str(OUTPUT/f'{name}.png'))
         try:
-            await page.goto(query(base,source='synthetic',level='19',water='1'),wait_until='domcontentloaded')
+            await page.goto(query(base,source='synthetic',level='19',water='1',hydro='0',side='3'),wait_until='domcontentloaded')
             initial=await ready();report['commit']=initial['terrain']['buildSha']
             if os.getenv('ZERANA_EXPECTED_SHA'):assert report['commit']==os.environ['ZERANA_EXPECTED_SHA']
             assert any(c['drawn'] and c['triangleCount']>0 for c in initial['water']['cells'])

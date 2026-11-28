@@ -9,6 +9,7 @@ import { box,value,pointKey } from '../roads/exact.js';
 import { area2,bounds,overlaps,rectangle,intersect,partition } from './geometry.js';
 import type { Polygon } from './geometry.js';
 import { pointInRing } from '../environment/kernel.js';
+import { metricFactors } from '../hydro/conditioned-elevation.js';
 import { hydroLevel,hydroGridPoint } from './hydro.js';
 import { WATER_LIMITS as L,WATER_VERSION } from './model.js';
 import type { HydroRegion,WaterRead } from './model.js';
@@ -16,6 +17,8 @@ import type { HydroRegion,WaterRead } from './model.js';
 export interface WaterPacket {
   readonly schema:typeof WATER_VERSION; readonly cellKey:string;readonly terrainSourceId:string;
   readonly positions:Float32Array;readonly normals:Float32Array;readonly uvs:Float32Array;readonly indices:Uint16Array;
+  /** Visual influence within eight metres of an enclosed waterbody's mapped banks. */
+  readonly shoreInfluence:Uint8Array;
   readonly triangleCount:number;readonly areaSquareMeters:number;readonly regionKey:string;
   readonly enclosedLevels:number;readonly deferredWaterways:number;
   readonly minLevelMeters:number|null;readonly maxLevelMeters:number|null;
@@ -25,7 +28,67 @@ export interface WaterPacket {
   readonly terrainModified:boolean;readonly collidersAdded:0;readonly swimming:false;
 }
 export function waterPacketBytes(p:WaterPacket):number {
-  return p.positions.byteLength+p.normals.byteLength+p.uvs.byteLength+p.indices.byteLength+p.readSet.length*256+p.sourceTiles.length*256+2048;
+  return p.positions.byteLength+p.normals.byteLength+p.uvs.byteLength+p.indices.byteLength+p.shoreInfluence.byteLength+
+    p.readSet.length*256+p.sourceTiles.length*256+2048;
+}
+
+const SHORE_REACH_METERS=8;
+const MAX_SHORE_QUERY_TESTS=256;
+type BankSegment=readonly [u0:number,v0:number,u1:number,v1:number];
+type BankIndex={west:number;north:number;east:number;south:number}&
+  ({segments:BankSegment[]}|{children:readonly [BankIndex,BankIndex]});
+type BankSamples={index:BankIndex|null;values:Map<string,number>};
+
+function indexBanks(segments:BankSegment[]):BankIndex {
+  let west=Infinity,north=Infinity,east=-Infinity,south=-Infinity;
+  for (const [u0,v0,u1,v1] of segments) {
+    west=Math.min(west,u0,u1);
+    north=Math.min(north,v0,v1);
+    east=Math.max(east,u0,u1);
+    south=Math.max(south,v0,v1);
+  }
+  const bounds={west,north,east,south};
+  if (segments.length<=8) return {...bounds,segments};
+  const axis=east-west>=south-north?0:1;
+  segments.sort((a,b)=>a[axis]!+a[axis+2]!-b[axis]!-b[axis+2]!);
+  const middle=Math.floor(segments.length/2);
+  return {...bounds,children:[indexBanks(segments.slice(0,middle)),indexBanks(segments.slice(middle))]};
+}
+
+function shoreIndex(rings:readonly Polygon[]):BankIndex|null {
+  if (rings.reduce((count,ring)=>count+ring.length,0)>L.maxSourcePoints) return null;
+  const segments:BankSegment[]=[];
+  for (const ring of rings) for (let i=0;i<ring.length;i++) {
+    const a=ring[i]!,b=ring[(i+1)%ring.length]!;
+    segments.push([value(a.u),value(a.v),value(b.u),value(b.v)]);
+  }
+  return segments.length?indexBanks(segments):null;
+}
+
+function bankInfluence(index:BankIndex,u:number,v:number):number {
+  const [east,south]=metricFactors(v);
+  let nearestSquared=SHORE_REACH_METERS**2,tests=0;
+  const visit=(node:BankIndex):void=>{
+    if (nearestSquared===0||++tests>MAX_SHORE_QUERY_TESTS) return;
+    const dx=Math.max(node.west-u,u-node.east,0)*east;
+    const dy=Math.max(node.north-v,v-node.south,0)*south;
+    if (dx*dx+dy*dy>=nearestSquared) return;
+    if ('children' in node) {
+      for (const child of node.children) visit(child);
+      return;
+    }
+    for (const [u0,v0,u1,v1] of node.segments) {
+      if (++tests>MAX_SHORE_QUERY_TESTS) return;
+      const x=(u-u0)*east,y=(v-v0)*south;
+      const du=(u1-u0)*east,dv=(v1-v0)*south;
+      const t=Math.max(0,Math.min(1,(x*du+y*dv)/(du*du+dv*dv||1)));
+      nearestSquared=Math.min(nearestSquared,(x-t*du)**2+(y-t*dv)**2);
+      if (nearestSquared===0) return;
+    }
+  };
+  visit(index);
+  if (tests>MAX_SHORE_QUERY_TESTS) return 0;
+  return Math.round(255*(1-Math.sqrt(nearestSquared)/SHORE_REACH_METERS));
 }
 export function validateWaterReadSet(reads:readonly WaterRead[]):void {
   if(!Array.isArray(reads)||reads.length>128)throw new Error('WATER_READSET_CONTRACT');
@@ -43,7 +106,12 @@ export function assertWaterReadSets(reads:readonly WaterRead[],sets:readonly (re
 /** Union inside exact global hydro triangles. Areas precede line ribbons;
  * holes and source-core ownership survive triangulation and WorldCell clipping.
  * No duplicated coplanar surfaces, late terrain edits or water-floor collider. */
-export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:readonly WaterRead[]=[],options:{readonly hydroRevision?:string}={}):WaterPacket {
+export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:readonly WaterRead[]=[],options:{
+  readonly hydroRevision?:string;
+  /** Report the provenance of each emitted triangle, after clipping and union. */
+  readonly onTriangle?:(isOpenWater:boolean)=>void;
+  readonly onFace?:(points:readonly [Polygon[number],Polygon[number],Polygon[number]],ids:readonly [number,number,number])=>void;
+}={}):WaterPacket {
   const conditioned=options.hydroRevision!==undefined, lift=conditioned?0:.03;
   const n=r?.gridDivisions??L.gridDivisions;
   if(n!==16&&n!==64)throw new Error('WATER_REGION_CONTRACT');
@@ -55,7 +123,9 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
   const cellBox=box(t.id.level,t.id.x,t.id.y),cell=rectangle(cellBox),period=2**r.z*n;
   if(!overlaps(cellBox,r.geometry.core))throw new Error('WATER_REGION_MISMATCH');
   const primitives=r.geometry.primitives.filter(p=>overlaps(p.bounds,cellBox));
-  const positions:number[]=[],normals:number[]=[],uvs:number[]=[],indices:number[]=[],vertices=new Map<string,number>();
+  const positions:number[]=[],normals:number[]=[],uvs:number[]=[],indices:number[]=[],shoreVisuals:number[]=[];
+  const vertices=new Map<string,number>(),banks=new Map<string,BankSamples>();
+  const basinRings=new Map(r.geometry.basins.map(basin=>[basin.key,basin.rings]));
   let operations=0,area=0,minLevel=Infinity,maxLevel=-Infinity;
   const uOffset=Math.floor(t.id.x*2**(20-t.id.level)/256)*256,vOffset=Math.floor(t.id.y*2**(20-t.id.level)/256)*256;
   const vertex=(p:Polygon[number],basinKey:string|null):number=>{
@@ -63,12 +133,28 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
     // A waterway entering an enclosed footprint uses its shared boundary level.
     if(h===undefined)for(const b of r.geometry.basins)if(pointInRing(p,b.rings[0]!)!=='outside'&&b.rings.slice(1).every(ring=>pointInRing(p,ring)==='outside')){h=r.basinLevels.get(b.key);break;}
     h??=hydroLevel(r,u,v);if(!Number.isFinite(h))throw new Error('WATER_HEIGHT_UNRESOLVED');
-    const k=`${pointKey(p)}/${h}`,old=vertices.get(k);if(old!==undefined)return old;
+    // Use source banks, including islands. The boundaries of cell cuts and
+    // waterway ribbons do not contribute to the visual shore band.
+    const point=pointKey(p);
+    let shore=0;
+    if (basinKey!==null&&r.basinLevels.has(basinKey)) {
+      let bank=banks.get(basinKey);
+      if (!bank) {
+        bank={index:shoreIndex(basinRings.get(basinKey)??[]),values:new Map()};
+        banks.set(basinKey,bank);
+      }
+      if (bank.index) {
+        const cached=bank.values.get(point);
+        shore=cached??bankInfluence(bank.index,u,v);
+        if (cached===undefined) bank.values.set(point,shore);
+      }
+    }
+    const k=`${point}/${h}/${shore}`,old=vertices.get(k);if(old!==undefined)return old;
     if(vertices.size>=L.maxVertices)throw new Error('WATER_VERTEX_BUDGET');
     const geo=unprojectMercator({u,v}),local=ecefToThreeLocal(geodeticToEcef(geodeticRadians(geo.longitudeRad,geo.latitudeRad,meters(h+lift))),t.anchor);
     const cl=Math.cos(geo.longitudeRad),sl=Math.sin(geo.longitudeRad),cp=Math.cos(geo.latitudeRad),sp=Math.sin(geo.latitudeRad);
     const normal=enuToThree(rotate(t.anchor.ecefToEnu,vector(cp*cl,cp*sl,sp)));
-    const index=vertices.size;vertices.set(k,index);positions.push(...local);normals.push(...normal);
+    const index=vertices.size;vertices.set(k,index);positions.push(...local);normals.push(...normal);shoreVisuals.push(shore);
     uvs.push(u*2**20-uOffset,v*2**20-vOffset);minLevel=Math.min(minLevel,h);maxLevel=Math.max(maxLevel,h);return index;
   };
   const emit=(p:Polygon,basinKey:string|null):void=>{
@@ -76,6 +162,8 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
       if(area2([p[0]!,p[i]!,p[i+1]!]).n===0n)continue;
       if(indices.length>=L.maxTriangles*3)throw new Error('WATER_TRIANGLE_BUDGET');
       const a=vertex(p[0]!,basinKey),b=vertex(p[i+1]!,basinKey),c=vertex(p[i]!,basinKey);indices.push(a,b,c);
+      options.onTriangle?.(basinKey===null);
+      options.onFace?.([p[0]!,p[i]!,p[i+1]!],[a,c,b]);
       const ab=[0,1,2].map(j=>positions[b*3+j]!-positions[a*3+j]!),ac=[0,1,2].map(j=>positions[c*3+j]!-positions[a*3+j]!);
       area+=Math.hypot(ab[1]!*ac[2]!-ab[2]!*ac[1]!,ab[2]!*ac[0]!-ab[0]!*ac[2]!,ab[0]!*ac[1]!-ab[1]!*ac[0]!)/2;
     }
@@ -102,6 +190,7 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
   }
   const packet:WaterPacket={schema:WATER_VERSION,cellKey:`web-mercator/${t.id.level}/${t.id.x}/${t.id.y}`,terrainSourceId:t.sourceId,
     positions:new Float32Array(positions),normals:new Float32Array(normals),uvs:new Float32Array(uvs),indices:new Uint16Array(indices),
+    shoreInfluence:new Uint8Array(shoreVisuals),
     triangleCount:indices.length/3,areaSquareMeters:area,regionKey:r.key,enclosedLevels:r.basinLevels.size,
     deferredWaterways:r.geometry.deferredWaterways,minLevelMeters:minLevel===Infinity?null:minLevel,maxLevelMeters:maxLevel===-Infinity?null:maxLevel,
     sourceTiles:r.sourceTiles,readSet,verticalReference:r.verticalReference,heightAuthority:r.heightAuthority,renderLiftMeters:lift,...(conditioned?{hydroRevision:options.hydroRevision!}:{}),
@@ -112,6 +201,7 @@ export function validateWaterPacket(p:WaterPacket,t:TerrainCellPacket):void {
     p.heightAuthority!=='estimated-not-hydraulically-qualified'||p.verticalReference!==t.verticalReference||typeof p.terrainModified!=='boolean'||p.collidersAdded!==0||p.swimming!==false||
     (p.terrainModified?(p.renderLiftMeters!==0||!p.hydroRevision||!(/^[a-f0-9]{64}$/.test(p.hydroRevision))||!p.terrainSourceId.endsWith(p.hydroRevision)):(p.renderLiftMeters!==.03||p.hydroRevision!==undefined))||
     !(p.positions instanceof Float32Array)||!(p.normals instanceof Float32Array)||!(p.uvs instanceof Float32Array)||!(p.indices instanceof Uint16Array)||
+    !(p.shoreInfluence instanceof Uint8Array)||p.shoreInfluence.length!==p.positions.length/3||
     p.positions.length%3||p.normals.length!==p.positions.length||p.uvs.length!==p.positions.length/3*2||p.positions.length/3>L.maxVertices||
     p.indices.length%3||p.triangleCount!==p.indices.length/3||p.triangleCount>L.maxTriangles||p.indices.some(i=>i>=p.positions.length/3)||
     ![p.positions,p.normals,p.uvs].every(b=>b.every(Number.isFinite))||!Number.isFinite(p.areaSquareMeters)||p.areaSquareMeters<0||

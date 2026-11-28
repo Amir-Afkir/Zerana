@@ -1,0 +1,155 @@
+import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
+
+export type BuildingPoint = readonly [u: number, v: number];
+export type BuildingVertex = readonly [x: number, groundY: number, z: number];
+export type BuildingKind = 'residential' | 'commercial' | 'industrial' | 'civic';
+export type BuildingProfile = 'masonry' | 'coastal' | 'temperate' | 'modern';
+export type BuildingUse = 'residential' | 'commercial' | 'industrial' | 'religious' | 'education' |
+  'healthcare' | 'civic' | 'transport' | 'recreation' | 'agricultural' | 'cultural' | 'utility' | 'mixed' | 'unknown';
+export type BuildingTypology = 'house' | 'terraced' | 'apartment' | 'shop' | 'office' | 'hotel' | 'warehouse' |
+  'workshop' | 'institutional' | 'place-of-worship' | 'station' | 'recreation-hall' | 'farm-building' | 'garage' | 'shed' | 'unknown';
+export type GroundFloorUse = 'residential' | 'retail' | 'office' | 'lobby' | 'loading' | 'public' | 'service' | 'unknown';
+export type BuildingWallMaterial = 'stone' | 'plaster' | 'brick' | 'concrete' | 'wood' | 'metal' | 'glass';
+export type BuildingRoofMaterial = 'tile' | 'slate' | 'metal' | 'concrete' | 'gravel';
+export type RoofStyle = 'gable' | 'hip' | 'flat' | 'terrace' | 'shed' | 'pyramid' | 'mansard';
+export type RoofOrientation = 'along' | 'across';
+
+export const BUILDING_VERSION = 'procedural-buildings-v1';
+export const BUILDING_LIMITS = Object.freeze({
+  maxOuterPoints: 64, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
+  maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
+});
+
+export const BUILDING_USE_COLORS: Readonly<Record<BuildingUse, number>> = Object.freeze({
+  residential: 0xf5deb2, commercial: 0x0072bf, industrial: 0x808080, religious: 0x9400d4,
+  education: 0x2e8c57, healthcare: 0xcc0000, civic: 0x000080, transport: 0xff8c00,
+  recreation: 0x00bfbf, agricultural: 0x8a4512, cultural: 0xffbfcc, utility: 0x666666,
+  mixed: 0x9878a2, unknown: 0x999999,
+});
+
+export interface BuildingSemantics {
+  readonly typology?: BuildingTypology;
+  readonly use?: BuildingUse;
+  readonly groundFloorUse?: GroundFloorUse;
+  readonly wallMaterial?: BuildingWallMaterial;
+  readonly roofMaterial?: BuildingRoofMaterial;
+}
+
+interface RoofAxis {
+  readonly roofOrientation?: RoofOrientation;
+  readonly roofDirectionDegrees?: number;
+}
+
+export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
+  readonly id: string;
+  readonly featureId?: string;
+  readonly sourceKey: string;
+  readonly outer: readonly BuildingPoint[];
+  readonly holes: readonly (readonly BuildingPoint[])[];
+  readonly kind: BuildingKind;
+  readonly heightMeters: number | null;
+  readonly heightReference?: 'total' | 'eave';
+  readonly levels: number | null;
+  readonly roofHint?: RoofStyle;
+  readonly roofHeightMeters?: number;
+  readonly entryEdge?: number;
+}
+
+export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
+  readonly id: string;
+  readonly sourceKey: string;
+  readonly outer: readonly BuildingVertex[];
+  readonly holes: readonly (readonly BuildingVertex[])[];
+  readonly baseY: number;
+  readonly height: number;
+  readonly roofHeight: number;
+  readonly floors: number;
+  readonly kind: BuildingKind;
+  readonly profile: BuildingProfile;
+  readonly roofStyle: RoofStyle;
+  readonly roofAuthority?: 'tagged' | 'estimated' | 'simplified';
+  readonly wallColor: number;
+  readonly roofColor: number;
+  readonly trimColor: number;
+  readonly entryEdge: number;
+  readonly heightAuthority: 'mapped' | 'levels' | 'estimated';
+}
+
+export interface BuildingPacket {
+  readonly schema: typeof BUILDING_VERSION;
+  readonly terrainSourceId: string;
+  readonly buildings: readonly GeneratedBuilding[];
+}
+
+/** Stable scope-local choices rather than per-frame or arrival-order randomness. */
+export function buildingSeed(value: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+  return hash >>> 0;
+}
+
+function buildingBytes(b: GeneratedBuilding): number {
+  return 512 + (b.id.length + b.sourceKey.length) * 2
+    + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
+}
+
+const packetHeaderBytes = 256;
+export function buildingPacketBytes(packet: BuildingPacket): number {
+  return packet.buildings.reduce((bytes, b) => bytes + buildingBytes(b), packetHeaderBytes);
+}
+
+export function fitBuildingPacket(packet: BuildingPacket, budgetBytes: number): BuildingPacket | null {
+  let bytes = packetHeaderBytes;
+  const buildings = packet.buildings.filter(building => {
+    const size = buildingBytes(building);
+    if (bytes + size > budgetBytes) return false;
+    bytes += size;
+    return true;
+  });
+  return buildings.length ? { ...packet, buildings } : null;
+}
+
+export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainCellPacket): void {
+  const fail = (): never => { throw new Error('BUILDING_PACKET_CONTRACT'); };
+  if (!packet || packet.schema!==BUILDING_VERSION || packet.terrainSourceId!==terrain.sourceId ||
+    !Array.isArray(packet.buildings) || packet.buildings.length>BUILDING_LIMITS.maxBuildingsPerCell) fail();
+  const ids=new Set<string>();
+  const min=terrain.bounds.min, max=terrain.bounds.max, radius=BUILDING_LIMITS.maxFootprintSpanMeters;
+  let cellPoints=0;
+  for (const b of packet.buildings) {
+    if (!b||typeof b.id!=='string'||!b.id||b.id.length>256||ids.has(b.id)||typeof b.sourceKey!=='string'||
+      !b.sourceKey||b.sourceKey.length>320||!Array.isArray(b.outer)||!Array.isArray(b.holes)||
+      b.outer.length<3||b.outer.length>BUILDING_LIMITS.maxOuterPoints||
+      !Number.isInteger(b.entryEdge)||b.entryEdge<0||b.entryEdge>=b.outer.length||
+      !Number.isInteger(b.floors)||b.floors<1||b.floors>30||
+      !Number.isFinite(b.baseY)||!Number.isFinite(b.height)||b.height<1.8||b.height>350||
+      !Number.isFinite(b.roofHeight)||b.roofHeight<0||b.roofHeight>30||b.height+b.roofHeight>350+1e-8||
+      !['residential','commercial','industrial','civic'].includes(b.kind)||
+      !['masonry','coastal','temperate','modern'].includes(b.profile)||
+      !['gable','hip','flat','terrace','shed','pyramid','mansard'].includes(b.roofStyle)||
+      !['mapped','levels','estimated'].includes(b.heightAuthority)||
+      (b.roofAuthority!==undefined&&!['tagged','estimated','simplified'].includes(b.roofAuthority))||
+      (b.roofOrientation!==undefined&&!['along','across'].includes(b.roofOrientation))||
+      (b.roofDirectionDegrees!==undefined&&(!Number.isFinite(b.roofDirectionDegrees)||b.roofDirectionDegrees<0||b.roofDirectionDegrees>=360))||
+      (b.use!==undefined&&!Object.hasOwn(BUILDING_USE_COLORS,b.use))||
+      (b.typology!==undefined&&!['house','terraced','apartment','shop','office','hotel','warehouse','workshop','institutional','place-of-worship','station','recreation-hall','farm-building','garage','shed','unknown'].includes(b.typology))||
+      (b.groundFloorUse!==undefined&&!['residential','retail','office','lobby','loading','public','service','unknown'].includes(b.groundFloorUse))||
+      (b.wallMaterial!==undefined&&!['stone','plaster','brick','concrete','wood','metal','glass'].includes(b.wallMaterial))||
+      (b.roofMaterial!==undefined&&!['tile','slate','metal','concrete','gravel'].includes(b.roofMaterial))||
+      ![b.wallColor,b.roofColor,b.trimColor].every(c=>Number.isInteger(c)&&c>=0&&c<=0xffffff)) fail();
+    ids.add(b.id);
+    let buildingPoints=0;
+    for (const ring of [b.outer,...b.holes]) {
+      if (!Array.isArray(ring)||ring.length<3) fail();
+      buildingPoints+=ring.length;
+      if (buildingPoints>BUILDING_LIMITS.maxFootprintPoints) fail();
+      for (const point of ring) {
+        if (!Array.isArray(point)||point.length!==3||!point.every(Number.isFinite)||
+          point[0]<min[0]-radius||point[0]>max[0]+radius||point[2]<min[2]-radius||point[2]>max[2]+radius||
+          b.baseY-point[1]<-.01||b.baseY-point[1]>BUILDING_LIMITS.maxFoundationDropMeters+.1) fail();
+      }
+    }
+    cellPoints+=buildingPoints;
+  }
+  if (cellPoints>BUILDING_LIMITS.maxCellPoints||buildingPacketBytes(packet)>BUILDING_LIMITS.maxCellBytes) fail();
+}

@@ -83,8 +83,9 @@ async def run(base):
             }''',timeout=120000)
             return await page.evaluate('({engineering:window.__ZERANA_REAL_ENGINEERING_DEBUG__,stream:window.__ZERANA_STREAM_DEBUG__,roads:window.__ZERANA_ROAD_SURFACE_DEBUG__})')
         try:
-            await page.goto(query(base,source='mapbox',engineering='1',level='19'),wait_until='domcontentloaded')
+            await page.goto(query(base,source='mapbox',engineering='1',hydro='0',level='19',side='3'),wait_until='domcontentloaded')
             initial=await ready();report['initial']=initial
+            assert not await page.evaluate('window.__ZERANA_HYDRO_DEBUG__.active')
             expected=os.getenv('ZERANA_EXPECTED_SHA')
             report['commit']=await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.buildSha')
             if expected:assert report['commit']==expected

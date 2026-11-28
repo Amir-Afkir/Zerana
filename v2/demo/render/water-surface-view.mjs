@@ -1,18 +1,150 @@
 import * as THREE from 'three';
-export function waterMaterial(){
-  return new THREE.ShaderMaterial({uniforms:{waterTime:{value:0}},depthTest:true,depthWrite:true,transparent:false,
-    vertexShader:`varying vec2 waterUv;varying vec3 waterNormal;varying vec3 waterView;
-      void main(){waterUv=uv;waterNormal=normalize(normalMatrix*normal);vec4 p=modelViewMatrix*vec4(position,1.0);waterView=-p.xyz;gl_Position=projectionMatrix*p;}`,
-    fragmentShader:`uniform float waterTime;varying vec2 waterUv;varying vec3 waterNormal;varying vec3 waterView;
-      void main(){float x=6.28318530718*waterUv.x;float y=6.28318530718*waterUv.y;
-        vec3 n=normalize(waterNormal+vec3(.045*sin(x+waterTime*.65)+.025*sin(y-waterTime*.4),.025*cos(x-y),.04*cos(y+waterTime*.5)));
-        vec3 eye=normalize(waterView);float fresnel=.04+.75*pow(1.0-max(0.0,dot(n,eye)),5.0);
-        vec3 deep=vec3(.016,.115,.15);vec3 sky=vec3(.32,.50,.57);
-        float sun=pow(max(0.0,dot(n,normalize(eye+normalize(vec3(-.5,.8,1.0))))),96.0);
-        gl_FragColor=vec4(mix(deep,sky,fresnel)+vec3(.35)*sun,1.0);
+import { DAYLIGHT } from './district-atmosphere.mjs';
+
+export function waterMaterial(cell){
+  const {x,y,level}=cell.packet.id;
+  // Water UVs use global level-20 coordinates modulo 256. The terrain texture
+  // uses one cell and has its origin in the south-west corner.
+  const span=2**(20-level);
+  const crossings=cell.packet.waterPhotograph;
+  const segments=Array.from({length:12},(_,i)=>new THREE.Vector4(...(crossings?.segments[i]?.slice(0,4)??[0,0,0,0])));
+  const widths=Array.from({length:12},(_,i)=>crossings?.segments[i]?.[4]??0);
+  const uniforms=THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{
+    waterTime:{value:0}, waterPhoto:{value:null}, waterPhotoMix:{value:0}, nightWater:{value:0},
+    waterCellUv:{value:new THREE.Vector3(1/span,-(x*span%256)/span,1+(y*span%256)/span)},
+    waterPhotoUv:{value:new THREE.Vector4()},
+    photoCrossingCount:{value:crossings?.segments.length??0}, photoCrossings:{value:segments}, photoCrossingWidths:{value:widths},
+    photoCellMeters:{value:new THREE.Vector2(...(crossings?.meters??[1,1]))},
+    sunDirection:{value:DAYLIGHT.sun}, horizonColor:{value:DAYLIGHT.horizon}, zenithColor:{value:DAYLIGHT.zenith},
+  }]);
+  const material=new THREE.ShaderMaterial({uniforms,fog:true,depthTest:true,depthWrite:true,
+    vertexShader:`
+      attribute float shoreInfluence;
+      varying vec2 waterUv;
+      varying vec3 waterNormal, waterEast, waterView;
+      varying float waterBank;
+      #include <fog_pars_vertex>
+      void main(){
+        waterUv=uv;
+        waterBank=shoreInfluence;
+        waterNormal=normalize(normalMatrix*normal);
+        waterEast=normalize(normalMatrix*vec3(1.0,0.0,0.0));
+        vec4 mvPosition=modelViewMatrix*vec4(position,1.0);
+        waterView=-mvPosition.xyz;
+        gl_Position=projectionMatrix*mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader:`
+      uniform float waterTime, waterPhotoMix, nightWater;
+      uniform sampler2D waterPhoto;
+      uniform vec3 waterCellUv, sunDirection, horizonColor, zenithColor;
+      uniform vec4 waterPhotoUv;
+      uniform int photoCrossingCount;
+      uniform vec4 photoCrossings[12];
+      uniform float photoCrossingWidths[12];
+      uniform vec2 photoCellMeters;
+      varying vec2 waterUv;
+      varying vec3 waterNormal, waterEast, waterView;
+      varying float waterBank;
+      #include <fog_pars_fragment>
+
+      vec2 wave(vec2 uv, vec2 cycles, float speed, float strength){
+        // Whole cycles per 256-unit UV block keep phase continuous across cells.
+        float spatial=dot(uv / 256.0,cycles);
+        float phase=6.2831853*fract(spatial-waterTime*speed);
+        float resolved=1.0-smoothstep(.09,.30,fwidth(spatial));
+        return normalize(cycles)*(strength*resolved*sin(phase));
+      }
+      float photographWeight(vec2 cellUv){
+        vec2 p=cellUv*photoCellMeters;
+        float weight=1.0;
+        for(int i=0;i<12;i++){
+          if(i>=photoCrossingCount)break;
+          vec2 start=photoCrossings[i].xy, axis=photoCrossings[i].zw-start;
+          float t=clamp(dot(p-start,axis)/max(dot(axis,axis),.001),0.0,1.0);
+          float d=length(p-start-axis*t);
+          float width=photoCrossingWidths[i];
+          weight=min(weight,smoothstep(width,width+4.0,d));
+        }
+        return weight;
+      }
+
+      void main(){
+        float range=length(waterView);
+        float distant=smoothstep(44.0,112.0,range);
+        float bank=smoothstep(.06,.94,waterBank);
+        vec3 normal=normalize(waterNormal);
+        vec3 east=normalize(waterEast-normal*dot(waterEast,normal));
+        vec3 south=cross(east,normal);
+        // Broad winds change the direction and strength of the smaller ripples.
+        vec2 wind=wave(waterUv,vec2(211.0,83.0),.037,.13)
+            +wave(waterUv,vec2(-109.0,283.0),.047,.10);
+        vec2 waveUv=waterUv+wind;
+        vec2 ripples=wave(waveUv,vec2(773.0,419.0),.19,.012)
+            +wave(waveUv,vec2(-1129.0,1931.0),.31,.014)
+            +wave(waveUv,vec2(3701.0,3199.0),.51,.021)
+            +wave(waveUv,vec2(7981.0,-7897.0),.76,.016);
+        float windStrength=.73+1.70*length(wind);
+        ripples*=windStrength*mix(1.0,.42,bank)*(1.0-.82*distant);
+        vec3 n=normalize(normal+east*ripples.x+south*ripples.y);
+        vec3 eye=normalize(waterView);
+        float facing=clamp(dot(n,eye),0.0,1.0);
+        float fresnel=.02+.98*pow(1.0-facing,5.0);
+        vec3 reflection=(vec4(reflect(-eye,n),0.0)*viewMatrix).xyz;
+        vec3 reflectedSky=mix(horizonColor,zenithColor,pow(clamp(reflection.y,0.0,1.0),.53));
+        float glint=max(dot(reflection,sunDirection),0.0);
+        vec3 specular=vec3(1.0,.87,.65)*(.045*pow(glint,24.0)+.30*pow(glint,220.0));
+        vec3 deep=vec3(.019,.051,.045);
+        vec3 shallows=vec3(.081,.093,.048);
+        vec3 water=mix(mix(deep,shallows,.69*bank),reflectedSky*.56,.88*fresnel)+specular;
+
+        if(waterPhotoMix > 0.0){
+          vec2 cellUv=vec2(waterUv.x,-waterUv.y)*waterCellUv.x+waterCellUv.yz;
+          vec3 photograph=texture2D(waterPhoto,cellUv*waterPhotoUv.xy+waterPhotoUv.zw).rgb;
+          float blend=mix(.44*bank*(1.0-.66*fresnel),.96,distant)*waterPhotoMix*photographWeight(cellUv);
+          water=mix(water,photograph,blend);
+        }
+        water*=mix(vec3(1.0),vec3(.48,.60,.79),nightWater);
+        gl_FragColor=vec4(water,1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        #include <fog_fragment>
       }`});
+  updateWaterMaterial(material,cell,performance.now()/1000);
+  return material;
+}
+
+export function updateWaterMaterial(material,cell,time,lighting){
+  const uniforms=material.uniforms;
+  if(material.userData.waterLighting!==lighting){
+    const sky=lighting||DAYLIGHT;
+    uniforms.sunDirection.value.copy(sky.sun);
+    uniforms.horizonColor.value.copy(sky.horizon);
+    uniforms.zenithColor.value.copy(sky.zenith);
+    uniforms.nightWater.value=lighting?.night||0;
+    material.userData.waterLighting=lighting;
+  }
+  const map=cell.photoMaterial?.map??null;
+  if(uniforms.waterPhoto.value!==map){
+    uniforms.waterPhoto.value=map;
+    if(map){
+      uniforms.waterPhotoUv.value.set(map.repeat.x,map.repeat.y,map.offset.x,map.offset.y);
+      material.userData.waterPhotoArrival=time;
+    }
+  }
+  uniforms.waterTime.value=time;
+  uniforms.waterPhotoMix.value=map?THREE.MathUtils.clamp((time-material.userData.waterPhotoArrival)/.32,0,1):0;
+}
+
+export function waterGeometry(packet){
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(packet.positions,3));
+  geometry.setAttribute('normal',new THREE.BufferAttribute(packet.normals,3));
+  geometry.setAttribute('uv',new THREE.BufferAttribute(packet.uvs,2));
+  geometry.setAttribute('shoreInfluence',new THREE.BufferAttribute(packet.shoreInfluence,1,true));
+  geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
+  geometry.computeBoundingBox();geometry.computeBoundingSphere();
+  return geometry;
 }
 
 /** The cell root is hidden until terrain, water and physics have been prepared. */
@@ -20,13 +152,8 @@ export class WaterSurfaceView {
   constructor(view){this.view=view;}
   stage(cell,packet){
     if(!packet.triangleCount)return null;
-    const geometry=new THREE.BufferGeometry(),material=waterMaterial();
+    const geometry=waterGeometry(packet),material=waterMaterial(cell);
     try {
-      geometry.setAttribute('position',new THREE.BufferAttribute(packet.positions,3));
-      geometry.setAttribute('normal',new THREE.BufferAttribute(packet.normals,3));
-      geometry.setAttribute('uv',new THREE.BufferAttribute(packet.uvs,2));
-      geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
-      geometry.computeBoundingBox();geometry.computeBoundingSphere();
       const mesh=new THREE.Mesh(geometry,material);mesh.name='water-surface-preview';mesh.visible=false;mesh.renderOrder=3;cell.root.add(mesh);
       for(const resource of [geometry,material]){this.view.own(resource);cell.resources.add(resource);}
       return {cell,packet,mesh,geometry,material,disposed:false};

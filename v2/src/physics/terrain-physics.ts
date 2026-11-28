@@ -2,6 +2,7 @@ import type { WorldCellId } from '../geo/cell-scheme.js';
 import type { GeoAnchor } from '../geo/enu.js';
 import { createGeoAnchor } from '../geo/enu.js';
 import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
+import { BUILDING_LIMITS } from '../generation/buildings/model.js';
 import { frameTransform, transformPoint, transformDirection } from '../geo/floating-origin.js';
 import type { LocalFrameTransform } from '../geo/floating-origin.js';
 import { vector } from '../geo/linear.js';
@@ -10,7 +11,9 @@ import { add, sub, scale, dot, cross, length, unit, bounds, segmentTriangle, ray
 import type { Triangle } from './geometry.js';
 
 export const COLLISION = Object.freeze({skinMeters:.015, toleranceMeters:1e-6, maxSweepIterations:32,
-  maxSlides:5, maxTriangles:131072, maxQueryTriangles:4096, maxMotionMeters:100});
+  maxSlides:5, maxTriangles:131072, maxQueryTriangles:4096, maxMotionMeters:100,
+  maxStreamCellTriangles:Math.floor(22000/3),
+  maxBuildingWallTrianglesPerCell:2*BUILDING_LIMITS.maxCellPoints, maxWalkableTrianglesPerCell:8192});
 export interface Capsule { readonly foot: Vec3; readonly up: Vec3; readonly height: number; readonly radius: number; }
 export interface Motion { readonly position: Vec3; readonly normals: readonly Vec3[]; readonly limited: boolean; }
 export interface PhysicsWorld {
@@ -22,6 +25,7 @@ export interface PhysicsWorld {
 }
 interface Collider {
   readonly anchor: GeoAnchor; readonly index: TriangleIndex; readonly packet: TerrainCellPacket;
+  readonly walkable: TriangleIndex | undefined;
   readonly toCell: LocalFrameTransform; readonly fromCell: LocalFrameTransform;
 }
 function endpoints(c: Capsule): readonly [Vec3,Vec3] {
@@ -36,15 +40,17 @@ function endpoints(c: Capsule): readonly [Vec3,Vec3] {
  */
 export class TerrainPhysics implements PhysicsWorld {
   private colliders: readonly Collider[];
+  private readonly buildingWalls = new Map<TerrainCellPacket, TriangleIndex>();
   private count = 0;
   private activeKeys: ReadonlySet<string> | null = null;
   private built = 0;
   private adopted = 0;
   private frame: GeoAnchor;
   private maxCells: number;
+  private maxTriangles: number = COLLISION.maxTriangles;
   private readonly allowPreview: boolean;
   readonly altitudeAuthority: 'ellipsoidal'|'preview-only';
-  constructor(packets: readonly TerrainCellPacket[],anchor: GeoAnchor,options: {allowPreview?:boolean;maxCells?:number;prepared?:ReadonlyMap<TerrainCellPacket,TriangleIndex>}={}){
+  constructor(packets: readonly TerrainCellPacket[],anchor: GeoAnchor,options: {allowPreview?:boolean;maxCells?:number;prepared?:ReadonlyMap<TerrainCellPacket,TriangleIndex>;walkable?:ReadonlyMap<TerrainCellPacket,TriangleIndex>}={}){
     this.maxCells=options.maxCells??9;this.allowPreview=options.allowPreview===true;this.frame=anchor;
     if(!Number.isInteger(this.maxCells)||this.maxCells<1||this.maxCells>64) throw new RangeError('Invalid collider capacity');
     if(!packets.length||packets.length>this.maxCells) throw new RangeError('Terrain collider capacity exceeded');
@@ -63,18 +69,19 @@ export class TerrainPhysics implements PhysicsWorld {
       const cell=createGeoAnchor(p.anchor.geodetic);
       return {packet:p,anchor:cell,index:(()=>{const index=options.prepared?.get(p)??new TriangleIndex(p.positions,p.indices);
         if(!(index instanceof TriangleIndex)||index.triangleCount!==p.indices.length/3)throw new Error('INVALID_PREPARED_COLLIDER');
-        return index;})(),toCell:frameTransform(anchor,cell),fromCell:frameTransform(cell,anchor)};
+        return index;})(),walkable:this.checkedWalkable(options.walkable?.get(p)),toCell:frameTransform(anchor,cell),fromCell:frameTransform(cell,anchor)};
     });
   }
   /** Publish an incremental set atomically; unchanged packets retain their BVHs.
    * New-cell construction remains bounded to one N<=32 cell per browser frame.
    * The caller pins support cells before eviction. */
-  syncPackets(packets: readonly TerrainCellPacket[], prepared: ReadonlyMap<TerrainCellPacket, TriangleIndex> = new Map()): void {
+  syncPackets(packets: readonly TerrainCellPacket[], prepared: ReadonlyMap<TerrainCellPacket, TriangleIndex> = new Map(),
+    walkable: ReadonlyMap<TerrainCellPacket, TriangleIndex> = new Map()): void {
     if(!packets.length||packets.length>this.maxCells) throw new RangeError('Terrain collider capacity exceeded');
     const key=(p:TerrainCellPacket): string => `${p.id.level}/${p.id.x}/${p.id.y}`;
     if(new Set(packets.map(key)).size!==packets.length) throw new Error('Duplicate collider cell');
     const count=packets.reduce((n,p)=>n+p.indices.length/3,0);
-    if(count>COLLISION.maxTriangles) throw new RangeError('Collision budget exceeded');
+    if(count>this.maxTriangles) throw new RangeError('Collision budget exceeded');
     if (this.activeKeys && [...this.activeKeys].some(k => !packets.some(p => key(p) === k)))
       throw new Error('ACTIVE_COLLIDER_EVICTION');
     const old=new Map(this.colliders.map(c=>[key(c.packet),c]));
@@ -86,14 +93,35 @@ export class TerrainPhysics implements PhysicsWorld {
       const cell=createGeoAnchor(p.anchor.geodetic);
       const index = prepared.get(p) ?? new TriangleIndex(p.positions,p.indices);
       if (!(index instanceof TriangleIndex) || index.triangleCount !== p.indices.length/3) throw new Error('INVALID_PREPARED_COLLIDER');
-      return {packet:p,anchor:cell,index,
+      return {packet:p,anchor:cell,index,walkable:this.checkedWalkable(walkable.get(p)),
         toCell:frameTransform(this.frame,cell),fromCell:frameTransform(cell,this.frame)};
     });
     // Count only successfully published builds; existing identities are reused.
     const added = next.filter(c => old.get(key(c.packet)) !== c);
     this.built += added.length;
     this.adopted += added.filter(c => prepared.has(c.packet)).length;
+    if (this.buildingWalls.size) {
+      const resident = new Set(packets);
+      for (const packet of this.buildingWalls.keys()) if (!resident.has(packet)) this.buildingWalls.delete(packet);
+    }
     this.colliders=next;this.count=count;
+  }
+  private checkedWalkable(index: TriangleIndex | undefined): TriangleIndex | undefined {
+    if(index && (!(index instanceof TriangleIndex) || index.triangleCount>COLLISION.maxWalkableTrianglesPerCell))
+      throw new RangeError('Street collision budget exceeded');
+    return index;
+  }
+  /** Decorative structures use the owning terrain cell's frame and visibility.
+   * Superseded packets cannot install walls into the same cell key. */
+  setBuildingWalls(packet: TerrainCellPacket, index: TriangleIndex | null): boolean {
+    if (!this.colliders.some(c => c.packet === packet)) return false;
+    if (index === null) this.buildingWalls.delete(packet);
+    else {
+      if (!(index instanceof TriangleIndex) || index.triangleCount > COLLISION.maxBuildingWallTrianglesPerCell)
+        throw new RangeError('Building wall collision budget exceeded');
+      this.buildingWalls.set(packet, index);
+    }
+    return true;
   }
   /** Visibility and collision activation change together, without rebuilding a BVH. */
   setActiveCells(ids: readonly WorldCellId[] | null): void {
@@ -111,26 +139,34 @@ export class TerrainPhysics implements PhysicsWorld {
   get bvhBuildCount(): number { return this.built; }
   get mainThreadBvhBuildCount(): number { return this.built - this.adopted; }
   get preparedBvhAdoptions(): number { return this.adopted; }
-  setCapacity(capacity: number): void {
+  setCapacity(capacity: number, triangleCapacity: number = COLLISION.maxTriangles): void {
     if(!Number.isInteger(capacity)||capacity<this.colliders.length||capacity<1||capacity>64) throw new RangeError('Invalid collider capacity');
+    if(!Number.isInteger(triangleCapacity)||triangleCapacity<this.count||triangleCapacity<1||
+      triangleCapacity>Math.max(COLLISION.maxTriangles,capacity*COLLISION.maxStreamCellTriangles)) throw new RangeError('Invalid collision budget');
     this.maxCells=capacity;
+    this.maxTriangles=triangleCapacity;
   }
   get triangleCount(): number { return this.count; }
+  get streetTriangleCount(): number { return this.colliders.reduce((n,c)=>n+(c.walkable?.triangleCount??0),0); }
   get colliderCount(): number { return this.colliders.length; }
   rebase(anchor: GeoAnchor): void {
     // Prepare every transform before publishing the new frame in one assignment.
     this.colliders=this.colliders.map(c=>({...c,toCell:frameTransform(anchor,c.anchor),fromCell:frameTransform(c.anchor,anchor)}));
     this.frame=anchor;
   }
-  dispose(): void { this.colliders=[];this.count=0;this.activeKeys=null; }
+  dispose(): void { this.colliders=[];this.buildingWalls.clear();this.count=0;this.activeKeys=null; }
   private candidates(points: readonly Vec3[],radius: number): readonly Triangle[]{
     const result: Triangle[]=[];
     for(const c of this.colliders){
       if (!this.enabled(c)) continue;
       const box=bounds(points.map(p=>transformPoint(p,c.toCell)),radius);
       const triangles=c.index.query(box);
-      if(result.length+triangles.length>COLLISION.maxQueryTriangles) throw new RangeError('Collision query budget exceeded');
+      const street=c.walkable?.query(box)??[];
+      const walls=this.buildingWalls.get(c.packet)?.query(box)??[];
+      if(result.length+triangles.length+street.length+walls.length>COLLISION.maxQueryTriangles) throw new RangeError('Collision query budget exceeded');
       for(const t of triangles) result.push({a:transformPoint(t.a,c.fromCell),b:transformPoint(t.b,c.fromCell),c:transformPoint(t.c,c.fromCell)});
+      for(const t of street) result.push({a:transformPoint(t.a,c.fromCell),b:transformPoint(t.b,c.fromCell),c:transformPoint(t.c,c.fromCell)});
+      for(const t of walls) result.push({a:transformPoint(t.a,c.fromCell),b:transformPoint(t.b,c.fromCell),c:transformPoint(t.c,c.fromCell)});
     }
     return result;
   }
@@ -191,7 +227,8 @@ export class TerrainPhysics implements PhysicsWorld {
     for(const c of this.colliders){
       if (!this.enabled(c)) continue;
       const from=transformPoint(origin,c.toCell),dir=transformDirection(direction,c.toCell);
-      for(const t of c.index.query(bounds([from,add(from,scale(dir,maxDistance))],2e-5))){
+      const box=bounds([from,add(from,scale(dir,maxDistance))],2e-5);
+      for(const t of [...c.index.query(box),...(c.walkable?.query(box)??[])]){
         const distance=rayTriangle(from,dir,t,2e-5);
         if(distance!==null && distance<=nearest){
           nearest=distance;normal=transformDirection(unit(cross(sub(t.b,t.a),sub(t.c,t.a))),c.fromCell);

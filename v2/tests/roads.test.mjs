@@ -129,7 +129,56 @@ test('unsupported cell schemes and duplicate cells rejected',()=>{
 for(const [sourceClass,sourceType,wanted] of [['path','cycleway','CYCLEWAY'],['path','steps','STEPS'],['path','sidewalk','FOOTWAY'],['path','hiking','TRAIL'],['service','service','SERVICE'],['future','future','UNKNOWN']]){
  test(`normalize ${sourceClass}/${sourceType} without fabricated width`,()=>{const p=props({class:sourceClass,type:sourceType});assert.equal(p.category,wanted);assert.equal(p.widthMeters,null);assert.equal(p.widthProvenance,'unknown');});
 }
-test('rail/ferry are not misclassified as roads',()=>{assert.equal(props({class:'major_rail'}),null);assert.equal(props({class:'ferry'}),null);});
+test('rail classes carry rail bridge and approach axes, ferries stay excluded',()=>{
+ for(const sourceClass of ['major_rail','minor_rail','service_rail']) {
+  assert.equal(props({class:sourceClass,structure:'bridge'}).category,'RAILWAY');
+  assert.equal(props({class:sourceClass,structure:'bridge'}).structure,'bridge');
+  assert.equal(props({class:sourceClass,structure:'none'}).structure,'ground');
+ }
+ assert.equal(props({class:'ferry'}),null);
+});
+test('rail is separate at a shared cartographic node and absent from road draping',()=>{
+ const rail={attributes:props({class:'major_rail'}),lines:[[[1024,1024],[2048,1024]]]};
+ const street={attributes:props(),lines:[[[1024,1024],[1024,2048]]]};
+ assert.equal(buildRoadGraph([tile(undefined,{features:[rail,street]})]).nodes.length,4);
+ const [debug]=buildRoadDebugPackets(buildRoadGraph([tile(undefined,{features:[rail]})]),[terrain(cell())]);
+ assert.equal(debug.positions.length,0);
+});
+test('bridge shape stays unknown at baseline and enriched tags preserve structural variants',()=>{
+ const bridge=extra=>props({structure:'bridge',...extra});
+ assert.equal(bridge().bridgeStyle,undefined);
+ for(const style of ['beam','arch','cable-stayed','suspension']) {
+  const styled=bridge({'bridge:structure':style});
+  assert.equal(styled.bridgeStyle,style);
+ }
+ assert.equal(bridge({bridge:'viaduct','bridge:structure':'arch'}).bridgeStyle,'viaduct');
+ for(const style of ['lift','bascule']) assert.equal(bridge({bridge:'movable','bridge:movable':style}).bridgeStyle,style);
+ assert.equal(bridge({bridge:'movable','bridge:movable':'swing'}).bridgeStyle,undefined);
+ assert.equal(props({'bridge:structure':'arch'}).bridgeStyle,undefined);
+});
+test('bridge name hints require a structural description and yield to encoded tags',()=>{
+ const bridge=extra=>props({structure:'bridge',...extra});
+ for(const [name,style] of [['Pont Levant de la Rue de Crimée','lift'],['pont basculant','bascule'],['Pont à Haubans','cable-stayed'],['Viaduc du Nord','viaduct'],['Example Suspension Bridge','suspension'],['Pont en arc','arch']]) {
+  assert.equal(bridge({name}).bridgeStyle,style);
+ }
+ assert.equal(bridge({name:'Pont Levant','bridge:structure':'beam'}).bridgeStyle,'beam');
+ assert.equal(bridge({name:'Pont Levant','bridge:movable':'swing'}).bridgeStyle,undefined);
+ assert.equal(bridge({name:'Tower Bridge'}).bridgeStyle,undefined);
+ assert.equal(props({name:'Allée du Pont Suspendu'}).bridgeStyle,undefined);
+});
+test('equivalent bridge axes merge known hints without forking their topology',()=>{
+ const feature=style=>({attributes:props({structure:'bridge','bridge:structure':style}),lines:[[[1000,1000],[2000,2000]]]});
+ const graph=features=>buildRoadGraph([tile(undefined,{features})]);
+ const missing=feature(), arch=feature('arch'), beam=feature('beam');
+ const known=graph([missing,arch]);
+ assert.equal(known.edges.length,1);
+ assert.equal(known.edges[0].attributes.bridgeStyle,'arch');
+ assert.equal(serial(known),serial(graph([arch,missing])));
+ const conflict=graph([arch,beam]);
+ assert.equal(conflict.edges.length,1);
+ assert.equal(conflict.edges[0].attributes.bridgeStyle,undefined);
+ assert.equal(serial(conflict),serial(graph([beam,arch])));
+});
 test('absent access/surface/oneway tags never imply permission or asphalt',()=>{const p=normalizeMapboxRoad({});assert.equal(p.access,'unknown');assert.equal(p.surface,'unknown');assert.equal(p.oneway,'unknown');});
 test('debug follows actual triangles and shares boundary coordinates within 1 mm',()=>{
  const g=buildRoadGraph([tile([[[0,1200],[4096,2800]],[[1000,0],[1000,4096]]])]);

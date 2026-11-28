@@ -20,6 +20,7 @@ ROOT=Path(__file__).resolve().parents[2]
 OUTPUT=ROOT/'browser-results'/'road-surface'
 
 async def run(base):
+    base=query(base,side='3')
     OUTPUT.mkdir(parents=True,exist_ok=True)
     report={'mode':'PUBLISHED_ROAD_SURFACE_MOCKED' if os.getenv('ZERANA_PREVIEW_URL') else 'BUILT_ROAD_SURFACE_MOCKED','checks':[],'success':False}
     errors=[];unexpected=[];http_errors=[];roads=[];worker_paths=[]
@@ -83,7 +84,7 @@ async def run(base):
             report['checks'].append('rebase-keeps-road-geometry-identities');report['synthetic']=after
             if os.getenv('ZERANA_SURFACE_QUICK')=='1':report['success']=True;return
             state['blocked']=True;gate.clear()
-            await page.goto(query(base,source='mapbox',level='19'),wait_until='domcontentloaded')
+            await page.goto(query(base,source='mapbox',level='19',hydro='0'),wait_until='domcontentloaded')
             await page.wait_for_function('window.__ZERANA_STREAM_DEBUG__?.active && window.__ZERANA_PLAYER_DEBUG__?.active',timeout=60000)
             await walk(page,'ArrowUp',4)
             assert await page.evaluate('window.__ZERANA_PLAYER_DEBUG__.state.grounded')
@@ -99,13 +100,13 @@ async def run(base):
             await page.keyboard.press('Escape');await page.locator('#diagnostics').evaluate('(e)=>e.open=true');await page.click('#overview')
             await page.screenshot(path=str(OUTPUT/'road-surfaces-mocked.png'))
             state['auth']=True
-            await page.goto(query(base,source='mapbox',level='19'),wait_until='domcontentloaded')
+            await page.goto(query(base,source='mapbox',level='19',hydro='0'),wait_until='domcontentloaded')
             await page.wait_for_function('window.__ZERANA_ROAD_SURFACE_DEBUG__?.error',timeout=60000)
             assert await page.evaluate('window.__ZERANA_STREAM_DEBUG__.active')
             await walk(page,'ArrowUp',4)
             report['checks'].append('road-auth-failure-keeps-terrain-and-player-operational')
             state['auth']=False;state['blocked']=True;gate.clear()
-            await page.goto(query(base,source='mapbox',level='19'),wait_until='domcontentloaded')
+            await page.goto(query(base,source='mapbox',level='19',hydro='0'),wait_until='domcontentloaded')
             await page.wait_for_function('window.__ZERANA_ROAD_SURFACE_DEBUG__?.inFlight',timeout=60000)
             await page.locator('#world-options').evaluate('(e)=>e.open=true');await page.select_option('#source-mode','synthetic')
             state['blocked']=False;gate.set();d=await ready_surface()

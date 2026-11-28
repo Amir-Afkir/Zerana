@@ -6,10 +6,21 @@ import { validatePacket,packetBytes } from '../../demo/streaming/packet.mjs';
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
+import { normalizeMapboxRoad } from '../../src/providers/vectors/mapbox-roads.ts';
 import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
-import { buildWaterSurfaceProfile } from '../../src/generation/hydro/profiles.ts';
-import { prepareWaterGeometry } from '../../demo/water/prepare.mjs';
+import { buildWaterSurfaceProfile,regionFromProfile } from '../../src/generation/hydro/profiles.ts';
+import { prepareHydroWaterGeometries,prepareWaterGeometry } from '../../demo/water/prepare.mjs';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
+import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
+import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
+import { HydroConditionedElevationSource,metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
+import { buildWaterSurface } from '../../src/generation/water/surface.ts';
+import { certifyHydroTriangles } from '../../src/generation/hydro/certificate.ts';
+import { projectMercator,unprojectMercator } from '../../src/geo/mercator.ts';
+import { createGeoAnchor } from '../../src/geo/enu.ts';
+import { geodeticRadians } from '../../src/geo/geodetic.ts';
+import { meters } from '../../src/geo/units.ts';
+import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
 const token='pk.hydro-fixture',z=16,x=32768,y=32768;
 const signal=()=>new AbortController().signal;
 const sourceHeight={id:'mapbox.terrain-rgb/fixture',verticalReference:'UNRESOLVED_DATUM_PREVIEW',provenance:'estimated',heightAt:()=>10,heightBounds:()=>({minimumMeters:10,maximumMeters:10})};
@@ -22,7 +33,7 @@ function context(){return Array.from({length:9},(_,i)=>{
  });}
 function fixture(options={}){
  const calls={vector:0,raster:0};const cache=new WeightedLru(16*1048576,128);
- const roads={cache:{bytes:0},load:async(_ids,_token,sig,_grant,consume)=>{calls.vector++;if(sig.aborted)throw new DOMException('Cancelled','AbortError');consume();return {sourceZoom:16,tiles:context(),attribution:'fixture'};}};
+ const roads={cache:{bytes:0},load:async(_ids,_token,sig,_grant,consume)=>{calls.vector++;if(sig.aborted)throw new DOMException('Cancelled','AbortError');consume();return {sourceZoom:16,tiles:options.tiles??context(),attribution:'fixture'};}};
  const raster=async opts=>{calls.raster++;opts.onHttpAttempt();if(options.cancel)options.cancel.abort();return {source:sourceHeight,evidence:[{layer:'elevation',tile:'15/16384/16384',sha256:'b'.repeat(64)}],attributions:[],decodedHeightBytes:options.oversize?17*1048576:262144};};
  return {source:new HydroSource(cache,{roads,raster}),calls};
 }
@@ -33,6 +44,8 @@ test('hydro adapter: a complete ground/water/collider cohort is constructed befo
  const f=fixture(),b=await build(f);validatePacket(b,job());validateHydroCohort(b);
  assert.ok(b.hydro.modifiedSamples>0);assert.ok(b.hydro.certificate.maxTerrainAboveWaterMeters<-.49);
  assert.ok(b.hydro.maxWaterAboveRawTerrainMeters<-.09);
+ assert.equal(b.hydro.maxOpenWaterAboveRawTerrainMeters,b.hydro.maxWaterAboveRawTerrainMeters);
+ assert.equal(b.hydro.openWaterTriangleCount,b.water.triangleCount);
  assert.ok(b.hydro.certificate.maxWaterAboveTerrainMeters<.501);
  assert.equal(b.water.terrainSourceId,b.packet.sourceId);assert.equal(b.water.renderLiftMeters,0);assert.ok(packetBytes(b)<=1048576);
  assert.ok(b.rawHeightsMeters.every(h=>h===10));assert.ok(b.packet.heightsMeters.every(h=>Math.abs(h-9.4)<1e-12));
@@ -42,6 +55,133 @@ test('hydro adapter: adjacent cells and recycling share the source and water rev
  const f=fixture();let attempts=0;const a=await build(f,3,signal(),()=>attempts++),b=await build(f,4,signal(),()=>attempts++),c=await build(f,3,signal(),()=>attempts++);
  assert.equal(f.calls.vector,1);assert.equal(f.calls.raster,1);assert.equal(attempts,2);assert.equal(a.hydro.revision,b.hydro.revision);
  assert.deepEqual(a.packet.positions,c.packet.positions);assert.deepEqual(a.water.positions,c.water.positions);admitHydroCohort(b,[a]);
+});
+test('hydro adapter: a mapped deck joins both cells above the same water and enters their street colliders',async()=>{
+ const road=(structure,points)=>({attributes:normalizeMapboxRoad({class:'tertiary',type:'tertiary',structure,
+   layer:structure==='bridge'?1:0,oneway:'false',surface:'paved'}),lines:[points]});
+ const tiles=context().map(tile=>{
+  const owner=tile.x===x&&tile.y===y;
+  return {...tile,environment:topologyTile(tile.x,tile.y,owner?topologyRing(1850,1300,2375,2150):undefined),
+   features:owner?[road('none',[[1420,1800],[1660,1800]]),road('bridge',[[1660,1800],[2510,1800]]),
+    road('none',[[2510,1800],[2780,1800]])]:[]};
+ });
+ const f=fixture({tiles}),west=await build(f,3),east=await build(f,4);
+ const n=2**z,g=unprojectMercator({u:(x+.5)/n,v:(y+1800/4096)/n});
+ const frame=createGeoAnchor(geodeticRadians(g.longitudeRad,g.latitudeRad,meters(10)));
+ const heights=[];
+ for(const [offset,bundle] of [[3,west],[4,east]]){
+  const roadSurface=bundle.roadSurface;
+  assert.ok(roadSurface.bridges.triangleCount>0&&roadSurface.walkableIndices.length>0);
+  const index=new TriangleIndex(roadSurface.positions,roadSurface.walkableIndices);
+  bundle.streetCollider=index.snapshot();
+  validatePacket(bundle,job(offset));
+  const physics=new TerrainPhysics([bundle.packet],frame,{allowPreview:true,walkable:new Map([[bundle.packet,index]])});
+  const hit=physics.raycast([offset===3?-.001:.001,20,0],[0,-1,0],30);
+  assert.ok(hit&&hit.normal[1]>.9);
+  heights.push(30-hit.distance);
+  assert.ok(bundle.water.triangleCount>0&&bundle.hydro.certificate.passed);
+  assert.ok(heights.at(-1)>bundle.water.maxLevelMeters+1.5);
+  physics.dispose();
+ }
+ assert.deepEqual(west.roadSurface.bridges.keys,east.roadSurface.bridges.keys);
+ assert.ok(Math.abs(heights[0]-heights[1])<.001);
+ admitHydroCohort(east,[west]);
+});
+test('hydro adapter: a dry mapped overpass leaves a separate and clear lower route',async()=>{
+ const road=(structure,points)=>({attributes:normalizeMapboxRoad({class:'tertiary',type:'tertiary',structure,
+   layer:structure==='bridge'?1:0}),lines:[points]});
+ const span=road('bridge',[[1480,1800],[2520,1800]]);
+ const tiles=context().map(tile=>({...tile,environment:topologyTile(tile.x,tile.y),
+  features:tile.x===x&&tile.y===y?[road('none',[[900,1800],[1480,1800]]),span,
+   road('none',[[2520,1800],[3200,1800]]),road('none',[[2000,1400],[2000,2450]])]:[]}));
+ const f=fixture({tiles}),bundle=await build(f),roadSurface=bundle.roadSurface;
+ const ground=bundle.packet;
+ const geographic=unprojectMercator({u:(x+2000/4096)/2**z,v:(y+1800/4096)/2**z});
+ const anchor=createGeoAnchor(geodeticRadians(geographic.longitudeRad,geographic.latitudeRad,meters(10)));
+ const index=new TriangleIndex(roadSurface.positions,roadSurface.walkableIndices);
+ bundle.streetCollider=index.snapshot();
+ validatePacket(bundle,job());
+ assert.equal(bundle.water.triangleCount,0);
+ assert.equal(roadSurface.bridges.keys.length,1);
+ const physics=new TerrainPhysics([ground],anchor,{allowPreview:true,walkable:new Map([[ground,index]])});
+ const below=physics.raycast([0,1,0],[0,-1,0],2);
+ const overhead=physics.raycast([0,.2,0],[0,1,0],10);
+ const above=physics.raycast([0,15,0],[0,-1,0],16);
+ assert.ok(below&&below.normal[1]>.95);
+ assert.ok(overhead&&overhead.normal[1]<-.95&&overhead.distance>=4.59);
+ assert.ok(above&&above.normal[1]>.95&&above.distance<9.55);
+ assert.ok(Math.abs(15-above.distance-(.2+overhead.distance)-.7)<.001);
+ physics.dispose();
+});
+test('hydro adapter: a two-level interchange depresses its paired highway instead of lifting the local street',async()=>{
+ const road=(kind,points,structure='none',oneway='false')=>({attributes:normalizeMapboxRoad({class:kind,type:kind,
+  structure,layer:structure==='bridge'?1:0,oneway,surface:'paved'}),lines:[points]});
+ const tiles=context().map(tile=>({...tile,environment:topologyTile(tile.x,tile.y),
+  features:tile.x===x&&tile.y===y?[
+   road('secondary',[[1250,1800],[1790,1800],[1860,1800],[1900,1800]]),
+   road('secondary',[[1900,1800],[2100,1800]],'bridge'),
+   road('secondary',[[2100,1800],[2140,1800],[2210,1800],[2750,1800]]),
+   road('primary',[[1968,400],[1968,1300],[1968,1500],[1968,2500],[1968,3200]],'none','true'),
+   road('primary',[[2032,3200],[2032,2500],[2032,1500],[2032,1300],[2032,400]],'none','true'),
+   road('primary_link',[[1860,1800],[1860,1560],[1968,1500]],'none','true'),
+   road('primary_link',[[2032,2500],[2140,2180],[2140,1800]],'none','true'),
+  ]:[]}));
+ const f=fixture({tiles}),bundle=await build(f),region=await f.source.region(job().id,token,signal(),()=>{});
+ assert.equal(region.roadCut?.cutCount,1);
+ assert.ok(region.retainingWalls.length>=2);
+ assert.ok(bundle.rawHeightsMeters.every(h=>h===10));
+ assert.ok(Math.min(...bundle.packet.heightsMeters)<5.3);
+ assert.equal(bundle.water.triangleCount,0);
+ const geographic=unprojectMercator({u:(x+1968/4096)/2**z,v:(y+1800/4096)/2**z});
+ const anchor=createGeoAnchor(geodeticRadians(geographic.longitudeRad,geographic.latitudeRad,meters(10)));
+ const index=new TriangleIndex(bundle.roadSurface.positions,bundle.roadSurface.walkableIndices);
+ bundle.streetCollider=index.snapshot();validatePacket(bundle,job());
+ const physics=new TerrainPhysics([bundle.packet],anchor,{allowPreview:true,walkable:new Map([[bundle.packet,index]])});
+ const deck=physics.raycast([0,5,0],[0,-1,0],6);
+ const ground=physics.raycast([0,-2,0],[0,-1,0],6);
+ const soffit=physics.raycast([0,-2,0],[0,1,0],6);
+ assert.ok(deck&&deck.distance>4.35);
+ assert.ok(ground&&soffit&&ground.distance+soffit.distance>=4.75);
+ physics.dispose();
+});
+test('hydro adapter: regional bridge structure follows an aligned axis and can be opened without moving the river',async()=>{
+ const road=(structure,points)=>({attributes:normalizeMapboxRoad({class:'tertiary',type:'tertiary',structure,
+   layer:structure==='bridge'?1:0}),lines:[points]});
+ const [left,right]=[[1660,1800],[2510,1800]];
+ const tiles=context().map(tile=>{
+  const owner=tile.x===x&&tile.y===y;
+  return {...tile,environment:topologyTile(tile.x,tile.y,owner?topologyRing(1850,1300,2375,2150):undefined),
+   features:owner?[road('none',[[1420,1800],left]),road('bridge',[left,right]),road('none',[right,[2780,1800]])]:[]};
+ });
+ const toDegrees=([u,v])=>{
+  const p=unprojectMercator({u:(x+u/4096)/2**z,v:(y+v/4096)/2**z});
+  return [p.longitudeRad*180/Math.PI,p.latitudeRad*180/Math.PI];
+ };
+ const line=(kind,points)=>({id:kind,properties:{kind},geometry:{type:'LineString',coordinates:points.map(toDegrees)}});
+ const f=fixture({tiles});
+ f.source.regional={base:true,load:async()=>({sources:[{collection:'bridges',attribution:'Fixture bridges'}],
+  bridges:{features:[line('lift',[left,right]),line('bascule',[[2050,1300],[2050,2150]])]}})};
+ const closed=await build(f),open=await f.source.build({...job(),bridgeOpen:true},signal(),()=>{});
+ assert.equal(closed.roadSurface.bridges.structures[0].kind,'lift');
+ assert.equal(closed.roadSurface.bridges.structures[0].openFraction,0);
+ assert.equal(open.roadSurface.bridges.structures[0].openFraction,1);
+ assert.ok(open.attributions.includes('Fixture bridges'));
+ assert.notEqual(closed.snapshotId,open.snapshotId);
+ assert.deepEqual(closed.water.positions,open.water.positions);
+ assert.deepEqual(closed.packet.positions,open.packet.positions);
+});
+test('hydro adapter: combined engineering shares evidence and preserves the wet envelope',async()=>{
+ const f=fixture(),plain=await build(f);
+ const combined={...job(),engineering:true,visuals:true,streetDetails:true};
+ const b=await f.source.build(combined,signal(),()=>{});
+ b.collider=new TriangleIndex(b.packet.positions,b.packet.indices).snapshot();
+ validatePacket(b,combined);admitHydroCohort(b,[]);
+ assert.deepEqual(b.water.positions,plain.water.positions);
+ assert.equal(b.hydro.certificate.maxTerrainAboveWaterMeters,plain.hydro.certificate.maxTerrainAboveWaterMeters);
+ assert.notEqual(b.hydro.revision,plain.hydro.revision);
+ assert.equal(b.engineering.regions[0].sourceRevision,b.hydro.revision);
+ const readSet=b.engineering.readSet.map((row,i)=>i?row:{...row,sha256:'8'.repeat(64)});
+ assert.throws(()=>validatePacket({...b,engineering:{...b.engineering,readSet}},combined),/COHORT_READSET/);
 });
 test('hydro adapter: abort after provider completion cannot publish a partial cohort',async()=>{
  const controller=new AbortController(),f=fixture({cancel:controller});await assert.rejects(build(f,3,controller.signal),e=>e.name==='AbortError');assert.equal(f.source.regions.size,0);
@@ -62,6 +202,10 @@ test('hydro adapter: modified metadata or incompatible resident source revisions
  const conflict={...a,evidence:[{layer:'elevation',tile:'15/16384/16384',sha256:'c'.repeat(64)}],hydro:null};
  assert.throws(()=>admitHydroCohort(b,[conflict]),/CONFLICT/);
  assert.throws(()=>validateHydroCohort({...a,hydro:{...a.hydro,certificate:{...a.hydro.certificate,passed:false}}}),/CONTRACT/);
+ const water={...a.water,enclosedLevels:1};
+ const mixed={...a,water,hydro:{...a.hydro,maxWaterAboveRawTerrainMeters:3,openWaterTriangleCount:water.triangleCount-1}};
+ validateHydroCohort(mixed);
+ assert.throws(()=>validateHydroCohort({...mixed,hydro:{...mixed.hydro,maxOpenWaterAboveRawTerrainMeters:.25}}),/ELEVATION_ENVELOPE/);
 });
 test('hydro adapter: token replacement drops all derived and raw session caches',async()=>{
  const f=fixture();await build(f);await f.source.build({...job(),token:'pk.new-fixture'},signal(),()=>{});assert.equal(f.calls.raster,2);assert.equal(f.calls.vector,2);
@@ -120,4 +264,159 @@ test('hydro fine-star bound confines a local depression instead of dragging dist
  const first=p.levelAt((x+.05)/s,(y+.05)/s);
  for(let j=0;j<64;j++)for(let i=0;i<64;i++)p.levelAt((x+i/64)/s,(y+j/64)/s);
  assert.equal(p.levelAt((x+.05)/s,(y+.05)/s),first,'bounded memo eviction cannot alter the function');
+});
+
+const topologyRing=(west,north,east,south)=>[[west,north],[east,north],[east,south],[west,south]];
+function topologyTile(xx,yy,ring,line,kind='stream') {
+ const attributes=(layer)=>normalizeMapboxEnvironment(layer,layer==='waterway'?{class:kind}:{});
+ return canonicalizeEnvironmentTile({z,x:xx,y:yy,providerId:'fixture',version:'1',digest:'d'.repeat(64),layers:[
+  {name:'water',extent:4096,state:'present',features:ring?[{sourceIndex:0,geometry:'polygon',attributes:attributes('water'),paths:[ring]}]:[]},
+  {name:'waterway',extent:4096,state:'present',features:line?[{sourceIndex:0,geometry:'line',attributes:attributes('waterway'),paths:[line]}]:[]}
+ ]});
+}
+
+test('hydro adapter: a small fountain restores dry ground across a cell edge',async()=>{
+ const basin=topologyRing(476,742,501,769);
+ const tiles=context().map(tile=>({...tile,environment:topologyTile(tile.x,tile.y,tile.x===x&&tile.y===y?basin:undefined)}));
+ const {source}=fixture({tiles});
+ const point=(u,v)=>{
+  const {longitudeRad,latitudeRad}=unprojectMercator({u:(x+u/4096)/2**z,v:(y+v/4096)/2**z});
+  return geodeticRadians(longitudeRad,latitudeRad,meters(0));
+ };
+ const westJob={...job(),id:cellId(19,x*8,y*8+1),probe:point(505,755)};
+ const eastJob={...job(),id:cellId(19,x*8+1,y*8+1),probe:point(519,755)};
+ const buildCell=async cellJob=>{
+  const result=await source.build(cellJob,signal(),()=>{});
+  result.collider=new TriangleIndex(result.packet.positions,result.packet.indices).snapshot();
+  validatePacket(result,cellJob);
+  return result;
+ };
+ const west=await buildCell(westJob),east=await buildCell(eastJob);
+ admitHydroCohort(east,[west]);
+ assert.ok(west.water.triangleCount>0);
+ assert.ok(west.hydro.shoreWalls>0);
+ assert.equal(east.water.triangleCount,0);
+ assert.equal(west.probeHeight,10);
+ assert.equal(east.probeHeight,10);
+
+ const heightAt=(sample,...cells)=>{
+  const physics=new TerrainPhysics(cells.map(cell=>cell.packet),createGeoAnchor(sample),{allowPreview:true});
+  const hit=physics.raycast([0,20,0],[0,-1,0],20);
+  physics.dispose();
+  assert.ok(hit);
+  return 20-hit.distance;
+ };
+ for (const [tileX,cell] of [[505,west],[512,west],[512,east],[519,east]]) {
+  assert.ok(Math.abs(heightAt(point(tileX,755),cell)-10)<.002);
+ }
+ assert.ok(Math.abs(heightAt(point(488,755),west)-9.4)<.002);
+});
+
+test('hydro topology: a clipped compact pond shares one level and its stitched territory across both source cores',()=>{
+ const n=2**z;
+ const first=topologyTile(x,y-1,topologyRing(1700,3650,2250,4200));
+ const second=topologyTile(x,y,topologyRing(1701,-104,2251,450));
+ const slope={...sourceHeight,
+  heightAt:p=>100+5*(projectMercator(p.longitudeRad,p.latitudeRad).v*n-y),
+  heightBounds:(_w,no,_e,so)=>({minimumMeters:100+5*(no*n-y),maximumMeters:100+5*(so*n-y)})};
+ const halo=[];
+ for(let yy=y-2;yy<=y+1;yy++)for(let xx=x-1;xx<=x+1;xx++) {
+  if(xx!==x||yy!==y-1&&yy!==y)halo.push(topologyTile(xx,yy));
+ }
+ const tiles=[first,...halo,second],geometries=prepareHydroWaterGeometries(tiles);
+ assert.deepEqual(geometries.filter(g=>g.basins.length).map(g=>g.basins.length),[1,1]);
+ assert.deepEqual(geometries[0].basins[0].rings,geometries.at(-1).basins[0].rings);
+ const revision='d'.repeat(64);
+ const waterPackets=[];
+ // Independent region builds can read the same pond from opposite tile orders.
+ for(const ordered of [tiles,[...tiles].reverse()]){
+  const gs=prepareHydroWaterGeometries(ordered);
+  const profile=buildWaterSurfaceProfile(ordered,gs,slope,revision);
+  const owner=gs[0];
+  const region=regionFromProfile(owner,profile,ordered.map(t=>t.sourceKey));
+  const sampler=new TerrainSampler(new HydroConditionedElevationSource(slope,profile),undefined,{allowUnresolvedDatumPreview:true});
+  const terrain=buildTerrainCell(cellId(19,x*8+3,y*8+(owner.y<y?-1:0)),sampler,32);
+  const water=buildWaterSurface(region,terrain,[],{hydroRevision:revision});
+  assert.ok(water.triangleCount>0);
+  assert.ok(certifyHydroTriangles(terrain,water).passed);
+  waterPackets.push(water);
+ }
+ assert.equal(waterPackets[0].minLevelMeters,waterPackets[1].minLevelMeters);
+ assert.equal(waterPackets[0].maxLevelMeters,waterPackets[1].maxLevelMeters);
+ assert.equal(waterPackets[0].minLevelMeters,waterPackets[0].maxLevelMeters);
+});
+
+test('hydro topology: complete buffered copies share one exact basin while mismatched cuts stay unresolved',()=>{
+ const a=topologyTile(x,y-1,topologyRing(1700,3650,2250,4550));
+ const ring=topologyRing(1700,-446,2250,454);
+ const b=topologyTile(x,y,[...ring.slice(2),...ring.slice(0,2)]);
+ const gs=prepareHydroWaterGeometries([a,b]);
+ assert.deepEqual(gs.map(g=>g.basins.length),[1,1]);
+ assert.deepEqual(gs[0].basins[0].rings,gs[1].basins[0].rings);
+ const unsafe=topologyTile(x,y,topologyRing(1706,-100,2256,454));
+ assert.deepEqual(prepareHydroWaterGeometries([a,unsafe]).map(g=>g.basins.length),[0,0]);
+});
+
+test('hydro topology: shoreline contact and short outfalls differ from true channel through-flow',()=>{
+ const compact=topologyRing(1500,1500,2000,2000);
+ const outlet=topologyTile(x,y,compact,[[1760,1970],[1760,2150]],'canal');
+ assert.equal(prepareHydroWaterGeometries([outlet])[0].basins.length,1);
+ const through=topologyTile(x,y,compact,[[1300,1750],[2200,1750]],'canal');
+ assert.equal(prepareHydroWaterGeometries([through])[0].basins.length,0);
+ const impoundment=topologyTile(x,y,compact,[[1300,1750],[2200,1750]]);
+ assert.equal(prepareHydroWaterGeometries([impoundment])[0].basins.length,1);
+ const elongated=topologyRing(900,1500,2380,1750);
+ const stream=topologyTile(x,y,elongated,[[800,1600],[2450,1600]]);
+ assert.equal(prepareHydroWaterGeometries([stream])[0].basins.length,0);
+ const tangent=topologyTile(x,y,compact,[[1300,1500],[2200,1500]],'canal');
+ assert.equal(prepareHydroWaterGeometries([tangent])[0].basins.length,1);
+});
+
+test('hydro topology: an unrelated dry ditch eight metres outside the shoreline cannot lower a basin',()=>{
+ const n=2**z, west=(x+1500/4096)/n, middle=(y+1750/4096)/n;
+ const ditch=west-8/metricFactors(middle)[0];
+ const raw={...sourceHeight,heightAt:()=>20,
+  heightBounds:(w,no,e,so)=>({minimumMeters:w<=ditch&&e>=ditch&&no<=middle&&so>=middle?10:20,maximumMeters:20})};
+ const t=topologyTile(x,y,topologyRing(1500,1500,2000,2000));
+ const p=buildWaterSurfaceProfile([t],prepareHydroWaterGeometries([t]),raw,'d'.repeat(64));
+ assert.equal(p.footprints[0].level,19.9);
+});
+
+test('hydro bank cut: the mapped wall joins the rendered water and the dry deck in the collider', async()=>{
+  const {cutShore}=await import('../../demo/hydro/shore-mesh.mjs');
+  const {rayTriangle}=await import('../../src/physics/geometry.ts');
+  const t={subdivisions:1,sourceId:'cut-fixture',
+    positions:new Float32Array([0,-1,0,1,-1,0,0,-1,1,1,-1,1]),
+    normals:new Float32Array([0,1,0,0,1,0,0,1,0,0,1,0]),
+    uvs:new Float32Array([0,1,1,1,0,0,1,0]),
+    indices:new Uint16Array([0,2,1,1,2,3]),bounds:{min:[0,-1,0],max:[1,-1,1]}};
+  const dryPositions=new Float32Array([0,2,0,1,2,0,0,2,1,1,2,1]);
+  const points=[[.5,0],[1,0],[1,1],[.5,1]];
+  const water={positions:new Float32Array(points.flatMap(([x,z])=>[x,0,z])),
+    indices:new Uint16Array([0,2,1,0,3,2]),triangleCount:2,terrainSourceId:t.sourceId};
+  const faces=[[0,1,2],[0,2,3]].map(ids=>({ids,points:ids.map(i=>points[i])}));
+  const cut=cutShore(t,water,faces,dryPositions,[[points[3],points[0]]]);
+  assert.equal(cut.wallSegments,2);
+  assert.equal(cut.contactGapMeters,0);
+  const indices=cut.packet.indices;
+  assert.ok(indices.length>cut.packet.wallStart);
+  const collider=new TriangleIndex(cut.packet.positions,indices);
+  assert.equal(collider.triangleCount,indices.length/3);
+  const ray=(origin,direction,start=0)=>{
+    const read=i=>[...cut.packet.positions.subarray(i*3,i*3+3)];
+    const distances=[];
+    for(let i=start;i<indices.length;i+=3){
+      const [a,b,c]=[...indices.subarray(i,i+3)].map(read);
+      const d=rayTriangle(origin,direction,{a,b,c});
+      if(d!==null)distances.push(d);
+    }
+    return Math.min(...distances);
+  };
+  assert.ok(Math.abs(ray([.25,3,.25],[0,-1,0])-1)<1e-6);
+  assert.ok(Math.abs(ray([.75,3,.25],[0,-1,0])-4)<1e-6);
+  assert.ok(Math.abs(ray([.75,1,.5],[-1,0,0],cut.packet.wallStart)-.25)<1e-6);
+  const finalGround={...cut.packet,indices:indices.subarray(0,cut.packet.wallStart)};
+  assert.ok(certifyHydroTriangles(finalGround,water,undefined,cut.contacts).passed);
+  const uncharted=cutShore(t,water,faces,dryPositions,[]);
+  assert.equal(uncharted.wallSegments,0);
 });

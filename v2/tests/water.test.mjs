@@ -14,6 +14,7 @@ import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevati
 import { threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { ecefToGeodetic } from '../dist/geo/ecef.js';
 import { projectMercator } from '../dist/geo/mercator.js';
+import { certifyHydroTriangles } from '../dist/generation/hydro/certificate.js';
 const z=16,x=32768,y=32768;
 const rect=(w,n,e,s)=>rectangle({west:fraction(w),north:fraction(n),east:fraction(e),south:fraction(s)});
 function geometry(xx=x,yy=y){const core=box(z,xx,yy),p=rectangle(core);return {z,x:xx,y:yy,core,sourceKey:`16/${xx}/${yy}@${'a'.repeat(64)}`,primitives:[{polygon:p,bounds:core,key:'area',kind:'area',basinKey:null}],basins:[],deferredWaterways:0};}
@@ -64,6 +65,73 @@ test('water shared enclosed level stays constant across all four WorldCells',()=
   assert.equal(p.terrainModified,false);assert.equal(p.collidersAdded,0);assert.equal(p.swimming,false);
  }
 });
+
+const localRing=(w,n,e,s)=>rectangle({west:fraction(x*256+w,2**z*256),north:fraction(y*256+n,2**z*256),
+ east:fraction(x*256+e,2**z*256),south:fraction(y*256+s,2**z*256)});
+function standingRegion(g,rings,polygons,open=[]) {
+ const key=`pond/${g.x}/${g.y}`;
+ g.basins=[{key,rings,samples:[]}];
+ g.primitives=[...polygons.map(p=>[p,key]),...open.map(p=>[p,null])].map(([polygon,basinKey],i)=>({
+  polygon,bounds:bounds(polygon),key:`area/${i}`,kind:'area',basinKey}));
+ return {...region(g),basinLevels:new Map([[key,17.5]])};
+}
+
+function visualSamples(packet,ownerX=x) {
+ const offsetU=Math.floor(ownerX*16/256)*256,offsetV=Math.floor(y*16/256)*256;
+ return Array.from(packet.shoreInfluence,(shore,i)=>({
+  u:(packet.uvs[i*2]+offsetU-ownerX*16)*16,
+  v:(packet.uvs[i*2+1]+offsetV-y*16)*16,
+  shore,
+ }));
+}
+
+test('water shoreline tint follows mapped shores and islands with an eight-metre reach',()=>{
+ const outer=localRing(15,16,224,224),island=localRing(84,84,172,172),outside=localRing(240,16,252,64);
+ const filled=[localRing(15,16,224,84),localRing(15,172,224,224),localRing(15,84,84,172),localRing(172,84,224,172)];
+ const packet=buildWaterSurface(standingRegion(geometry(),[outer,island],filled,[outside]),terrain(cellId(z,x,y)));
+ const samples=visualSamples(packet);
+ const at=(u,v)=>samples.find(p=>p.u===u&&p.v===v)?.shore;
+ assert.equal(at(15,64),255,'outer bank');
+ assert.equal(at(84,96),255,'island bank');
+ assert.ok(Math.abs(at(16,64)-179)<=1,'about 2.4 metres from west bank');
+ assert.equal(at(48,48),0,'water more than eight metres from any bank');
+ assert.ok(samples.filter(p=>p.u>=240).length>0);
+ assert.ok(samples.filter(p=>p.u>=240).every(p=>p.shore===0),'open water has no enclosed-bank effect');
+});
+
+test('water shoreline tint does not treat a shared source core as a bank',()=>{
+ const outline=localRing(192,62,320,192);
+ const sides=[x,x+1].map(owner=>{
+  const r=standingRegion(geometry(owner),[outline],[outline]);
+  const packet=buildWaterSurface(r,terrain(cellId(z,owner,y)));
+  return visualSamples(packet,owner).filter(p=>p.u===(owner===x?256:0)).map(p=>[p.v,p.shore]).sort((a,b)=>a[0]-b[0]);
+ });
+ assert.deepEqual(sides[0],sides[1]);
+ const seam=new Map(sides[0]);
+ assert.equal(seam.get(62),255,'mapped bank crosses the seam');
+ assert.ok(seam.get(64)>0&&seam.get(64)<255,'same shallow bank influence on both sides');
+ assert.equal(seam.get(128),0,'interior seam carries no bank influence');
+});
+
+test('water raw-terrain proof retains open-triangle provenance beside a deep closed basin',()=>{
+ const g=geometry(),q=(a,b,c,d)=>rectangle({west:fraction(x*8+a,65536*8),north:fraction(y*8+b,65536*8),east:fraction(x*8+c,65536*8),south:fraction(y*8+d,65536*8)});
+ const basinKey='pond',standing=q(1,1,3,7),open=q(5,1,7,7),revision='b'.repeat(64);
+ g.basins=[{key:basinKey,rings:[standing],samples:[]}];
+ g.primitives=[{polygon:standing,bounds:bounds(standing),key:basinKey,kind:'area',basinKey},{polygon:open,bounds:bounds(open),key:'open',kind:'area',basinKey:null}];
+ const r={...region(g),basinLevels:new Map([[basinKey,3]])},t0=terrain(cellId(16,x,y)),t={...t0,sourceId:`${t0.sourceId}/${revision}`};
+ function proof(level){
+  const openTriangles=[];
+  const packet=buildWaterSurface({...r,levels:r.levels.map(()=>level)},t,[],{hydroRevision:revision,onTriangle:openWater=>openTriangles.push(openWater)});
+  assert.equal(openTriangles.length,packet.triangleCount);
+  assert.ok(openTriangles.some(Boolean)&&openTriangles.some(openWater=>!openWater));
+  assert.throws(()=>certifyHydroTriangles(t,packet,[]),/PROOF_PROVENANCE/);
+  return certifyHydroTriangles(t,packet,openTriangles);
+ }
+ const safe=proof(-1),floating=proof(.25);
+ assert.ok(safe.maxWaterAboveTerrainMeters>2.99);
+ assert.ok(safe.maxOpenWaterAboveTerrainMeters<-.99);
+ assert.ok(floating.maxOpenWaterAboveTerrainMeters>.24);
+});
 test('water holes are never filled and duplicate area primitives do not double-fill',()=>{
  const g=geometry(),q=(a,b,c,d)=>rectangle({west:fraction(x*4+a,65536*4),north:fraction(y*4+b,65536*4),east:fraction(x*4+c,65536*4),south:fraction(y*4+d,65536*4)});
  const polys=[q(0,0,4,1),q(0,3,4,4),q(0,1,1,3),q(3,1,4,3)];
@@ -86,6 +154,9 @@ test('water adjacent WorldCell border positions agree in ECEF under 1 mm',()=>{
 });
 test('water packet validates bounds, datum and terrain revision without changing authority',()=>{
  const t=terrain(cellId(19,x*8+3,y*8+3)),p=buildWaterSurface(region(),t);validateWaterPacket(p,t);assert.ok(waterPacketBytes(p)<L.packetBytes);
+ assert.ok(p.shoreInfluence.every(value=>value===0));
+ assert.throws(()=>validateWaterPacket({...p,shoreInfluence:new Uint8Array(0)},t),/CONTRACT/);
+ assert.throws(()=>validateWaterPacket({...p,shoreInfluence:new Float32Array(p.shoreInfluence.length)},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,terrainSourceId:'other'},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,verticalReference:'UNRESOLVED_DATUM_PREVIEW'},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,heightAuthority:'observed'},t),/CONTRACT/);
@@ -99,7 +170,8 @@ test('water readsets reject changed DEMs and vectors while allowing disjoint sou
 });
 test('water valid empty cells have no rendered geometry and no level claim',()=>{
  const g=geometry();g.primitives=[];const t=terrain(cellId(19,x*8,y*8)),p=buildWaterSurface(region(g),t);
- assert.equal(p.triangleCount,0);assert.equal(p.minLevelMeters,null);assert.equal(p.maxLevelMeters,null);validateWaterPacket(p,t);
+ assert.equal(p.triangleCount,0);assert.equal(p.minLevelMeters,null);assert.equal(p.maxLevelMeters,null);
+ assert.deepEqual(p.shoreInfluence,new Uint8Array(0));validateWaterPacket(p,t);
 });
 test('water empty optional source layers are distinguished from missing source tiles',()=>{
  const context=tiles().map(t=>({...t,features:[],absentLayers:['water','waterway']}));

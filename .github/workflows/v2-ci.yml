@@ -35,39 +35,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
 
-  legacy-build:
-    name: Current game - Pages build only
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci
-      - name: Compile existing game without production credentials
-        run: npm run build
-        env:
-          VITE_MAPBOX_API_KEY: pk.ci-placeholder-not-a-valid-token
-      - name: Verify Pages asset paths
-        run: |
-          node --input-type=module <<'JS'
-          import { readFileSync, existsSync } from 'node:fs';
-          import assert from 'node:assert/strict';
-          const html = readFileSync('dist/index.html', 'utf8');
-          const paths = [...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].map(m => m[1]);
-          assert(paths.length >= 2, 'Expected JS and CSS assets');
-          for (const path of paths) {
-            assert(path.startsWith('/Zerana/'), `Invalid Pages prefix: ${path}`);
-            assert(existsSync(`dist/${path.slice('/Zerana/'.length)}`), `Missing asset: ${path}`);
-          }
-          const model = readFileSync('dist/models/DefaultAvatarPC.glb');
-          assert.equal(model.subarray(0, 4).toString(), 'glTF');
-          JS
-
   terrain-browser:
-    name: Combined preview - browser and Pages prefix
+    name: V2 browser and Pages routes
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -82,7 +51,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
-      - name: Build combined V1 and V2 without production credentials
+      - name: Build V2 site without production credentials
         env:
           VITE_MAPBOX_API_KEY: pk.ci-placeholder-not-a-valid-token
         run: node scripts/build-pages.mjs
@@ -104,11 +73,13 @@ jobs:
         run: python v2/tests/browser/engineering_smoke.py
       - name: Test automatic road surfaces, junctions and recycling
         run: python v2/tests/browser/road_surface_smoke.py
+      - name: Test generated district, player traversal and deterministic reload
+        run: python v2/tests/browser/district_smoke.py
       - name: Test synthetic terrain regression
         run: npm --prefix v2 run demo:test
       - name: Test provider integration with deterministic HTTP fixtures
         run: python v2/tests/browser/provider_smoke.py
-      - name: Test combined site and public-site token fallback with fixtures
+      - name: Test V2 site and public-site token fallback with fixtures
         env:
           ZERANA_MOCK_MAPBOX: '1'
         run: python v2/tests/browser/preview_smoke.py

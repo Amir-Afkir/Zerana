@@ -4,8 +4,8 @@ import { WGS84 } from '../../geo/wgs84.js';
 import { meters } from '../../geo/units.js';
 import type { TerrainHeightSource, HeightReference } from '../terrain/elevation-source.js';
 
-export const HYDRO_VERSION = 'hydro-conditioned-v2';
-export type HydroKind = 'CLOSED_STANDING_WATER' | 'FLOWING_WATER' | 'LINEAR_WATERWAY' | 'COASTAL_OPEN_WATER' | 'UNRESOLVED';
+export const HYDRO_VERSION = 'hydro-conditioned-v5';
+export type HydroKind = 'CLOSED_STANDING_WATER' | 'COMPACT_STANDING_WATER' | 'FLOWING_WATER' | 'LINEAR_WATERWAY' | 'COASTAL_OPEN_WATER' | 'UNRESOLVED';
 export type Point2 = readonly [number, number];
 export interface HydroFootprint {
   readonly key: string;
@@ -29,6 +29,7 @@ export const HYDRO_POLICY = Object.freeze({
   // Conservative support for the regular mesh; no promise of exact breaklines.
   gridSupportMeters: 4,
   standingClearanceMeters: 0.5,
+  maxCompactBasinSpanMeters: 20,
   flowingClearanceMeters: 0.5,
   linearClearanceMeters: 0.25,
   openClearanceMeters: 0.5,
@@ -83,7 +84,7 @@ function distanceToSegment(p: Point2, a: Point2, b: Point2, metric: Point2): num
 function clearance(kind: HydroKind, policy: HydroPolicy): number {
   if (kind === 'UNRESOLVED') return 0;
   if (kind === 'LINEAR_WATERWAY') return policy.linearClearanceMeters;
-  if (kind === 'CLOSED_STANDING_WATER') return policy.standingClearanceMeters;
+  if (kind === 'CLOSED_STANDING_WATER' || kind === 'COMPACT_STANDING_WATER') return policy.standingClearanceMeters;
   if (kind === 'FLOWING_WATER') return policy.flowingClearanceMeters;
   return policy.openClearanceMeters;
 }

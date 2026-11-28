@@ -88,7 +88,7 @@ async def run(base_url):
             # Known Mapbox sample h=407.2 m, encoded without any canvas ambiguity.
             data = png((1, 150, 136)) if is_dem else png((46, 123, 89))
             await route.fulfill(headers=headers, content_type='image/png', body=data)
-        await page.route('https://api.mapbox.com/**', route_provider)
+        await page.context.route('https://api.mapbox.com/**', route_provider)
         await page.goto(base_url + ('&' if '?' in base_url else '?') + 'lab=manual', wait_until='networkidle')
         await page.wait_for_function('document.body.dataset.ready === "1"')
         assert not state['requests'], 'Synthetic default must not request provider data'
@@ -116,7 +116,13 @@ async def run(base_url):
             return previous, await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__')
         before, snap = await load()
         assert snap['revision'] > before, await page.inner_text('#status')
-        assert snap['cellCount'] == snap['texturedCells'] == 9
+        assert snap['cellCount'] == 9 and snap['texturedCells'] == 0
+        assert not any('mapbox.satellite' in path for path in state['requests'])
+        original_geometry = snap['geometryIds']
+        await page.click('#map-satellite')
+        await page.wait_for_function('window.__ZERANA_TERRAIN_DEBUG__.texturedCells === 9', timeout=45000)
+        snap = await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__')
+        assert snap['geometryIds'] == original_geometry
         assert_marker_height(snap, 407.2)
         assert snap['altitudeAuthority'] == 'preview-only'
         assert snap['providerReport']['verticalReference'] == 'UNRESOLVED_DATUM_PREVIEW'
@@ -126,11 +132,13 @@ async def run(base_url):
         assert await page.locator('#provider-attribution img').count() == 0
         assert await page.evaluate('window.bad !== true')
         assert 'offline-fixture-token' not in json.dumps(snap)
-        report['scenarios'].append('nine-textured-cells-png-decode-zoom-split-guarded-preview')
+        report['scenarios'].append('terrain-only-default-and-nine-optional-textured-cells-without-rebuild')
         report['sample'] = snap
         await page.evaluate('document.querySelector(".intro").textContent="TEST AUTOMATISÉ : tuiles PNG simulées, pas une capture de relief réel."')
         await page.screenshot(path=str(OUTPUT / 'provider-fixtures.png'))
         baseline_geometries = snap['geometries']
+        await page.click('#map-satellite')
+        assert await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.texturedCells') == 0
         for mode in ['auth', 'missing', 'bad-image']:
             before, failed = await load(mode)
             assert failed['revision'] == before

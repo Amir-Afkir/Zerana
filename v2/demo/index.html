@@ -11,44 +11,59 @@
     <aside class="panel">
       <p class="eyebrow">ZERANA / PRÉVERSION V2</p>
       <h1>Explore le monde.</h1>
-      <p class="intro">Le terrain se charge autour de toi. Déplace-toi directement au clavier.</p>
+      <form id="address-search" class="address-search" role="search" autocomplete="off">
+        <label for="address-query">Adresse ou ville</label>
+        <div class="address-search-fields">
+          <input id="address-query" type="search" required maxlength="256" enterkeyhint="search" aria-describedby="address-privacy" placeholder="Ex. 8 rue de la République, Semoy" />
+          <button type="submit" id="address-submit">Rechercher</button>
+        </div>
+        <p id="address-privacy" class="footnote">La recherche envoie ta saisie à Mapbox.</p>
+      </form>
+      <p id="address-status" class="footnote" role="status" aria-live="polite"></p>
+      <ul id="address-results" class="address-results" aria-label="Résultats d’adresse" hidden></ul>
       <form id="controls">
-        <label>Monde<select id="source-mode"><option value="synthetic">Terrain de test — hors ligne</option><option value="mapbox">Monde réel — satellite</option></select></label>
-        <label>Lieu<select id="place">
-          <option value="paris">Paris</option><option value="tanger">Tanger</option><option value="tokyo">Tokyo</option>
+        <label>Monde<select id="source-mode"><option value="district">Quartier généré — hors ligne</option><option value="mapbox">Monde réel reconstruit</option><option value="synthetic" selected>Terrain de test — hors ligne</option><option value="bridges">Ponts d’essai — hors ligne</option></select></label>
+        <label id="bridge-preset-control" hidden>Type de pont<select id="bridge-preset"></select></label>
+        <label id="place-control">Lieu<select id="place">
+          <option value="paris">Paris</option><option value="semoy">Semoy</option><option value="tanger">Tanger</option><option value="tokyo">Tokyo</option>
           <option value="equator">Équateur</option><option value="antimeridian">Antiméridien</option><option value="north">Haute latitude</option>
+          <option value="custom">Adresse ou coordonnées</option>
         </select></label>
         <button type="submit" id="build">Explorer ce lieu</button>
         <button type="button" id="cancel-load" hidden>Annuler le chargement</button>
         <details id="world-options">
           <summary>Lieu précis et réglages</summary>
-          <div class="fields">
+          <label>Éclairage<select id="time-of-day"><option value="day">Jour</option><option value="night">Nuit</option></select></label>
+          <div class="fields" id="coordinate-options">
             <label>Longitude (°)<input id="longitude" type="number" step="any" value="2.35" required /></label>
             <label>Latitude (°)<input id="latitude" type="number" step="any" value="48.86" required /></label>
           </div>
-          <div class="fields">
-            <label>Départ<select id="side"><option value="1">1 cellule</option><option value="2">4 cellules</option><option value="3">9 cellules</option></select></label>
+          <div class="fields" id="patch-options">
+            <label><span id="side-label">Départ</span><select id="side"><option value="1">1 cellule</option><option value="2">4 cellules</option><option value="3">9 cellules (3 × 3)</option><option id="side-wide" value="5" hidden disabled>25 cellules (5 × 5)</option></select></label>
             <label>Niveau<select id="level"><option>15</option><option selected>17</option><option>19</option><option>21</option></select></label>
           </div>
-          <div class="fields">
+          <div class="fields" id="resolution-options">
             <label>Relief de test<select id="profile"><option value="waves">Ondulations</option><option value="flat">Plat</option><option value="engineering-raw">Piste d’essai — relief brut</option><option value="engineering">Piste d’essai — profil aménagé</option></select></label>
             <label>Subdivisions<select id="subdivisions"><option selected>32</option><option>64</option><option>128</option></select></label>
           </div>
           <div id="provider-options" hidden>
+            <p class="footnote">Avec l’eau réconciliée, le monde réel utilise 32 subdivisions et le niveau 19 ou 21.</p>
             <label class="consent"><input id="real-engineering" type="checkbox" /> Aménager les routes réelles — expérimental</label>
             <p class="footnote">Niveau 19/21, 32 subdivisions. Profils estimés par zones fixes avec raccord au relief brut ; pas une qualification de conduite. Terrain, route et collisions préparés ensemble. 256 appels maximum incluant le départ lors de la première activation.</p>
             <label>Autre token public (facultatif)<input id="mapbox-token" type="password" autocomplete="off" spellcheck="false" placeholder="Le token du site est déjà configuré" /></label>
             <p id="site-token-state" class="footnote"></p>
             <label class="consent"><input id="allow-preview" type="checkbox" /> Aperçu : altitude absolue non certifiée.</label>
           </div>
-          <label class="consent"><input id="auto-explore" type="checkbox" checked /> Streaming et marche automatiques</label>
+          <label id="bridge-open-control" class="consent" hidden><input id="bridge-open" type="checkbox" /> Prévisualiser les ponts mobiles en position ouverte au prochain chargement</label>
+          <label id="auto-explore-control" class="consent"><input id="auto-explore" type="checkbox" checked /> Streaming et marche automatiques</label>
         </details>
       </form>
       <p id="status" role="status" aria-live="polite">Chargement du monde…</p>
+      <p id="stream-notice" class="footnote" role="status" hidden></p>
       <p id="play-guide" class="play-guide"><strong>ZQSD / WASD / flèches</strong> pour avancer.<br>Maj : courir · Espace : sauter.<br>Glisser la souris : regarder · Échap : pause.<br>Une touche de déplacement suffit pour reprendre.</p>
-      <p class="preview-notice">Préversion expérimentale. Relief Mapbox approximatif. Streaming borné à 256 requêtes supplémentaires par activation, potentiellement facturables.</p>
       <details id="diagnostics">
         <summary>Outils du laboratoire</summary>
+        <p class="preview-notice" id="preview-notice">Préversion expérimentale. Relief Mapbox approximatif. Streaming borné à 256 requêtes supplémentaires par activation, potentiellement facturables.</p>
         <div class="checks">
           <label><input id="wireframe" type="checkbox" /> Maillage</label>
           <label><input id="normals" type="checkbox" /> Normales</label>
@@ -62,10 +77,24 @@
         <dl id="metrics"></dl>
         <p class="footnote">X Est · Y Haut · Z Sud · 1 unité = 1 mètre.<br>Mesures de diagnostic, pas une garantie de performances.</p>
       </details>
-      <p class="preview-nav"><a href="../">← Jeu V1</a><span id="build-version">Préversion</span></p>
+      <p class="preview-nav"><span id="build-version">Préversion</span></p>
     </aside>
     <section id="viewport" aria-label="Vue 3D du terrain">
       <div class="badge" id="source-badge">PRÉPARATION DU TERRAIN</div>
+      <div class="map-toolbar" aria-label="Vues et couches de la carte" role="group">
+        <div class="map-toolbar-group" role="group" aria-label="Caméra">
+          <button type="button" id="map-walk" aria-pressed="true">À pied</button>
+          <button type="button" id="map-aerial" aria-pressed="false">Vue du ciel</button>
+        </div>
+        <div class="map-toolbar-group" role="group" aria-label="Couches">
+          <button type="button" id="map-satellite" aria-pressed="false" disabled>Satellite</button>
+          <button type="button" id="map-reference" aria-pressed="false" hidden>Photo seule</button>
+          <button type="button" id="map-contours" aria-pressed="false" disabled>Contours</button>
+        </div>
+        <button type="button" id="map-contour-filters" aria-expanded="false" aria-controls="map-contour-panel" hidden>Filtres</button>
+      </div>
+      <p id="map-satellite-status" class="map-satellite-status" role="status" hidden></p>
+      <div id="map-contour-panel" class="map-contour-panel" hidden></div>
       <div class="legend" id="uv-legend">Repères UV du terrain de test</div>
       <div id="attribution" hidden>
         <a class="mapbox-logo" href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer"><img src="./assets/mapbox-logo.svg" width="88" height="23" alt="Mapbox" /></a>
