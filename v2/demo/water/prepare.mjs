@@ -6,6 +6,7 @@ import { pointInRing } from '../../src/generation/environment/kernel.ts';
 import { canonicalBasinRings } from '../../src/generation/hydro/profiles.ts';
 import { metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { stitchPondOutlines } from './stitch-pond.mjs';
+import { reconcilePondContours } from './reconcile-ponds.mjs';
 
 const WIDTH={RIVER:6,CANAL:4,STREAM:1.5,DRAIN:1,DITCH:.8};
 function inside(rings,p){return pointInRing(p,rings[0])!=='outside'&&rings.slice(1).every(r=>pointInRing(p,r)==='outside');}
@@ -70,8 +71,8 @@ function completeCopies(group) {
   return voters.has(`${Math.floor(west)}/${Math.floor(north)}`)&&voters.has(`${Math.floor(east)}/${Math.floor(south)}`);
 }
 
-/** Reconcile only a complete contour or one unambiguous join of two neighbouring
- * source-core fragments. Tile-local rendering still clips the shared outline. */
+/** Reconcile a verified closed contour, its neighbouring fragments and any
+ * overlapping copies. Tile-local rendering clips the shared outline. */
 export function prepareHydroWaterGeometries(tiles) {
   const lines=tiles.flatMap(tile=>tile.features.filter(f=>f.attributes.layer==='waterway'));
   const groups=new Map(),byTile=new Map(),stood=new Map(),partners=new Map();
@@ -109,7 +110,8 @@ export function prepareHydroWaterGeometries(tiles) {
     if(partners.get(other).length!==1||stood.has(k)||!permitsStandingWater(rings,lines))continue;
     stood.set(k,rings);stood.set(other,rings);
   }
-  return tiles.map(tile=>prepare(tile,stood));
+  const roadContourSources=reconcilePondContours([...byTile.values()].flat(),stood,rings=>permitsStandingWater(rings,lines));
+  return tiles.map(tile=>prepare(tile,stood,roadContourSources));
 }
 
 /** Uses the already locked Earcut adapter, then restores ORIGINAL exact source
@@ -117,8 +119,8 @@ export function prepareHydroWaterGeometries(tiles) {
 export function prepareWaterGeometry(tile){
   return prepare(tile,null);
 }
-function prepare(tile,standing){
-  const primitives=[],basins=[],core=rectangle(tile.core);let count=0,deferredWaterways=0;
+function prepare(tile,standing,roadContourSources){
+  const primitives=[],basins=[],byOutline=new Map(),core=rectangle(tile.core);let count=0,deferredWaterways=0;
   const append=(polygon,key,kind,basinKey=null)=>{
     const ccw=area2(polygon).n<0n?[...polygon].reverse():polygon;
     const cut=intersect(ccw,core);if(!cut.length)return;
@@ -129,6 +131,8 @@ function prepare(tile,standing){
   for(const shape of tile.features.filter(f=>f.attributes.layer==='water')){
     for(let k=0;k<shape.polygons.length;k++){
       const key=`${shape.key}/polygon/${k}`, corrected=standing?.get(key);
+      const existing=corrected&&byOutline.get(corrected);
+      if(existing){existing.aliases.push(key);continue;}
       const rings=corrected||shape.polygons[k],points=[],flat=[],holes=[];
       for(let i=0;i<rings.length;i++){
         if(i)holes.push(points.length);
@@ -151,7 +155,12 @@ function prepare(tile,standing){
         if(weight>0)samples.push({point:center,weight});
         append(triangle,`${key}/${i/3}`,'area',basinKey);
       }
-      if(basinKey)basins.push({key,rings,samples});
+      if(basinKey){
+        const basin={key,rings,samples,...(corrected?{aliases:[]}:{}),
+          ...(roadContourSources?.has(rings)?{roadContourSources:roadContourSources.get(rings)}:{})};
+        if(corrected)byOutline.set(corrected,basin);
+        basins.push(basin);
+      }
     }
   }
   // Polygonal areas win during the later union. Waterways never double-fill a

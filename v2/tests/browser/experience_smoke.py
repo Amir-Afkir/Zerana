@@ -4,6 +4,7 @@ Default: intercept all provider requests with deterministic fixtures. Live mode 
 an explicit release opt-in, limits actual Mapbox requests and never logs a token.
 """
 import asyncio
+import base64
 import functools
 import hashlib
 import http.server
@@ -18,12 +19,103 @@ import time
 from urllib.parse import urlsplit, parse_qs, urlencode, urlunsplit
 from playwright.async_api import async_playwright
 from provider_smoke import png, QuietHandler
-from roads_smoke import mvt
+from roads_smoke import field, mvt, varint
 
 ROOT = Path(__file__).resolve().parents[2]
 LIVE = os.getenv('ZERANA_LIVE_STREAM') == '1'
 OUTPUT = ROOT / 'browser-results' / ('experience-live' if LIVE else 'experience')
 MAX_LIVE_REQUESTS = 96
+FACADE_LOCATION = {'lon': '2.381', 'lat': '48.837'}
+FACADE_TILE = '/16/33201/22551.vector.pbf'
+
+
+def facade_mvt():
+    def layer(name, properties, geometry_type, geometry):
+        content = field(1, 2, name.encode()) + field(15, 0, 2) + field(5, 0, 4096)
+        tags = b''
+        for index, (key, value) in enumerate(properties.items()):
+            content += field(3, 2, key.encode())
+            encoded = field(5, 0, value) if isinstance(value, int) else field(1, 2, value.encode())
+            content += field(4, 2, encoded)
+            tags += varint(index) * 2
+        feature = field(1, 0, 42) + field(2, 2, tags) + field(3, 0, geometry_type)
+        feature += field(4, 2, b''.join(varint(value) for value in geometry))
+        return field(3, 2, content + field(2, 2, feature))
+
+    # Coordinate (1834, 2734) in this tile is the player spawn. Put the front
+    # wall about 25 m north, with the access road between the camera and the block.
+    properties = {'building': 'apartments', 'building:use': 'residential',
+                  'building:material': 'concrete', 'roof:shape': 'flat',
+                  'height': 16, 'building:levels': 5}
+    # Clockwise closed rectangle in Mapbox Vector Tile coordinates.
+    geometry = [9, 1630 * 2, 2180 * 2, 26, 408 * 2, 0, 0, 300 * 2, 408 * 2 - 1, 0, 15]
+    frontage = [9, 800 * 2, 2565 * 2, 10, 2400 * 2, 0]
+    return (layer('road', {'class': 'street', 'type': 'residential', 'structure': 'none', 'surface': 'paved'}, 2, frontage)
+            + layer('building', properties, 3, geometry))
+
+
+async def compare_facades(page, url, ready_window):
+    async def sample(label, options):
+        await page.goto(query(url, source='mapbox', hydro='0', level='19', side='5',
+                              view='walk', **FACADE_LOCATION, **options), wait_until='domcontentloaded')
+        await ready_window(5)
+        await page.wait_for_function('''on => {
+            const d=window.__ZERANA_DISTRICT_DEBUG__, p=window.__ZERANA_PLAYER_DEBUG__;
+            if (d?.failedCells || p?.runtimeError) throw Error('Facade district or player failed');
+            const built=d?.cells.filter(c=>c.buildings>0)??[];
+            return p?.active && p.state.grounded && built.some(c=>c.collidable&&c.facadeOpenings>0)
+              && (!on || d.facadeAssets==='poly-haven' && built.some(c=>c.facadeModules>0));
+        }''', arg=label == 'after', timeout=90000)
+        frames = await asyncio.wait_for(page.evaluate('''() => new Promise(resolve=>{
+            const samples=[];
+            let previous;
+            function frame(time){
+              if(previous!==undefined)samples.push(time-previous);
+              previous=time;
+              if(samples.length<60)requestAnimationFrame(frame);
+              else resolve(samples.sort((a,b)=>a-b));
+            }
+            requestAnimationFrame(frame);
+        })'''), 30)
+        image = await page.locator('#viewport canvas').screenshot(path=str(OUTPUT/f'facades-{label}.png'))
+        district = await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__')
+        startup = await page.evaluate('window.__ZERANA_STARTUP_DEBUG__')
+        stream = await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
+        transfer = await page.evaluate("""performance.getEntriesByType('resource')
+          .reduce((total, entry) => total + entry.transferSize, 0)""")
+        modules = sum(cell['facadeModules'] for cell in district['cells'])
+        assert (modules > 0) == (label == 'after'), district
+        assert 0 < district['residentBytes'] <= district['maxGeometryBytes']
+        await walk(page, 'ArrowUp', 4)
+        assert await page.evaluate('window.__ZERANA_PLAYER_DEBUG__.state.grounded')
+        return image, {
+            'modules': modules, 'assetSource': district.get('facadeAssets'),
+            'geometryBytes': district['residentBytes'], 'frameP95Ms': frames[56],
+            'spawnReadyMs': startup['spawnReadyMs'], 'fullWindowMs': startup['fullWindowMs'],
+            'transferBytes': transfer, 'cellKeys': stream['shownKeys'],
+            'buildingCounts': {cell['key']:cell['buildings'] for cell in district['cells'] if cell['buildings']},
+        }
+
+    before_image, before = await sample('before', {'facades': '0'})
+    after_image, after = await sample('after', {})
+    assert set(before['cellKeys']) == set(after['cellKeys']) and before['buildingCounts'] == after['buildingCounts']
+    changed = await page.evaluate('''async inputs => {
+      const load = src => new Promise((ok,no)=>{const img=new Image();img.onload=()=>ok(img);
+        img.onerror=no;img.src='data:image/png;base64,'+src;});
+      const [a,b]=await Promise.all(inputs.map(load)),canvas=document.createElement('canvas');
+      canvas.width=a.width;canvas.height=a.height;
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      const x=Math.floor(a.width*.25),y=Math.floor(a.height*.18);
+      const width=Math.floor(a.width*.5),height=Math.floor(a.height*.56);
+      ctx.drawImage(a,0,0);const aa=ctx.getImageData(x,y,width,height).data;
+      ctx.drawImage(b,0,0);const bb=ctx.getImageData(x,y,width,height).data;
+      let changed=0;
+      for(let i=0;i<aa.length;i+=4)
+        if(Math.max(Math.abs(aa[i]-bb[i]),Math.abs(aa[i+1]-bb[i+1]),Math.abs(aa[i+2]-bb[i+2]))>12)changed++;
+      return changed;
+    }''', [base64.b64encode(img).decode() for img in (before_image, after_image)])
+    assert changed >= 100, 'Facade modules did not visibly change the street view'
+    return {'before': before, 'after': after, 'changedCentralPixels': changed}
 
 
 def query(url, **values):
@@ -52,7 +144,7 @@ async def run(url):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     report = {'mode': 'LIVE_MAPBOX_EXPERIENCE' if LIVE else 'MOCKED_AUTOMATIC_EXPERIENCE', 'checks': []}
     errors, http_errors, unexpected, requests, worker_paths = [], [], [], [], []
-    state = {'block_images': False, 'forbid_provider': False}
+    state = {'block_images': False, 'forbid_provider': False, 'facade_fixture': False}
     gate = asyncio.Event()
     blocked_image = asyncio.Event()
     gate.set()
@@ -93,9 +185,11 @@ async def run(url):
                     if parts.path.endswith('.json'):
                         credit = '© <a href="https://www.mapbox.com/about/maps">Mapbox</a> <a href="https://www.mapbox.com/contribute/">Improve this map</a> '
                         credit += '© <a href="https://www.openstreetmap.org/copyright/">OpenStreetMap</a> © <a href="https://www.maxar.com/">Maxar</a>'
-                        await route.fulfill(content_type='application/json', body=json.dumps({'attribution': credit,'scheme':'xyz','maxzoom':16,'modified':123,'vector_layers':[{'id':'road'}]}), headers={'access-control-allow-origin': '*'})
+                        layers = ['road', 'building'] if state['facade_fixture'] else ['road']
+                        await route.fulfill(content_type='application/json', body=json.dumps({'attribution': credit,'scheme':'xyz','maxzoom':16,'modified':123,'vector_layers':[{'id':layer} for layer in layers]}), headers={'access-control-allow-origin': '*'})
                     elif 'mapbox.mapbox-streets-v8/' in parts.path:
-                        await route.fulfill(content_type='application/x-protobuf',body=mvt(),headers={'access-control-allow-origin':'*'})
+                        body = facade_mvt() if state['facade_fixture'] and parts.path.endswith(FACADE_TILE) else mvt()
+                        await route.fulfill(content_type='application/x-protobuf',body=body,headers={'access-control-allow-origin':'*'})
                     else:
                         await route.fulfill(content_type='image/png', body=png((1,150,136) if 'terrain-rgb/' in parts.path else (70,130,100)), headers={'access-control-allow-origin': '*'})
                 except Exception:
@@ -206,6 +300,12 @@ async def run(url):
             report['checks'].append('walking-real-cells-without-imagery-and-bounded-quota')
             await page.screenshot(path=str(OUTPUT/'experience.png'))
             if not LIVE:
+                state['facade_fixture'] = True
+                try:
+                    report['facadeComparison'] = await compare_facades(page, url, ready_window)
+                    report['checks'].append('same-paris-5x5-walking-view-visibly-upgraded-and-profiled')
+                finally:
+                    state['facade_fixture'] = False
                 # Independent non-network soak. Force-GC probes are for retention
                 # analysis only; they are not included in performance comparisons.
                 await page.goto(query(url, source='synthetic', level='19'), wait_until='domcontentloaded')

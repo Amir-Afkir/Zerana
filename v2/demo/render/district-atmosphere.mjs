@@ -1,3 +1,4 @@
+import { createDaySky, skySampling } from './day-sky.mjs';
 import * as THREE from 'three';
 
 export const DAYLIGHT = Object.freeze({
@@ -34,12 +35,16 @@ export class DistrictAtmosphere {
     };
     this.centre = new THREE.Vector3(Infinity, Infinity, Infinity);
     this.fog = new THREE.Fog(DAYLIGHT.horizon, 44, 124);
+    this.sceneryBlend = 0;
+    this.sceneryVisible = false;
+    view.daySky=createDaySky();
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 16), new THREE.ShaderMaterial({
-      uniforms: { sun: { value: DAYLIGHT.sun }, haze: { value: DAYLIGHT.horizon },
+      uniforms: { ...view.daySky.uniforms, sun: { value: DAYLIGHT.sun }, haze: { value: DAYLIGHT.horizon },
         blue: { value: DAYLIGHT.zenith }, night: { value: 0 } },
       vertexShader: `varying vec3 skyDirection;
         void main(){skyDirection=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
-      fragmentShader: `uniform vec3 sun; uniform vec3 haze; uniform vec3 blue; uniform float night; varying vec3 skyDirection;
+      fragmentShader: `${skySampling}
+        uniform vec3 sun; uniform vec3 haze; uniform vec3 blue; uniform float night; varying vec3 skyDirection;
         void main(){
           vec3 ray = normalize(skyDirection);
           float altitude = max(ray.y,0.0);
@@ -50,6 +55,10 @@ export class DistrictAtmosphere {
               + vec3(0.41,0.54,0.75)*smoothstep(0.9995,0.99982,light);
           } else {
             sky += vec3(0.24,0.145,0.061)*pow(light,12.0) + vec3(0.9,0.62,0.29)*smoothstep(0.9988,0.9996,light);
+          }
+          if(dayPanoramaWeight>.5){
+            vec3 clouds=scannedSky(ray);
+            sky=mix(sky,clouds, smoothstep(-.02,.16,ray.y)*.91);
           }
           gl_FragColor=vec4(sky,1.0);
           #include <colorspace_fragment>
@@ -70,20 +79,25 @@ export class DistrictAtmosphere {
     shadow.normalBias = 0.12;
   }
 
-  configure(enabled, district, packet) {
+  configure(enabled, district, packet, landmarkVisit=false) {
     const { renderer, scene } = this.view;
     this.sky.visible = enabled;
     renderer.shadowMap.enabled = enabled;
     renderer.shadowMap.autoUpdate = false;
     this.sun.castShadow = enabled;
     scene.fog = enabled ? this.fog : this.initial.fog;
+    this.sceneryBlend = 0;
+    this.sceneryVisible = false;
+    this.extendedView = !district && !landmarkVisit;
     if (enabled) {
       const middle = packet.subdivisions * 3;
       const width = Math.abs(packet.positions[middle] - packet.positions[0]);
       this.fogNear = district ? THREE.MathUtils.clamp(width * 0.56, 16, 60) : 78;
       this.fogFar = district ? THREE.MathUtils.clamp(width * 1.9, 42, 136) : 225;
+      if(landmarkVisit){this.fogNear=450;this.fogFar=1600;}
       this.applyPreset();
     } else {
+      this.view.daySky.setEnabled(false);
       this.view.atmosphereLighting = null;
       this.ambient.color.copy(this.initial.ambientColor);
       this.ambient.groundColor.copy(this.initial.groundColor);
@@ -104,6 +118,7 @@ export class DistrictAtmosphere {
   applyPreset() {
     const preset = this.preset, { uniforms } = this.sky.material;
     this.view.atmosphereLighting = preset;
+    this.view.daySky.setEnabled(!preset.night);
     uniforms.sun.value = preset.sun;
     uniforms.haze.value = preset.horizon;
     uniforms.blue.value = preset.zenith;
@@ -122,15 +137,21 @@ export class DistrictAtmosphere {
     if (this.sky.visible) this.view.renderer.shadowMap.needsUpdate = true;
   }
 
-  update() {
+  setSceneryVisible(visible) { this.sceneryVisible = visible; }
+
+  update(dt=0) {
     if (!this.sky.visible) return;
     const { camera, controls } = this.view;
     const eye = camera.position;
     this.sky.position.copy(eye);
     // Keep the area around the orbit target legible when viewing shorelines from above.
-    const orbitOffset = controls.enabled ? Math.max(0, eye.distanceTo(controls.target) - this.fogNear * 0.5) : 0;
-    this.fog.near = this.fogNear + orbitOffset;
-    this.fog.far = this.fogFar + orbitOffset;
+    const targetBlend=Number(this.extendedView&&this.sceneryVisible);
+    this.sceneryBlend=THREE.MathUtils.damp(this.sceneryBlend,targetBlend,4,Math.min(dt,.1));
+    const near=THREE.MathUtils.lerp(this.fogNear,155,this.sceneryBlend);
+    const far=THREE.MathUtils.lerp(this.fogFar,860,this.sceneryBlend);
+    const orbitOffset = controls.enabled ? Math.max(0, eye.distanceTo(controls.target) - near * 0.5) : 0;
+    this.fog.near = near + orbitOffset;
+    this.fog.far = far + orbitOffset;
     if (this.centre.distanceToSquared(eye) <= 16) return;
     this.centre.copy(eye);
     this.sun.target.position.copy(eye);
@@ -140,6 +161,7 @@ export class DistrictAtmosphere {
 
   dispose() {
     this.sky.removeFromParent();
+    this.view.daySky.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();
     this.sun.shadow.dispose();

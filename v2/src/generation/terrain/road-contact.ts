@@ -114,27 +114,30 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   if (!contacts.length || terrain.positions.length / 3 >= 65536) return terrain;
   // The narrow shoulder segments benefit from finer bins than the terrain grid.
   const n = terrain.subdivisions * 2;
+  const spanX = Math.max(1e-9, terrain.bounds.max[0] - terrain.bounds.min[0]);
+  const spanZ = Math.max(1e-9, terrain.bounds.max[2] - terrain.bounds.min[2]);
   const cell = (v: number, axis: 0 | 2) => Math.max(0, Math.min(n - 1, Math.floor(
-    (v - terrain.bounds.min[axis]) / Math.max(1e-9, terrain.bounds.max[axis] - terrain.bounds.min[axis]) * n)));
-  const binKeys = ([minX, minZ, maxX, maxZ]: Box): number[] => {
-    const keys: number[] = [], x0 = cell(minX - EDGE_TOLERANCE, 0), x1 = cell(maxX + EDGE_TOLERANCE, 0);
-    const z0 = cell(minZ - EDGE_TOLERANCE, 2), z1 = cell(maxZ + EDGE_TOLERANCE, 2);
-    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) keys.push(z * n + x);
-    return keys;
-  };
-  const index = <T extends { readonly polygon: ConvexPolygon }>(grid: Map<number, T[]>, entry: T): void => {
-    for (const k of binKeys(extent(entry.polygon))) {
+    (v - terrain.bounds.min[axis]) / (axis === 0 ? spanX : spanZ) * n)));
+  const bins = ([minX, minZ, maxX, maxZ]: Box): Box => [
+    cell(minX - EDGE_TOLERANCE, 0), cell(minZ - EDGE_TOLERANCE, 2),
+    cell(maxX + EDGE_TOLERANCE, 0), cell(maxZ + EDGE_TOLERANCE, 2),
+  ];
+  const index = <T extends { readonly polygon: ConvexPolygon }>(grid: Map<number, T[]>, entry: T, bounds = extent(entry.polygon)): void => {
+    const [x0, z0, x1, z1] = bins(bounds);
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const k = z * n + x;
       const row = grid.get(k);
       if (row) row.push(entry);
       else grid.set(k, [entry]);
     }
   };
   const empty: ReadonlySet<never> = new Set();
-  const nearby = <T>(grid: Map<number, T[]>, polygon: ConvexPolygon): ReadonlySet<T> => {
+  const nearby = <T>(grid: Map<number, T[]>, bounds: Box): ReadonlySet<T> => {
     if (!grid.size) return empty;
     let result: Set<T> | undefined;
-    for (const key of binKeys(extent(polygon))) {
-      const entries = grid.get(key);
+    const [x0, z0, x1, z1] = bins(bounds);
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      const entries = grid.get(z * n + x);
       if (!entries) continue;
       result ??= new Set();
       for (const entry of entries) result.add(entry);
@@ -152,7 +155,9 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   for (let i = 0; water && i < water.indices.length; i += 3) {
     const plane = face([read3(water.positions, water.indices[i]!), read3(water.positions, water.indices[i + 1]!),
       read3(water.positions, water.indices[i + 2]!)]);
-    if (plane && nearby(roads, plane.polygon).size) index(wet, plane);
+    if (!plane) continue;
+    const bounds = extent(plane.polygon);
+    if (nearby(roads, bounds).size) index(wet, plane, bounds);
   }
 
   const existingWallStart = terrain.wallStart ?? terrain.indices.length;
@@ -165,11 +170,7 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   const surroundings: GroundPanel[] = [];
   let operations = 0, overBudget = false;
 
-  const vertexKey = ([x, y, z]: Vec3, [u, v]: Point2) => [x, y, z, Math.fround(u), Math.fround(v)].join(',');
-  for (let i = 0; i < terrain.positions.length / 3; i++) {
-    const p = read3(terrain.positions, i), uv: Point2 = [terrain.uvs[2 * i]!, terrain.uvs[2 * i + 1]!];
-    vertices.set(vertexKey(p, uv), i);
-  }
+  const vertexKey = ([x, y, z]: Vec3, [u, v]: Point2) => `${x},${y},${z},${Math.fround(u)},${Math.fround(v)}`;
   const emit = (xyz: Triangle, tex: readonly [Point2, Point2, Point2], normalAt: GroundFace['normal']): void => {
     const a = rounded(xyz[0]), b = rounded(xyz[1]), c = rounded(xyz[2]);
     const up = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
@@ -212,7 +213,8 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
       ground.push(a, b, c);
       continue;
     }
-    const candidates = nearby(roads, base.polygon);
+    const bounds = extent(base.polygon);
+    const candidates = nearby(roads, bounds);
     const normal = (p: Point2): Vec3 => {
       const x = base.blend(p, terrain.normals[3 * a]!, terrain.normals[3 * b]!, terrain.normals[3 * c]!);
       const y = base.blend(p, terrain.normals[3 * a + 1]!, terrain.normals[3 * b + 1]!, terrain.normals[3 * c + 1]!);
@@ -227,7 +229,7 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
     const t: GroundFace = { ...base, normal, uv };
     let left = [t.polygon];
     const initial = removedPieces.length;
-    const protectedFaces = nearby(wet, t.polygon);
+    const protectedFaces = wet.size ? nearby(wet, bounds) : empty;
     for (const road of candidates) {
       if (++operations > MAX_OPERATIONS) return terrain;
       const overlap = clipByGap(intersectConvex(t.polygon, road.polygon),
@@ -251,7 +253,10 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
             continue;
           }
           const entry = { polygon: inside, road, terrain: t };
-          for (const edge of edges(inside)) index(removedEdges, {polygon:edge, bounds:extent(edge), road});
+          for (const edge of edges(inside)) {
+            const bounds = extent(edge);
+            index(removedEdges, {polygon:edge, bounds, road}, bounds);
+          }
           removedPieces.push(entry);
           keep.push(...outside);
         }
@@ -268,6 +273,10 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
     }
   }
   if (!removedPieces.length) return terrain;
+  for (let i = 0; i < terrain.positions.length / 3; i++) {
+    const p = read3(terrain.positions, i), uv: Point2 = [terrain.uvs[2 * i]!, terrain.uvs[2 * i + 1]!];
+    vertices.set(vertexKey(p, uv), i);
+  }
 
   // Record both ends of each exposed road edge. They belong to both terrain
   // panels sharing this point, including panels that needed no local cut.
@@ -283,7 +292,7 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
       const intervals: { range: Point2; road: Plane }[] = [];
       const edgeBounds = extent([a,b]);
       const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      for (const {polygon:[c,d],bounds,road} of nearby(removedEdges, [a,b])) {
+      for (const {polygon:[c,d],bounds,road} of nearby(removedEdges, edgeBounds)) {
         if (!overlaps(edgeBounds, bounds)) continue;
         if (++operations > MAX_OPERATIONS) return terrain;
         const range = opposingInterval(a, b, c, d);
@@ -306,12 +315,12 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   const panelVertices = new Map<number, PanelVertex[]>();
   const movedKnots = new Map<number, PanelVertex[]>();
   const corners = new Map<string, PanelVertex>();
-  const cornerKey = (p: Point2) => p.map(Math.fround).join(',');
-  for (const {polygon} of surroundings) for (const p of polygon) {
+  const cornerKey = ([x, z]: Point2) => `${Math.fround(x)},${Math.fround(z)}`;
+  if (samples.size) for (const {polygon} of surroundings) for (const p of polygon) {
     const key = cornerKey(p);
     if (corners.has(key)) continue;
     let height: number | undefined;
-    for (const {polygon:[q],height:y} of nearby(shoulder, [p])) {
+    for (const {polygon:[q],height:y} of nearby(shoulder, [p[0], p[1], p[0], p[1]])) {
       // A corner can fall within the edge tolerance in both directions.
       if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 2 * EDGE_TOLERANCE) continue;
       height = Math.min(height ?? y, y);
@@ -326,7 +335,7 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
     index(movedKnots, sample);
   }
   for (const { polygon, terrain: t, original } of surroundings) {
-    if (!nearby(movedKnots, polygon).size) {
+    if (!movedKnots.size || !nearby(movedKnots, extent(polygon)).size) {
       if (original) ground.push(...original);
       else emitPanel(polygon, t);
       continue;
@@ -351,13 +360,13 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
       const startHeight = Math.min(t.height(a), corners.get(cornerKey(a))?.height ?? Infinity);
       const joinsShoulder = startHeight < t.height(a) ||
         (corners.get(cornerKey(b))?.height ?? Infinity) < t.height(b) ||
-        (length > EDGE_TOLERANCE && [...nearby(movedKnots, [a,b])].some(({polygon:[p]}) => alongEdge(p) !== null));
+        (length > EDGE_TOLERANCE && [...nearby(movedKnots, edgeBounds)].some(({polygon:[p]}) => alongEdge(p) !== null));
       if (!joinsShoulder) {
         appendBoundary(a,startHeight);
         continue;
       }
       const cuts = [{ along: 0, height: startHeight }];
-      if (length > EDGE_TOLERANCE) for (const {polygon:[p],height} of nearby(panelVertices, [a,b])) {
+      if (length > EDGE_TOLERANCE) for (const {polygon:[p],height} of nearby(panelVertices, edgeBounds)) {
         const along = alongEdge(p);
         if (along === null) continue;
         if (++operations > MAX_OPERATIONS) return terrain;

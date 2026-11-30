@@ -74,8 +74,8 @@ export function buildWaterSurfaceProfile(
     const tile = tiles[j]!, geometry = geometries[j]!;
     if (geometry.sourceKey !== tile.sourceKey) throw new Error('HYDRO_CONTEXT_CONTRACT');
     const core = [tile.x/n,tile.y/n,(tile.x+1)/n,(tile.y+1)/n] as const;
-    const basinsForTile = new Map(geometry.basins.map(b => [b.key, b]));
-    for (const b of basinsForTile.values()) {
+    const basinsForTile = new Map(geometry.basins.flatMap(b => [b.key,...b.aliases??[]].map(key => [key,b] as const)));
+    for (const b of geometry.basins) {
       const shore = canonicalBasinRings(b.rings);
       const cached = sharedBasinLevels.get(shore.key);
       if (cached !== undefined) { basinLevels.set(b.key, cached); continue; }
@@ -103,8 +103,9 @@ export function buildWaterSurfaceProfile(
       basinLevels.set(b.key, level);
     }
     for (const f of tile.features.filter(f => f.attributes.layer === 'water')) for(let i=0;i<f.polygons.length;i++) {
-      const key=`${f.key}/polygon/${i}`, level=basinLevels.get(key)??null;
-      const rings=basinsForTile.get(key)?.rings ?? f.polygons[i]!;
+      const key=`${f.key}/polygon/${i}`, basin=basinsForTile.get(key), level=basinLevels.get(key)??null;
+      if (basin && basin.key !== key) continue;
+      const rings=basin?.rings ?? f.polygons[i]!;
       const poly=rings.map(r=>r.map(p=>[value(p.u),value(p.v)] as const));
       const bounds=f.bounds;
       const flowing=axes.some(a=>Math.max(a.a[0],a.b[0])>=value(bounds.west)&&Math.min(a.a[0],a.b[0])<=value(bounds.east)&&

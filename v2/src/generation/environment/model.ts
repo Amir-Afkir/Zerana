@@ -1,13 +1,14 @@
 /** Source classifications, NOT a land survey or a hydrological solution. */
 export const ENV_LAYERS = ['water', 'waterway', 'landuse', 'landuse_overlay'] as const;
 export type EnvironmentLayer = typeof ENV_LAYERS[number];
-export type SurfaceCover = 'WOOD'|'SCRUB'|'GRASS'|'CROPS'|'ROCK'|'SAND'|'ICE'|
+export type SurfaceCover = 'WOOD'|'SCRUB'|'GRASS'|'CROPS'|'ROCK'|'SAND'|'ICE'|'SNOW'|
   'ASPHALT'|'CONCRETE'|'PAVERS'|'GRAVEL'|'DIRT'|'UNKNOWN';
 export type ZoneUse = 'AGRICULTURE'|'AIRPORT'|'CEMETERY'|'COMMERCIAL'|'INDUSTRIAL'|'PARK'|'PARKING'|'RESIDENTIAL'|'SPORT'|'FACILITY'|'PROTECTED'|'UNKNOWN';
 export type WaterKind = 'WATER_AREA'|'RIVER'|'CANAL'|'STREAM'|'DRAIN'|'DITCH'|'UNKNOWN';
 export interface EnvironmentAttributes {
   readonly layer: EnvironmentLayer; readonly sourceClass: string; readonly sourceType: string;
   readonly cover: SurfaceCover; readonly use: ZoneUse; readonly water: WaterKind;
+  readonly leafType?: 'needleleaved' | 'broadleaved' | 'mixed';
   readonly coverAuthority?: 'surface-tag';
   readonly wetland: boolean; readonly intermittent: boolean;
   readonly authority: 'source-classification'; readonly waterHeightMeters: null;

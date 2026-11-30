@@ -1,3 +1,4 @@
+import {findLandmarkPlace} from './landmark-places.mjs';
 import { ADDRESS_MAX_LENGTH, forwardGeocode } from './mapbox-geocoding.mjs';
 
 const errors = {
@@ -64,7 +65,8 @@ export class AddressSearch {
     this.loading(true);
     this.message('Recherche en cours…');
     try {
-      const candidates = await this.geocode(this.input.value,this.getToken(),{signal:controller.signal});
+      const local=findLandmarkPlace(this.input.value);
+      const candidates = local ? [local] : await this.geocode(this.input.value,this.getToken(),{signal:controller.signal});
       if (this.pending!==controller) return;
       if (!candidates.length) {
         this.message('Aucun lieu trouvé. Essaie avec la ville ou le code postal.');

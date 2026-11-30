@@ -1,7 +1,7 @@
 import {buildSync} from 'esbuild';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-for(const name of ['roads','real-engineering','environment','water','hydro','buildings','regional','address','stream-session']) {
+for(const name of ['roads','real-engineering','environment','water','hydro','buildings','regional','address','stream-session','raster','landmarks','scenery-preview','scenery-renderer']) {
 const input=fileURLToPath(new URL(`../tests/adapters/${name}.test.mjs`,import.meta.url));
 const output=fileURLToPath(new URL(`../build/${name}-adapters.test.mjs`,import.meta.url));
 buildSync({entryPoints:[input],outfile:output,bundle:true,platform:'node',format:'esm',packages:'external',loader:{'.css':'empty'}});

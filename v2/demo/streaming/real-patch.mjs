@@ -16,24 +16,32 @@ async function adoptCollider(snapshot,positions,indices,signal){
  * The same worker is handed to streaming, keeping the recipe/DEM/MVT cache hot.
  * The initial calls count against the first activation's shared 256-call quota.
  */
-export async function prepareRealPatch(ids,position,config,signal,onProgress){
+export async function prepareRealPatch(ids,position,config,signal,onProgress,onRelief,{recoverHydro=false,httpUsed=0,httpLimit=256}={}){
   if(!ids.length||ids.length>9||config.source!=='mapbox'||config.allowPreview!==true)throw new Error('ROAD_ENGINEERING_PATCH_CONTRACT');
   const centre=streamCellKey(new MercatorCellScheme().getCellAt(position,config.level));
   ids=[...ids].sort((a,b)=>Number(streamCellKey(b)===centre)-Number(streamCellKey(a)===centre));
-  const pool=new StreamWorkerPool(1),bundles=[],prepared=new Map(),walkable=new Map();let used=0,sourceCacheBytes=0,probeHeight=null;
-  try{
+  const pool=new StreamWorkerPool(1);
+  let used=httpUsed,serial=0;
+  async function prepare(settings){
+    const bundles=[],prepared=new Map(),walkable=new Map();
+    let sourceCacheBytes=0,probeHeight=null;
     for(let i=0;i<ids.length;i++){
-      check(signal);const grant=Math.min(128,256-used);if(grant<=0)throw new Error('STREAM_HTTP_BUDGET');
-      const job={...config,id:ids[i],engineering:config.engineering===true,hydro:config.hydro===true,persistent:false,layer:'terrain',httpGrant:grant,probe:position};
+      check(signal);const grant=Math.min(128,httpLimit-used);
+      const job={...settings,id:ids[i],persistent:false,layer:'terrain',httpGrant:grant,
+        probe:position,earlyRelief:i===0&&!!onRelief};
       // Probe only the cell containing the spawn: other contexts need not contain it.
       // The containing cell is explicitly sorted first.
       if(i!==0)delete job.probe;
-      const result=await pool.run({key:streamCellKey(ids[i]),revision:-(i+1)},job,signal);
+      const result=await pool.run({key:streamCellKey(ids[i]),revision:--serial},job,signal,onRelief).catch(error=>{
+        const {attempts}=error;
+        used+=Number.isSafeInteger(attempts)&&attempts>=0&&attempts<=grant?attempts:grant;
+        throw error;
+      });
       if(!Number.isSafeInteger(result.attempts)||result.attempts<0||result.attempts>grant)throw new Error('ROAD_ENGINEERING_HTTP_ACCOUNT');
       used+=result.attempts;sourceCacheBytes=result.sourceCacheBytes;
       const b=validatePacket(result.bundle,job);
-      if(config.hydro)admitHydroCohort(b,bundles,config);
-      if(config.engineering)assertReadSetsCompatible(b.engineering.readSet,bundles.map(v=>v.engineering.readSet));
+      if(settings.hydro)admitHydroCohort(b,bundles,settings);
+      if(settings.engineering)assertReadSetsCompatible(b.engineering.readSet,bundles.map(v=>v.engineering.readSet));
       b.colliderIndex=await adoptCollider(b.collider,b.packet.positions,b.packet.indices,signal);
       prepared.set(b.packet,b.colliderIndex);
       if(b.streetCollider){
@@ -42,8 +50,18 @@ export async function prepareRealPatch(ids,position,config,signal,onProgress){
       }
       bundles.push(b);
       if(i===0){if(!Number.isFinite(b.probeHeight))throw new Error('ROAD_ENGINEERING_SPAWN_HEIGHT');probeHeight=b.probeHeight;}
-      onProgress?.(i+1,ids.length);await frame();
+      onProgress?.(i+1,ids.length,settings.hydro);await frame();
     }
-    check(signal);return {pool,bundles,prepared,walkable,probeHeight,httpActual:used,sourceCacheBytes};
+    check(signal);return {pool,bundles,prepared,walkable,probeHeight,httpActual:used,httpLimit,sourceCacheBytes,config:settings};
+  }
+  try{
+    try{return await prepare(config);}
+    catch(error){
+      check(signal);
+      if(!recoverHydro||!config.hydro||error.message!=='HYDRO_CLEARANCE_LIMIT')throw error;
+      // Restart the whole patch in the same worker, reusing its DEM bytes and HTTP quota.
+      onProgress?.(0,ids.length,false);
+      return await prepare({...config,hydro:false,hydroFallback:error.message});
+    }
   }catch(error){pool.dispose();throw error;}
 }

@@ -158,6 +158,15 @@ test('a prepared street curb is walkable in both directions and taller walls sti
   for(let i=0;i<45;i++)blocked.step(1/60,{...idle,right:1});
   assert(ecefToThreeLocal(blocked.state.ecefPosition,anchor)[0]<0);
 });
+test('footprint probes use a prepared deck beyond the owning terrain bounds',()=>{
+  const ground=plane(2),deck=packet([5,2,-2,9,2,-2,5,2,2,9,2,2]);
+  const snapshot=new TriangleIndex(deck.positions,deck.indices).snapshot();
+  const prepared=TriangleIndex.adopt(snapshot,deck.positions,deck.indices);
+  let result=prepared.next();while(!result.done)result=prepared.next();
+  const physics=new TerrainPhysics([ground],anchor,{walkable:new Map([[ground,result.value]])});
+  assert.equal(physics.hasSupport([7,2,0],[0,1,0],.3),true);
+  assert.equal(physics.hasSupport([8.8,2,0],[0,1,0],.3),false);
+});
 test('steep ramp cannot turn forward motion into climbing',()=>{
   const ramp=packet([0,0,-20,20,Math.tan(Math.PI/3)*20,-20,0,0,20,20,Math.tan(Math.PI/3)*20,20]);
   const {player}=setup([plane(),ramp],[-2,0,0]);
@@ -233,4 +242,20 @@ test('repeated unsupported slide results cannot leak vertical gravity below the 
   physics.move=(cap,delta)=>({...original(cap,delta),position:[3.1,cap.foot[1]-.01,0],normals:[[0,1,0]]});
   for(let i=0;i<600;i++)player.step(1/60,{...idle,right:1});
   assert.deepEqual(player.state.ecefPosition,before);assert.equal(player.state.grounded,true);
+});
+
+test('walking past two Semoy cell boundaries and back preserves the ground contact',()=>{
+  const spawn=geo(1.949214,47.932406,0),frame=createGeoAnchor(spawn),sampler=new TerrainSampler(syntheticElevation('flat'));
+  const [start]=terrainPatchCells(spawn,19,1);
+  const wide=[0,1,2,3].map(offset=>({...start,x:start.x+offset}));
+  const cells=wide.map(id=>buildTerrainCell(id,sampler,8)), physics=new TerrainPhysics(cells,frame);
+  const player=new MetricPlayer(frame.ecef,frame,physics),visited=new Set();
+  for(const right of [1,-1])for(let step=0;step<1450;step++){
+    player.step(1/60,{...idle,right});
+    const p=ecefToGeodetic(player.state.ecefPosition);
+    visited.add(Math.floor((p.longitudeRad/Math.PI+1)*2**18));
+    assert.ok(player.state.grounded && !player.state.collisionLimited);
+  }
+  assert.ok(visited.size>=3);
+  assert.ok(distance(xyz(frame.ecef),xyz(player.state.ecefPosition))<.15);
 });

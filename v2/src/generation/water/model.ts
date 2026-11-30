@@ -11,6 +11,10 @@ export interface WaterPrimitive {
 }
 export interface EnclosedBasin {
   readonly key:string; readonly rings:readonly Polygon[];
+  /** Identities from the owning tile that represent the same contour. */
+  readonly aliases?:readonly string[];
+  /** Original closed variants when nearly duplicate outlines disagree by the road. */
+  readonly roadContourSources?:readonly (readonly Polygon[])[];
   readonly samples:readonly {readonly point:RoadPoint;readonly weight:number}[];
 }
 export interface WaterGeometry {

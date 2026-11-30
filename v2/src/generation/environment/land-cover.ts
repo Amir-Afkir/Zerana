@@ -1,16 +1,21 @@
 import type { WorldCellId } from '../../geo/cell-scheme.js';
 import { metricFactors } from '../hydro/conditioned-elevation.js';
+import { nearMakkah } from '../landmarks/catalog.js';
 import type { HydroFootprint } from '../hydro/conditioned-elevation.js';
+import { SPORT_COURTS, sportCourtFrame, sportCourtTileParameters, sportForPitch } from './sport-court.js';
 import { value } from '../roads/exact.js';
+import type { ExactBox } from '../roads/exact.js';
+import type { WaterPrimitive } from '../water/model.js';
 import type { EnvironmentCell } from './kernel.js';
 import type { SurfaceCover } from './model.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v2';
+export const LAND_COVER_VERSION = 'land-cover-materials-v5';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,
-} as const satisfies Record<SurfaceCover | 'WETLAND' | 'WATER' | 'WET_SAND', number>);
+  VINEYARD:16, ORCHARD:17, BEACH:18, DUNE:19, SNOW:20, FOOTBALL:21, BASKETBALL:22, FIELD_LINE:23,
+} as const satisfies Record<SurfaceCover | 'WETLAND' | 'WATER' | 'WET_SAND' | 'VINEYARD' | 'ORCHARD' | 'BEACH' | 'DUNE' | 'FOOTBALL' | 'BASKETBALL' | 'FIELD_LINE', number>);
 const MAX_INTERSECTIONS = 65536;
 const MAX_SHORE_CHECKS = 65536;
 const DAMP_SAND_METERS = 2;
@@ -19,6 +24,7 @@ const COLORS = [
   [159, 144, 98], [146, 137, 124], [186, 164, 121], [215, 226, 231],
   [91, 112, 92], [69, 100, 111],
   [101, 101, 97], [177, 172, 159], [171, 156, 138], [162, 152, 131], [142, 114, 86], [161, 139, 104],
+  [126,125,69], [144,147,81], [210,190,146], [201,157,101], [232,237,242], [91,134,74], [159,104,82], [220,218,195],
 ] as const;
 
 type Point = readonly [u: number, v: number];
@@ -28,6 +34,7 @@ export interface LandCoverTexture {
   readonly size: typeof LAND_COVER_SIZE;
   readonly rgba: Uint8Array;
   readonly materialIds: Uint8Array;
+  readonly sportCourts?: { readonly mask: Uint8Array; readonly layouts: Float32Array };
 }
 export interface LandCoverArea {
   readonly cover: SurfaceCover;
@@ -53,9 +60,11 @@ function markDampSand(classes: Uint8Array, id: WorldCellId, water: readonly Hydr
   const size=LAND_COVER_SIZE, scale=2**id.level, center=(id.x+.5)/scale;
   const metric=metricFactors((id.y+.5)/scale);
   const mx=metric[0]/(scale*size),my=metric[1]/(scale*size);
-  const marginX=DAMP_SAND_METERS/mx,marginY=DAMP_SAND_METERS/my;
   let checks=0;
-  for (const {rings,core} of water) {
+  for (const {rings,core,kind} of water) {
+    const coast=kind==='COASTAL_OPEN_WATER';
+    const reach=coast?12:DAMP_SAND_METERS;
+    const marginX=reach/mx,marginY=reach/my;
     const shift=Math.round(center-(core[0]+core[2])/2);
     if ((core[0]+shift)*scale>id.x+1+marginX/size||(core[2]+shift)*scale<id.x-marginX/size||
       core[1]*scale>id.y+1+marginY/size||core[3]*scale<id.y-marginY/size) continue;
@@ -71,10 +80,12 @@ function markDampSand(classes: Uint8Array, id: WorldCellId, water: readonly Hydr
       for (let row=y0;row<y1;row++) for (let col=x0;col<x1;col++) {
         if (++checks>MAX_SHORE_CHECKS) return;
         const at=(size-1-row)*size+col;
-        if (classes[at]!==LAND_SURFACE_IDS.SAND) continue;
+        if (classes[at]!==LAND_SURFACE_IDS.SAND && classes[at]!==LAND_SURFACE_IDS.BEACH) continue;
         const x=(col+.5-ax)*mx,y=(row+.5-ay)*my;
         const t=Math.min(1,Math.max(0,(x*dx+y*dy)/lengthSquared));
-        if ((x-t*dx)**2+(y-t*dy)**2<DAMP_SAND_METERS**2) classes[at]=LAND_SURFACE_IDS.WET_SAND;
+        const d2=(x-t*dx)**2+(y-t*dy)**2;
+        if(d2<DAMP_SAND_METERS**2)classes[at]=LAND_SURFACE_IDS.WET_SAND;
+        else if(coast && d2<reach*reach)classes[at]=LAND_SURFACE_IDS.BEACH;
       }
     }
   }
@@ -85,14 +96,21 @@ function markDampSand(classes: Uint8Array, id: WorldCellId, water: readonly Hydr
  * cover classes. Estimates only fill gaps, preserving mapped green and water. */
 export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   regional: readonly LandCoverArea[] = [], inferred: readonly LandCoverArea[] = [],
-  water: readonly HydroFootprint[] = []): LandCoverTexture | null {
+  water: readonly HydroFootprint[] = [],
+  effectiveWater?: readonly Pick<WaterPrimitive, 'polygon' | 'bounds'>[]): LandCoverTexture | null {
   const size=LAND_COVER_SIZE, scale=2**id.level, priorities=new Uint8Array(size*size);
   const classes=new Uint8Array(size*size);
+  const courts: { rings:Polygon; bounds:readonly [number,number,number,number]; priority:number; layout:readonly number[] }[]=[];
   const x=(u:number):number=>(u*scale-id.x)*size;
   const y=(v:number):number=>(v*scale-id.y)*size;
+  const uvBounds=(bounds:ExactBox):readonly [number,number,number,number]=>[
+    rasterIndex(x(value(bounds.west))),rasterIndex(y(value(bounds.north))),
+    rasterIndex(x(value(bounds.east))),rasterIndex(y(value(bounds.south))),
+  ];
   let intersectionCount=0, painted=false;
 
-  const raster=(rings:Polygon, color:number, priority:number, mask:readonly [number,number,number,number]):boolean=>{
+  const raster=(rings:Polygon, color:number, priority:number, mask:readonly [number,number,number,number],
+    output=classes):boolean=>{
     const [west,north,east,south]=mask;
     if (north>=south||west>=east) return true;
     const rows:number[][]=Array.from({length:south-north},()=>[]);
@@ -116,7 +134,7 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
           const at=(size-1-row)*size+col;
           if(priorities[at]!>=priority)continue;
           priorities[at]=priority;
-          classes[at]=color;
+          output[at]=color;
           painted ||= color!==LAND_SURFACE_IDS.UNKNOWN;
         }
       }
@@ -130,20 +148,44 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   for(const {shape,mask} of cell.fragments){
     if(shape.geometry!=='polygon')continue;
     const attributes=shape.attributes;
-    const surface=LAND_SURFACE_IDS[attributes.cover];
+    if(effectiveWater && attributes.water==='WATER_AREA')continue;
+    const sport=sportForPitch(attributes.sourceClass,attributes.sourceType);
+    let surface:number=LAND_SURFACE_IDS[attributes.cover];
+    if (attributes.coverAuthority!=='surface-tag') {
+      const type=attributes.sourceType;
+      if (attributes.cover==='CROPS' && type==='vineyard') surface=LAND_SURFACE_IDS.VINEYARD;
+      if (attributes.cover==='CROPS' && type==='orchard') surface=LAND_SURFACE_IDS.ORCHARD;
+      if (attributes.cover==='SAND' && type==='beach') surface=LAND_SURFACE_IDS.BEACH;
+      if (attributes.cover==='SAND' && (type==='dune'||type==='sand_dunes')) surface=LAND_SURFACE_IDS.DUNE;
+      if (attributes.cover==='ICE' && type==='snow') surface=LAND_SURFACE_IDS.SNOW;
+      if (sport==='football') surface=LAND_SURFACE_IDS.FOOTBALL;
+      if (sport==='basketball') surface=LAND_SURFACE_IDS.BASKETBALL;
+      if (sport==='tennis'||sport==='volleyball') surface=LAND_SURFACE_IDS.CONCRETE;
+    }
     const surfaceLot=attributes.use==='PARKING'&&attributes.sourceType==='surface';
     const color=attributes.water==='WATER_AREA'?LAND_SURFACE_IDS.WATER:attributes.wetland?LAND_SURFACE_IDS.WETLAND:
       surface||(surfaceLot?LAND_SURFACE_IDS.ASPHALT:LAND_SURFACE_IDS.UNKNOWN);
     if(!color)continue;
     const priority=attributes.water==='WATER_AREA'?127:attributes.wetland?116:
       attributes.coverAuthority==='surface-tag'?64+color:surface?32+color:color+1;
-    const bounds=[rasterIndex(x(value(mask.west))),rasterIndex(y(value(mask.north))),
-      rasterIndex(x(value(mask.east))),rasterIndex(y(value(mask.south)))] as const;
+    const bounds=uvBounds(mask);
     for(const polygon of shape.polygons){
       const rings=polygon.map(ring=>ring.map(point=>[x(value(point.u)),y(value(point.v))] as const));
       if(!raster(rings,color,priority,bounds))return null;
+      if (sport && polygon[0] && courts.length < SPORT_COURTS.maxPerCell) {
+        const court=sportCourtFrame(polygon[0].map(p=>[value(p.u),value(p.v)] as const),sport);
+        if (court) courts.push({rings,bounds,priority,layout:sportCourtTileParameters(court,id)});
+      }
       if(surface&&hardscape(color)&&!protectHoles(rings,bounds))return null;
     }
+  }
+  // Hydro can trim source polygons at a dry road or dam. Use that same
+  // coverage for the terrain material so those dry pixels keep their cover.
+  for(const {polygon,bounds} of effectiveWater??[]){
+    const mask=uvBounds(bounds);
+    if(mask[0]>=mask[2]||mask[1]>=mask[3])continue;
+    const ring=polygon.map(point=>[x(value(point.u)),y(value(point.v))] as const);
+    if(!raster([ring],LAND_SURFACE_IDS.WATER,127,mask))return null;
   }
   const center=(id.x+.5)/scale;
   const cover=(area:LandCoverArea,priority:number):boolean=>{
@@ -158,14 +200,25 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   for(const {area} of detailed)if(!cover(area,88))return null;
   for(const area of inferred)if(!cover(area,1+LAND_SURFACE_IDS[area.cover]))break;
   if(!painted)return null;
-  if(water.length&&classes.includes(LAND_SURFACE_IDS.SAND))markDampSand(classes,id,water);
+  if(water.length&&(classes.includes(LAND_SURFACE_IDS.SAND)||classes.includes(LAND_SURFACE_IDS.BEACH)))markDampSand(classes,id,water);
   const rgba=new Uint8Array(size*size*4);
+  const bareGround=nearMakkah(center,(id.y+.5)/scale,4500)?[155,136,118]:COLORS[0];
   for(let i=0;i<classes.length;i++){
-    const [r,g,b]=COLORS[classes[i]!]!,offset=i*4;
+    const [r,g,b]=classes[i]===0?bareGround:COLORS[classes[i]!]!,offset=i*4;
     rgba[offset]=r;
     rgba[offset+1]=g;
     rgba[offset+2]=b;
     rgba[offset+3]=255;
+  }
+  if (courts.length) {
+    priorities.fill(0);
+    const mask=new Uint8Array(size*size);
+    for (const [index,court] of courts.entries()) raster(court.rings,index+1,court.priority,court.bounds,mask);
+    for (let i=0; i<mask.length; i++) {
+      if (classes[i]===LAND_SURFACE_IDS.WATER || classes[i]===LAND_SURFACE_IDS.WETLAND) mask[i]=0;
+    }
+    if (mask.some(Boolean)) return {cellKey:cell.cellKey,size,rgba,materialIds:classes,
+      sportCourts:{mask,layouts:Float32Array.from(courts.flatMap(court=>court.layout))}};
   }
   return {cellKey:cell.cellKey,size,rgba,materialIds:classes};
 }

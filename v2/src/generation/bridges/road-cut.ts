@@ -223,7 +223,14 @@ export function buildDryRoadCuts(graph: RoadGraph, terrain: HydroConditionedElev
     const dry = (run: number, across: number): boolean => {
       const [x, y] = add(add(middle, direction, run), normal, across);
       const p = geographic([origin[0] + x / metric[0], origin[1] + y / metric[1]]);
-      return terrain.sample(p).waterHeightMeters === null;
+      try {
+        return terrain.sample(p).waterHeightMeters === null;
+      } catch (error) {
+        // An optional excavation needs a measured shoulder along its entire length.
+        if (error instanceof Error && /^(?:Missing raster coverage: |Elevation nodata in active interpolation footprint$|RASTER_SAMPLE_UNAVAILABLE$|HYDRO_CONTEXT_INCOMPLETE$)/.test(error.message))
+          return false;
+        throw error;
+      }
     };
     for (let i = -count; i <= count; i++) {
       const run = i * reach / count;

@@ -12,6 +12,7 @@ export class DistrictDetails {
     this.stream = stream;
     this.roads = roads;
     this.buildings = new BuildingView(view);
+    this.buildings.onFacadeAtlasReady = () => this.report();
     this.greenery = new StreetGreeneryView(view);
     this.records = new Map();
     this.pending = null;
@@ -44,6 +45,22 @@ export class DistrictDetails {
     return this.roads.records.get(detail.key) === detail.road && this.stream.loaded.get(detail.key) === detail.road.bundle;
   }
 
+  placeAt(ecef) {
+    let nearest=16, label='';
+    for(const [key,detail] of this.records){
+      if(!this.stream.shown?.has(key) || !detail.labels?.length)continue;
+      const foot=ecefToThreeLocal(ecef,detail.road.bundle.packet.anchor);
+      for(const item of detail.labels){
+        const [x,y,z]=item.position;
+        const distance=Math.hypot(foot[0]-x,foot[1]-y,foot[2]-z);
+        if(distance>=nearest)continue;
+        nearest=distance;
+        label=item.kind==='bus_stop' ? 'Arrêt · '+item.label : item.label;
+      }
+    }
+    return label;
+  }
+
   initialWindowReady() {
     const shown = this.stream.shown;
     return !!shown?.size && [...shown].every(key => this.records.has(key));
@@ -61,6 +78,7 @@ export class DistrictDetails {
     }
     this.buildings.commit(detail.building);
     this.greenery.commit(detail.trees);
+    detail.labels=detail.trees?.furnishings?.filter(item=>item.label);
     detail.stage = 'ready';
     this.records.set(detail.key, detail);
     this.pending = null;
@@ -93,14 +111,17 @@ export class DistrictDetails {
         const road=this.roads.records.get(key);
         return (road?.buildings||road?.bundle.dressing)&&!this.records.has(key);
       });
-      if (key) this.pending = { key, road: this.roads.records.get(key), stage: 'mesh' };
+      if (key) this.pending = { key, road: this.roads.records.get(key), stage: 'building-mesh' };
     }
     const detail = this.pending;
     if (detail) try {
       if (detail.stage === 'failed') throw new Error('DISTRICT_SHADER');
-      if (detail.stage === 'mesh') {
+      if (detail.stage === 'building-mesh' && detail.road.buildings?.buildings.length) {
         const road = detail.road;
-        if(road.buildings)detail.building = this.buildings.stage(road.cell, road.buildings);
+        detail.building = this.buildings.stage(road.cell, road.buildings);
+        detail.stage = 'greenery-mesh';
+      } else if (detail.stage === 'greenery-mesh' || detail.stage === 'building-mesh') {
+        const road = detail.road;
         if (this.stream.config.profile === 'district'||road.bundle.dressing) detail.trees = this.greenery.stage(road.cell,
           { ...road.bundle, buildings: road.buildings, roadSurface: road.packet });
         const bytes = (detail.building?.stats.bytes || 0) + (detail.trees?.stats.bytes || 0);
@@ -116,11 +137,13 @@ export class DistrictDetails {
       } else if (detail.stage === 'compile') {
         detail.stage = 'waiting';
         Promise.all([this.buildings.compile(detail.building), this.greenery.compile(detail.trees)]).then(
-          () => { if (this.pending === detail) detail.stage = 'upload'; },
+          () => { if (this.pending === detail) detail.stage = 'building-upload'; },
           () => { if (this.pending === detail) detail.stage = 'failed'; },
         );
-      } else if (detail.stage === 'upload' && allowUpload) {
+      } else if (detail.stage === 'building-upload' && allowUpload && detail.building) {
         this.buildings.warm(detail.building);
+        detail.stage = 'greenery-upload';
+      } else if ((detail.stage === 'greenery-upload' || detail.stage === 'building-upload') && allowUpload) {
         this.greenery.warm(detail.trees);
         this.finish(detail);
         changed = true;
@@ -139,10 +162,15 @@ export class DistrictDetails {
   report() {
     const cells = [...this.records].filter(([key]) => this.stream.shown?.has(key)).map(([key, detail]) => ({
       key, stage: detail.stage, buildings: detail.building?.stats.buildingCount || 0,
-      facadeOpenings: detail.building?.stats.detailedBays || 0, trees: detail.trees?.trees.length || 0,
+      facadeOpenings: detail.building?.stats.detailedBays || 0,
+      facadeModules: detail.building?.stats.facadeModules || 0,
+      trees: detail.trees?.trees.length || 0,
+      forestFerns: detail.trees?.ferns.length || 0,
       streetLamps: detail.trees?.lamps.length || 0, streetFurniture:detail.trees?.furnishings?.length || 0,
       collidable: detail.hasWalls === true,
     }));
-    window.__ZERANA_DISTRICT_DEBUG__ = { cells, residentBytes: this.bytes, maxGeometryBytes: this.geometryBudget, failedCells: this.failedCells };
+    window.__ZERANA_DISTRICT_DEBUG__ = { cells, residentBytes: this.bytes, maxGeometryBytes: this.geometryBudget,
+      failedCells: this.failedCells,
+      facadeAssets: this.buildings.facadeAtlas?.zeranaFacadeReady.value === 1 ? 'poly-haven' : 'procedural' };
   }
 }

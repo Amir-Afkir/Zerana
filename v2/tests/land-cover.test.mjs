@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { cellId } from '../dist/geo/mercator-cell-scheme.js';
 import { buildLandCover, LAND_SURFACE_IDS as S } from '../dist/generation/environment/land-cover.js';
 import { canonicalizeEnvironmentTile,clipEnvironmentCell } from '../dist/generation/environment/kernel.js';
+import { fraction } from '../dist/generation/roads/exact.js';
+import { bounds } from '../dist/generation/water/geometry.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
 
 const id=cellId(16,32768,32768);
@@ -36,6 +38,31 @@ test('land cover puts north on the upper UV rows and preserves holes in wet area
   assert.equal(material(texture,17,44),S.WATER);
 });
 
+test('hydro cover paints only the effective basin and restores the cover under its raw outline',()=>{
+  const road=feature('landuse','parking',[ring(0,1152,4096,768)],1);
+  road.attributes=normalizeMapboxEnvironment('landuse',{class:'parking',type:'surface',surface:'asphalt'});
+  const environment=cell([
+    layer('landuse',[feature('landuse','grass',[ring(0,0,4096,4096)]),road]),
+    layer('water',[feature('water','',[ring(896,1024,2304,1536)])]),
+  ]);
+  const n=4096*2**id.level;
+  const vertices=ring(1856,1024,1344,1536).map(([x,y])=>({
+    u:fraction(id.x*4096+x,n),v:fraction(id.y*4096+y,n),
+  }));
+  const effectiveWater=[[vertices[0],vertices[1],vertices[2]],[vertices[2],vertices[3],vertices[0]]]
+    .map(polygon=>({polygon,bounds:bounds(polygon)}));
+  const raw=buildLandCover(environment,id);
+  const fixed=buildLandCover(environment,id,[],[],[],effectiveWater);
+  const dry=buildLandCover(environment,id,[],[],[],[]);
+  assert.equal(material(raw,20,40),S.WATER);
+  assert.equal(material(fixed,20,40),S.ASPHALT);
+  assert.equal(material(fixed,20,28),S.GRASS);
+  assert.equal(material(fixed,42,40),S.WATER);
+  for(let y=24;y<48;y++)for(let x=29;x<50;x++)assert.equal(material(fixed,x,y),S.WATER);
+  assert.equal(material(dry,42,40),S.ASPHALT);
+  assert.ok(!dry.materialIds.includes(S.WATER));
+});
+
 test('explicit materials and gardens interrupt general surfaces while estimates stay in gaps',()=>{
   const paths=[ring(0,0,2048,4096)];
   const surface=feature('landuse','parking',paths,1);
@@ -63,11 +90,77 @@ test('sand near a mapped bank gets a damp finish across a cell boundary',()=>{
   const sand={cover:'SAND',rings:[worldRing(west,0,0,4096,4096)]};
   const texture=buildLandCover({cellKey:'west',fragments:[]},west,[sand],[],[water]);
   assert.equal(material(texture,62,32),S.WET_SAND);
-  assert.equal(material(texture,48,32),S.SAND);
+  assert.equal(material(texture,48,32),S.BEACH);
+  assert.equal(material(texture,4,32),S.SAND);
 });
 
 test('land use alone leaves the ground material undetermined',()=>{
   assert.equal(buildLandCover(cell([layer('landuse',[
     feature('landuse','park',[ring(0,0,4096,4096)]),
   ])]),id),null);
+});
+
+test('landscape subtypes survive rasterization and explicit surfaces keep priority',()=>{
+  for(const [cls,type,expected] of [
+    ['agriculture','vineyard',S.VINEYARD],['agriculture','orchard',S.ORCHARD],['agriculture','farmland',S.CROPS],
+    ['sand','dune',S.DUNE],['sand','beach',S.BEACH],['glacier','glacier',S.ICE],['glacier','snow',S.SNOW],
+    ['rock','bare_rock',S.ROCK],['pitch','soccer',S.FOOTBALL],['pitch','basketball',S.BASKETBALL],
+  ]) {
+    const area=feature('landuse',cls,[ring(0,0,4096,4096)]);
+    area.attributes=normalizeMapboxEnvironment('landuse',{class:cls,type});
+    const tex=buildLandCover(cell([layer('landuse',[area])]),id);
+    assert.ok(tex.materialIds.includes(expected),type);
+    area.attributes=normalizeMapboxEnvironment('landuse',{class:cls,type,surface:'concrete'});
+    assert.deepEqual([...new Set(buildLandCover(cell([layer('landuse',[area])]),id).materialIds)],[S.CONCRETE]);
+  }
+});
+
+test('court paint remains a metric overlay across the cell seam and respects water and holes',()=>{
+  const west=cellId(19,id.x*8,id.y*8+1), east=cellId(19,id.x*8+1,id.y*8+1);
+  const pitch=feature('landuse','pitch',[ring(415,592,208,120),ring(550,652,31,38).reverse()]);
+  pitch.attributes=normalizeMapboxEnvironment('landuse',{class:'pitch',type:'default',sport:'basketball',surface:'concrete'});
+  const pond=feature('water','',[ring(572,609,28,30)]);
+  const tile=canonicalizeEnvironmentTile({z:id.level,x:id.x,y:id.y,providerId:'fixture',version:'1',
+    digest:'0'.repeat(64),layers:[layer('landuse',[pitch]),layer('water',[pond])]});
+  const [left,right]=[west,east].map(key=>buildLandCover(clipEnvironmentCell([tile],key),key));
+  for(const texture of [left,right]){
+    assert.ok(texture.sportCourts.mask.some(index=>index===1));
+    assert.ok(texture.materialIds.includes(S.CONCRETE));
+    assert.ok(!texture.materialIds.includes(S.FIELD_LINE));
+    const [, , , halfLength, , , , halfWidth, kind, scale, stroke]=texture.sportCourts.layouts;
+    assert.equal(kind,2);
+    assert.equal(halfLength,14);
+    assert.equal(halfWidth,7.5);
+    assert.equal(scale,1);
+    assert.ok(Math.abs(stroke-.05)<1e-6);
+  }
+  const project=(texture,u,v)=>{
+    const [a,au,av,,b,bu,bv]=texture.sportCourts.layouts;
+    return [a+au*u+av*v,b+bu*u+bv*v];
+  };
+  for(const v of [.2,.5,.8]){
+    const a=project(left,1,v),b=project(right,0,v);
+    assert.ok(Math.hypot(a[0]-b[0],a[1]-b[1])<1e-5);
+  }
+  const at=(x,y)=>{
+    const ix=Math.floor((x-512)*right.size/512), iy=right.size-1-Math.floor((y-512)*right.size/512);
+    return iy*right.size+ix;
+  };
+  assert.equal(right.sportCourts.mask[at(530,605)],1);
+  assert.equal(right.sportCourts.mask[at(560,675)],0);
+  assert.equal(right.sportCourts.mask[at(587,621)],0);
+  assert.equal(right.materialIds[at(587,621)],S.WATER);
+});
+
+test('multiple sports have distinct line templates on the supplied surface',()=>{
+  const features=['soccer','basketball','tennis','volleyball'].map((sport,index)=>{
+    const pitch=feature('landuse','pitch',[ring(50+index*900,640,730,435)],index);
+    pitch.attributes=normalizeMapboxEnvironment('landuse',{class:'pitch',sport,surface:sport==='soccer'?'grass':'asphalt'});
+    return pitch;
+  });
+  const cover=buildLandCover(cell([layer('landuse',features)]),id);
+  const {mask,layouts}=cover.sportCourts;
+  assert.deepEqual(new Set(mask),new Set([0,1,2,3,4]));
+  assert.deepEqual([8,20,32,44].map(index=>layouts[index]),[1,2,3,4]);
+  assert.ok(cover.materialIds.includes(S.GRASS)&&cover.materialIds.includes(S.ASPHALT));
 });

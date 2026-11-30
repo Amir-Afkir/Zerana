@@ -1,4 +1,4 @@
-import { BUILDING_LIMITS, BUILDING_VERSION } from '../generation/buildings/model.js';
+import { BUILDING_LIMITS, BUILDING_VERSION, buildingFoundationBottom } from '../generation/buildings/model.js';
 import type { BuildingPacket, BuildingVertex, GeneratedBuilding } from '../generation/buildings/model.js';
 import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
 import type { Vec3 } from '../geo/linear.js';
@@ -23,7 +23,8 @@ function ringContact([x, , z]: Vec3, ring: readonly BuildingVertex[]): { inside:
 }
 
 function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
-  const bottom = Math.min(building.baseY, ...building.outer.map(v => v[1]));
+  const bottom = Math.min(building.baseY, ...building.outer.map(v => v[1]),
+    ...(building.foundationFloors ?? []).flatMap(ring => ring.filter(y => y !== null)));
   if (foot[1] >= building.baseY+building.height || foot[1]+CAPSULE_HEIGHT_METERS <= bottom) return false;
   const outside = ringContact(foot, building.outer);
   if (outside.near) return true;
@@ -52,13 +53,14 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
           ring.some(point => point.length!==3 || !point.every(Number.isFinite))) throw new Error('INVALID_BUILDING_WALLS');
     }
     if ((avoidFoot && wouldEncloseCapsule(building, avoidFoot)) || (spawnFoot && wouldEncloseCapsule(building, spawnFoot))) continue;
-    for (const ring of rings) for (let i=0; i<ring.length; i++) {
+    for (const [ringIndex, ring] of rings.entries()) for (let i=0; i<ring.length; i++) {
       const [ax, ay, az] = ring[i]!;
       const [bx, by, bz] = ring[(i+1)%ring.length]!;
       if (Math.fround(ax)===Math.fround(bx) && Math.fround(az)===Math.fround(bz)) continue;
       const offset = positions.length/3;
-      positions.push(ax,Math.min(building.baseY,ay)-FOUNDATION_OVERLAP_METERS,az, ax,top,az,
-        bx,Math.min(building.baseY,by)-FOUNDATION_OVERLAP_METERS,bz, bx,top,bz);
+      const bottomA = buildingFoundationBottom(building, ringIndex, i, ay, FOUNDATION_OVERLAP_METERS);
+      const bottomB = buildingFoundationBottom(building, ringIndex, i, by, FOUNDATION_OVERLAP_METERS);
+      positions.push(ax,bottomA,az, ax,top,az, bx,bottomB,bz, bx,top,bz);
       indices.push(offset,offset+2,offset+1,offset+1,offset+2,offset+3);
     }
   }

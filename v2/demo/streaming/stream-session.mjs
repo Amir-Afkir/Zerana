@@ -15,6 +15,7 @@ import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { selectStreamCells, streamCellKey, STREAM_LIMITS, DEFAULT_STREAM } from '../../src/streaming/selection.ts';
 import { measureTerrainSeams } from '../../src/debug/seam-metrics.ts';
 import { planRasterTiles } from '../../src/providers/raster/request-plan.ts';
+import { planMapboxElevationTiles } from '../providers/mapbox-raster.mjs';
 import { StreamWorkerPool } from './worker-pool.mjs';
 import { packetBytes, validatePacket } from './packet.mjs';
 import { clearPersistentPackets } from './indexed-cache.mjs';
@@ -22,9 +23,20 @@ import { COLLISION } from '../../src/physics/terrain-physics.ts';
 
 const HTTP_LIMIT=256;
 const scheme=new MercatorCellScheme();
+const payloadSizes=new WeakMap();
+function residentBytes(bundle){
+  const imageBytes=bundle.texture?.rgba.byteLength||0;
+  let payload=payloadSizes.get(bundle);
+  if(payload===undefined){
+    // Only the optional satellite texture changes after receipt.
+    payload=packetBytes(bundle)-imageBytes;
+    payloadSizes.set(bundle,payload);
+  }
+  return payload+imageBytes;
+}
 function streamNotice(code){
   switch(code){
-    case 'STREAM_HTTP_BUDGET': return 'Budget Mapbox atteint pour les nouvelles tuiles. Le terrain chargé reste accessible.';
+    case 'STREAM_HTTP_BUDGET': return 'Budget Mapbox atteint. Tu peux autoriser le chargement de la suite du trajet depuis ta position.';
     case 'PROVIDER_AUTH': case 'ROAD_PROVIDER_AUTH': return 'Mapbox a refusé le chargement. Le terrain chargé reste accessible.';
     case 'PROVIDER_RATE_LIMIT': case 'ROAD_RATE_LIMIT': return 'Mapbox limite temporairement les chargements. Le terrain chargé reste accessible.';
     default: return code?'Une cellule reste indisponible. Le terrain chargé reste accessible.':'';
@@ -33,19 +45,21 @@ function streamNotice(code){
 /** Owns one immutable source configuration; no fake player or world position.
  * All scene/physics commits happen at the beginning of a render frame. */
 export class StreamSession {
-  constructor(view,player,onChanged,onNotice) {
+  constructor(view,player,onChanged,onNotice,onRelief,onHydroClearance) {
     this.view=view;this.player=player;this.onChanged=onChanged;this.active=false;this.disposed=false;
-    this.onNotice=onNotice;this.lastNotice='';
+    this.onNotice=onNotice;this.lastNotice='';this.onRelief=onRelief;this.onHydroClearance=onHydroClearance;
     this.layerPayloadBytes=()=>0;this.loaded=new Map();this.controllers=new Map();this.epoch=0;this.mapRevision=0;this.error=null;
     this.imageSerial=1000000;this.imageFailures=new Set();
     this.events=new AbortController();
+    this.continueButton=document.getElementById('continue-mapbox');
+    this.continueButton?.addEventListener('click',()=>this.continueMapbox(),{signal:this.events.signal});
     this.panel=document.createElement('section');this.panel.className='stream-panel';
     this.panel.innerHTML=`<h2>Monde continu</h2>
       <label>Fenêtre de chargement<select id="stream-radius"><option value="window" selected>Par cellules + préchargement</option><option value="normal">120 m visibles / 200 m retenus</option><option value="small">20 m / 35 m — test rapproché</option></select></label>
       <label class="stream-check"><input type="checkbox" id="stream-cache" checked /> Cache local synthétique (16 Mio max.)</label>
       <label class="stream-check" id="stream-network-option" hidden><input type="checkbox" id="stream-network-consent" /> J’autorise jusqu’à 256 requêtes Mapbox supplémentaires.</label>
       <div class="stream-actions"><button id="stream-toggle" type="button" disabled>Activer le streaming</button><button id="stream-clear" type="button">Vider le cache</button></div>
-      <p class="footnote">16 ou 32 subdivisions. Mapbox : activation volontaire, maximum 256 requêtes supplémentaires par session ; aucune persistance de ses tuiles.</p>
+      <p class="footnote">16 ou 32 subdivisions. Les requêtes Mapbox sont autorisées par lots de 256. Les tuiles restent en mémoire pendant l’exploration.</p>
       <p id="stream-status" role="status">Désactivé : la scène reste un patch statique.</p><dl id="stream-metrics"></dl>`;
     this.player.panel.after(this.panel);this.$=id=>this.panel.querySelector(`#${id}`);
     this.$('stream-toggle').addEventListener('click',()=>this.active?this.stop():this.start(),{signal:this.events.signal});
@@ -55,6 +69,7 @@ export class StreamSession {
     this.view.onBeforeFrame=dt=>this.update(dt);
     this.player.beforeRespawn=()=>{
       if(!this.sliding||!this.pinned?.size)return;
+      this.latestPartialWindow=null;
       if(this.windowSide===5){
         const visible=this.visibleWindow(this.player.origin);
         if(!this.present(visible,new Set([...this.pinned,...visible])))this.present(this.spawnShown,this.pinned);
@@ -66,15 +81,35 @@ export class StreamSession {
       this.nextSelection=0;
     };
   }
-  message(text){this.$('stream-status').textContent=text;}
+  message(text){const status=this.$('stream-status');if(status.textContent!==text)status.textContent=text;}
+  get requestLimit(){return this.httpLimit??HTTP_LIMIT;}
+  canContinueMapbox(errors){
+    return this.active&&this.config?.source==='mapbox'&&!this.player.loading&&!this.disposed&&
+      this.httpCharged>=this.requestLimit&&errors.includes('STREAM_HTTP_BUDGET');
+  }
+  continueMapbox(){
+    if(!this.canContinueMapbox(this.scheduler?.snapshot().errors??[]))return false;
+    this.httpLimit=this.requestLimit+HTTP_LIMIT;
+    this.scheduler.retryFailures('STREAM_HTTP_BUDGET');
+    if(this.imageryError==='STREAM_HTTP_BUDGET'){
+      this.imageryError=null;this.imageFailures.delete(this.imageBudgetKey);this.imageBudgetKey=null;
+    }
+    this.report();
+    return true;
+  }
   buttons(){
-    this.$('stream-toggle').disabled=!this.config||this.config.staticPatch||!this.player.player||this.player.loading;
-    this.$('stream-toggle').textContent=this.active?'Arrêter le streaming':'Activer le streaming';
-    this.$('stream-radius').disabled=this.active;this.$('stream-cache').disabled=this.active;
+    const toggle=this.$('stream-toggle'), label=this.active?'Arrêter le streaming':'Activer le streaming';
+    const disabled=!!(!this.config||this.config.staticPatch||!this.player.player||this.player.loading);
+    if(toggle.disabled!==disabled)toggle.disabled=disabled;
+    if(toggle.textContent!==label)toggle.textContent=label;
+    const radius=this.$('stream-radius'), cache=this.$('stream-cache');
+    if(radius.disabled!==this.active)radius.disabled=this.active;
+    if(cache.disabled!==this.active)cache.disabled=this.active;
   }
   install(packets,textures,config,bootstrap=null,visibleKeys=null) {
     this.stop();this.disposeImageryPool();this.mapRevision++;this.imageFlight=null;this.imageReady=null;
-    this.imageFailures.clear();this.imageryError=null;this.imageryInstalled=0;
+    this.imageFailures.clear();this.imageryError=null;this.imageBudgetKey=null;this.imageryInstalled=0;
+    this.httpLimit=bootstrap?.httpLimit??HTTP_LIMIT;
     this.httpCharged=this.httpActual=bootstrap?.httpActual||0;this.sourceCacheBytes=bootstrap?.sourceCacheBytes||0;
     this.sliding=false;this.recycling=null;this.plan=null;this.config=Object.freeze({...config,imagery:config.source==='mapbox'&&config.imagery===true});this.loaded.clear();
     for(const packet of packets)this.loaded.set(streamCellKey(packet.id),{packet,
@@ -102,13 +137,13 @@ export class StreamSession {
     const requested=this.config.source==='mapbox'&&enabled===true;
     if(this.config.imagery===requested)return requested;
     this.config=Object.freeze({...this.config,imagery:requested});
-    this.imageFailures.clear();this.imageryError=null;
+    this.imageFailures.clear();this.imageryError=null;this.imageBudgetKey=null;
     if(!requested){
       this.imageFlight?.controller.abort();this.imageReady=null;
       if(!this.imageFlight||this.imageFlight.pool!==this.imagePool)this.disposeImageryPool();
       for(const [key,bundle] of this.loaded)if(bundle.texture){
         this.view.clearTexture(bundle.packet.id);bundle.texture=null;
-        this.recycling?.resize(key,packetBytes(bundle)+this.layerPayloadBytes(key));
+        this.recycling?.resize(key,residentBytes(bundle)+this.layerPayloadBytes(key));
       }
     }
     this.metricsDirty=true;this.report();return requested;
@@ -133,7 +168,7 @@ export class StreamSession {
       plan=sliding?selectSlidingWindow(position,velocity,this.config.level,this.windowSide===5?5:3):selectStreamCells(position,velocity,settings);
       this.checkCapacity(plan);
       recycling=new RecyclingIndex(STREAM_LIMITS.maxCells,(sliding&&!this.config.wideWindow?32:64)*1048576);
-      for(const [key,bundle] of this.loaded)recycling.insert(key,packetBytes(bundle)+this.layerPayloadBytes(key));
+      for(const [key,bundle] of this.loaded)recycling.insert(key,residentBytes(bundle)+this.layerPayloadBytes(key));
       const triangleCapacity=this.config.wideWindow?STREAM_LIMITS.maxCells*COLLISION.maxStreamCellTriangles:COLLISION.maxTriangles;
       this.player.physics.setCapacity(STREAM_LIMITS.maxCells,triangleCapacity);
     }catch(error){this.message(`${error.message} — choisis un niveau moins fin ou un rayon réduit.`);return;}
@@ -142,6 +177,7 @@ export class StreamSession {
     else this.player.physics.setActiveCells([...this.supported].map(k=>this.loaded.get(k).packet.id));
     this.reused=0;this.windowSwitches=0;this.maxSwitchMs=0;
     this.waiting=sliding&&[...plan.activeKeys].some(key=>!this.loaded.has(key));this.plan=null;
+    this.latestPartialWindow=null;
     this.epoch++;this.active=true;this.error=null;this.nextSelection=0;this.lastReport=0;this.now=0;
     this.scheduler=new CellScheduler();this.cache=new WeightedLru(STREAM_LIMITS.cacheBytes,STREAM_LIMITS.cacheEntries);
     const seed=this.seedPool;this.seedPool=null;
@@ -149,11 +185,12 @@ export class StreamSession {
     this.admission=null;this.imageFlight?.controller.abort();
     if(!this.imageFlight||this.imageFlight.pool!==this.imagePool)this.disposeImageryPool();
     this.maxStageMs={};this.maxCellWorkMs=0;this.currentCellWorkMs=0;
+    this.workerBuildMs=0;this.admissionWorkMs=0;
     this.diskHits=0;this.workerCompleted=0;this.evicted=0;
     this.installed=0;this.peakCells=this.loaded.size;this.peakQueuedBytes=0;this.maxCommitMs=0;
     this.persistent=this.$('stream-cache').checked&&this.config.source==='synthetic';
     for(const [key,bundle] of this.loaded)this.scheduler.seed({key,id:bundle.packet.id,priority:0,distanceMeters:0,visible:true,physics:true});
-    this.message(this.config.source==='mapbox'?'Streaming Mapbox expérimental : budget 256 requêtes.':this.sliding?'Préparation des cellules voisines.':'Streaming métrique synthétique actif.');
+    this.message(this.config.source==='mapbox'?`Chargement Mapbox actif. ${this.requestLimit} requêtes autorisées.`:this.sliding?'Préparation des cellules voisines.':'Streaming métrique synthétique actif.');
     this.buttons();this.report();
   }
   select(position){return this.sliding?selectSlidingWindow(position,this.velocity,this.config.level,this.windowSide===5?5:3):selectStreamCells(position,this.velocity,this.settings);}
@@ -177,12 +214,13 @@ export class StreamSession {
     this.present(this.visibleWindow(position),this.supported);
   }
   protectedKeys(){return new Set([...(this.plan?.wanted||[]).map(i=>i.key),...this.shown,...this.supported,...this.pinned]);}
-  /** Commit a complete visible window and its collision support together. */
+  /** Commit the visible cells and their collision support together. */
   present(keys,support=keys){
+    if(keys===this.shown&&support===this.supported)return true;
     if([...support].some(key=>!this.loaded.has(key))||[...keys].some(key=>!support.has(key)))return false;
     const sameView=keys.size===this.shown.size&&[...keys].every(k=>this.shown.has(k));
     const sameSupport=support.size===this.supported.size&&[...support].every(k=>this.supported.has(k));
-    if(sameView&&sameSupport)return true;
+    if(sameView&&sameSupport){this.shown=keys;this.supported=support;return true;}
     const start=performance.now(),ids=set=>[...set].map(k=>this.loaded.get(k).packet.id);
     if(!sameSupport)this.player.physics.setActiveCells(ids(support));
     try{if(!sameView)this.view.setVisibleCells(ids(keys));}catch(error){if(!sameSupport)this.player.physics.setActiveCells(ids(this.supported));throw error;}
@@ -192,8 +230,32 @@ export class StreamSession {
       this.shown=keys;for(const key of keys)this.seen.add(key);
       this.windowSwitches++;
     }
-    this.recycling?.touch(support);this.metricsDirty=true;this.player.report();
+    this.recycling?.touch(support);this.metricsDirty=true;
+    if(!this.player.active)this.player.report();
     this.maxSwitchMs=Math.max(this.maxSwitchMs,performance.now()-start);return true;
+  }
+  presentAvailableWindow(){
+    const {activeKeys,centerKey}=this.plan;
+    const center=this.loaded.get(centerKey);
+    if(!center)return;
+    // Keep a fully rendered window until its replacement is ready while the
+    // player still has a full ring of support around the new centre.
+    if(this.shown.size===25&&cellWindow(center.packet.id).every(id=>this.supported.has(streamCellKey(id)))&&
+      !this.scheduler.terminalFailure(activeKeys))return;
+    const previous=this.latestPartialWindow;
+    if(previous?.keys===activeKeys&&previous.installed===this.installed&&previous.resident===this.loaded.size)return;
+    this.latestPartialWindow={keys:activeKeys,installed:this.installed,resident:this.loaded.size};
+    const available=new Set([...activeKeys].filter(key=>this.loaded.has(key)));
+    available.delete(centerKey);
+    // A cell can extend the playable patch only across a shared edge.
+    const connected=new Set([centerKey]);
+    for(const key of connected){
+      for(const id of scheme.getNeighbors(this.loaded.get(key).packet.id)){
+        const neighbor=streamCellKey(id);
+        if(available.delete(neighbor))connected.add(neighbor);
+      }
+    }
+    this.present(connected);
   }
   trimRecycled(reservedBytes=0,reservedCells=0){
     const key=this.recycling.victim(this.protectedKeys(),reservedBytes,reservedCells);
@@ -224,60 +286,67 @@ export class StreamSession {
       this.imageFailures?.delete(key);
       const value=this.loaded.get(key);this.view.removeCell(value.packet.id);this.loaded.delete(key);
       value.texture=null;
-      this.cache.set(key,value,packetBytes(value));this.recycling?.delete(key);this.seen?.delete(key);this.shown?.delete(key);this.evicted++;}
+      this.cache.set(key,value,residentBytes(value));this.recycling?.delete(key);this.seen?.delete(key);this.shown?.delete(key);this.evicted++;}
     this.metricsDirty=true;
   }
   dispatch(job) {
     const {ticket,interest}=job,epoch=this.epoch,revision=this.mapRevision;
     const cached=this.cache.take(ticket.key);
-    if(cached){this.scheduler.complete(ticket,cached,packetBytes(cached));return;}
+    if(cached){this.scheduler.complete(ticket,cached,residentBytes(cached));return;}
     let grant=0;
     if(this.config.source==='mapbox') {
-      const dem=planRasterTiles([interest.id],Math.min(interest.id.level,15),256,this.config.subdivisions,1);
-      grant=Math.min((this.config.engineering||this.config.hydro)?128:2*(dem.length+1),HTTP_LIMIT-this.httpCharged);
+      const dem=planMapboxElevationTiles([interest.id],Math.min(interest.id.level,15),this.config.subdivisions);
+      grant=Math.min((this.config.engineering||this.config.hydro)?128:2*(dem.length+1),this.requestLimit-this.httpCharged);
       // A resident source region can still generate cells with a zero grant.
       // The worker checks the grant before each actual HTTP attempt.
       this.httpCharged+=grant; // Reserve worst case BEFORE starting network work.
     }
     const controller=new AbortController();this.controllers.set(ticket.revision,controller);
     const input={...this.config,id:interest.id,persistent:this.persistent,httpGrant:grant,layer:'terrain'};
+    if(input.sceneryPreview)input.sceneryResident=this.sceneryResident?.();
     const account=attempts=>{
       // On crash/termination, retain the whole reservation: never reset a hidden quota.
       if(revision===this.mapRevision&&Number.isInteger(attempts)&&attempts>=0&&attempts<=grant){this.httpCharged-=grant-attempts;this.httpActual+=attempts;}
     };
-    this.pool.run(ticket,input,controller.signal).then(result=>{
+    this.pool.run(ticket,input,controller.signal,preview=>{
+      if(epoch===this.epoch&&revision===this.mapRevision&&!this.disposed)this.onRelief?.(preview);
+    }).then(result=>{
       account(result.attempts);if(epoch!==this.epoch||this.disposed)return;
       this.workerCompleted++;if(result.cacheHit)this.diskHits++;
+      this.workerBuildMs+=result.generationMs??0;
       this.sourceCacheBytes=result.sourceCacheBytes;
       validatePacket(result.bundle,input);
-      const bytes=packetBytes(result.bundle);
+      const bytes=residentBytes(result.bundle);
       if(!this.scheduler.complete(ticket,result.bundle,bytes)&&input.source==='mapbox')this.cache.set(ticket.key,result.bundle,bytes);
       this.peakQueuedBytes=Math.max(this.peakQueuedBytes,this.scheduler.queuedBytes);
     }).catch(error=>{
       account(error.attempts);if(epoch!==this.epoch||this.disposed)return;
       const code=error.message, retryable=code==='ROAD_NETWORK_OR_CORS'||
-        (code==='STREAM_HTTP_BUDGET'&&this.httpCharged<HTTP_LIMIT)||
+        (code==='STREAM_HTTP_BUDGET'&&this.httpCharged<this.requestLimit)||
         !code.startsWith('ROAD_')&&!code.startsWith('HYDRO_')&&!['ABORTED','PROVIDER_AUTH','PROVIDER_NOT_FOUND','STREAM_HTTP_BUDGET'].includes(code);
       this.scheduler.fail(ticket,code,this.now,retryable);
+      if(input.hydro&&code==='HYDRO_CLEARANCE_LIMIT'&&this.plan?.activeKeys.has(ticket.key))this.onHydroClearance?.(this.httpCharged,this.requestLimit);
       if(['PROVIDER_AUTH','ROAD_PROVIDER_AUTH'].includes(code))this.stop(code);
     }).finally(()=>{if(epoch===this.epoch)this.controllers.delete(ticket.revision);});
   }
   measureStage(stage,ms){
-    if(stage==='upload'||stage==='imagery'||stage==='road-upload')this.didGpuWork=true;
+    if(stage==='imagery'||stage.endsWith('upload'))this.didGpuWork=true;
+    if(stage!=='imagery')this.admissionWorkMs+=ms;
     this.maxStageMs[stage]=Math.max(this.maxStageMs[stage]||0,ms);
     this.maxCommitMs=Math.max(this.maxCommitMs,ms);this.currentCellWorkMs+=ms;
   }
   /** One optional, low-priority image job at a time with terrain's HTTP quota. */
   updateImagery(){
     if(!this.config?.imagery)return;
+    if(this.active&&this.waiting&&!this.scheduler.terminalFailure(this.plan.activeKeys))return;
     if(this.imageReady){
       const result=this.imageReady;this.imageReady=null;
       const bundle=this.loaded.get(result.key);
-      if(bundle!==result.bundle||bundle.texture||!this.shown.has(result.key))return;
+      if(bundle!==result.bundle||bundle.texture)return;
       const next={...bundle,texture:result.texture};
       try{
         validatePacket(next,{...this.config,id:bundle.packet.id});
-        const bytes=packetBytes(next),extra=bytes-packetBytes(bundle);
+        const extra=result.texture.rgba.byteLength,bytes=residentBytes(bundle)+extra;
         if(this.recycling&&!this.recycling.fits(extra,0)){
           if(this.active&&this.trimRecycled(extra,0)){this.imageReady=result;return;}
           throw new Error('STREAM_IMAGERY_RESIDENCY_BUDGET');
@@ -294,7 +363,7 @@ export class StreamSession {
       return;
     }
     if(this.imageFlight||this.imageryError==='PROVIDER_AUTH'||this.imageryError==='STREAM_HTTP_BUDGET')return;
-    if(this.active&&(this.pool.available<1||this.scheduler.snapshot().states.QUEUED>0||
+    if(this.active&&(this.pool.available<1||this.scheduler.hasQueuedWork||
       this.scheduler.queuedBytes+this.scheduler.reservedBytes+STREAM_LIMITS.reservedCellBytes>STREAM_LIMITS.maxQueuedBytes))return;
     const wanted=this.active?this.plan.wanted:[...this.shown].map(key=>({key,id:this.loaded.get(key)?.packet.id,priority:0}));
     const interest=[...wanted].sort((a,b)=>a.priority-b.priority)
@@ -302,7 +371,7 @@ export class StreamSession {
     if(!interest)return;
     const bundle=this.loaded.get(interest.key),revision=this.mapRevision;
     const tiles=planRasterTiles([interest.id],Math.min(interest.id.level,18),256,256,1);
-    const grant=Math.min(2*(tiles.length+1),HTTP_LIMIT-this.httpCharged);
+    const grant=Math.min(2*(tiles.length+1),this.requestLimit-this.httpCharged);
     if(grant<=0){this.imageryError='STREAM_HTTP_BUDGET';this.report();return;}
     const pool=this.active?this.pool:(this.imagePool??=new StreamWorkerPool(1));
     this.httpCharged+=grant;
@@ -321,6 +390,7 @@ export class StreamSession {
       account(error.attempts);
       if(this.config?.imagery&&!controller.signal.aborted&&error.message!=='ABORTED'){
         this.imageFailures.add(interest.key);this.imageryError=error.message;
+        if(error.message==='STREAM_HTTP_BUDGET')this.imageBudgetKey=interest.key;
       }
     }).finally(()=>{
       if(this.imageFlight!==flight)return;
@@ -344,7 +414,11 @@ export class StreamSession {
       const factor=1-Math.exp(-Math.min(dt,.1)/.25);
       this.velocity=this.velocity.map((v,i)=>v+(state.velocityEcefMetersPerSecond[i]-v)*factor);
       if(this.now>=this.nextSelection){
-        this.plan=this.select(state.ecefPosition);this.checkCapacity(this.plan);this.nextSelection=this.now+100;
+        const next=this.select(state.ecefPosition);
+        if(this.sliding&&this.plan?.centerKey===next.centerKey&&this.plan.activeKeys.size===next.activeKeys.size){
+          next.activeKeys=this.plan.activeKeys;
+        }
+        this.plan=next;this.checkCapacity(this.plan);this.nextSelection=this.now+100;
         // In window mode, residency is bounded by LRU/count/bytes, not distance.
         const plan=this.sliding?{...this.plan,retained:new Set([...this.plan.retained,...this.loaded.keys()])}:this.plan;
         const actions=this.scheduler.reconcile(plan,this.pinned);
@@ -353,8 +427,8 @@ export class StreamSession {
         if(this.config.source!=='mapbox')for(const ticket of actions.cancel)this.controllers.get(ticket.revision)?.abort();
         this.evict(actions.evict);
       }
-      // Cooperative validation, mesh creation, shader compilation and upload
-      // happen on separate frames. Safety/collision commits remain atomic.
+      // Batch cheap preparation within the frame budget. Wait for compilation
+      // and limit uploads to one stage per frame. Collision commits stay atomic.
       if(this.admission&&!this.scheduler.isReady(this.admission.ready.ticket)){
         this.admission.cancel();this.admission=null;
       }
@@ -362,13 +436,13 @@ export class StreamSession {
       if(performance.now()<deadline){
         const ready=this.admission?.ready||this.scheduler.ready();
         if(ready){
-          if(this.sliding)this.trimRecycled(packetBytes(ready.value),1);
+          if(this.sliding)this.trimRecycled(ready.bytes,1);
           if(!this.sliding&&this.loaded.size>=STREAM_LIMITS.maxCells){
             const keep=new Set(this.plan.wanted.map(i=>i.key));
             const candidate=[...this.loaded.keys()].find(k=>!keep.has(k)&&!this.pinned.has(k));
             if(candidate&&this.scheduler.evictRetained(candidate))this.evict([candidate]);
           }
-          if(this.loaded.size<STREAM_LIMITS.maxCells&&this.recycling.fits(packetBytes(ready.value))){
+          if(this.loaded.size<STREAM_LIMITS.maxCells&&this.recycling.fits(ready.bytes)){
             try{
               if(!this.admission){
                 if(ready.value.hydro)admitHydroCohort(ready.value,[...this.loaded.values()],this.config);
@@ -396,7 +470,7 @@ export class StreamSession {
                 if(bundle.hydro)admitHydroCohort(bundle,[...this.loaded.values()],this.config);
                 const walkable=bundle.streetIndex?new Map([[bundle.packet,bundle.streetIndex]]):undefined;
                 this.player.physics.syncPackets(next,new Map([[bundle.packet,bundle.colliderIndex]]),walkable);
-                this.loaded.set(ready.ticket.key,bundle);this.recycling.insert(ready.ticket.key,packetBytes(bundle));
+                this.loaded.set(ready.ticket.key,bundle);this.recycling.insert(ready.ticket.key,ready.bytes);
                 this.scheduler.installed(ready.ticket);this.installed++;
                 this.admission.finish();this.admission=null;
                 if(!this.sliding){this.shown.add(ready.ticket.key);this.view.setVisibleCells([...this.loaded.values()].map(v=>v.packet.id));}
@@ -416,23 +490,19 @@ export class StreamSession {
         const displayPosition=(this.player.active?this.player.lastPose?.footEcef:null)??state.ecefPosition;
         const visible=this.windowSide>=3?this.plan.activeKeys:this.visibleWindow(displayPosition);
         this.waiting=!this.present(visible,this.plan.activeKeys);
-        const blocked=this.waiting&&this.windowSide===5&&this.scheduler.terminalFailure(this.plan.activeKeys);
-        if(this.waiting&&this.windowSide===5&&(this.shown.size<9||blocked)){
-          const center=this.plan.wanted[0].id;
-          const inner=new Set(cellWindow(center).map(streamCellKey));
-          if(this.shown.size<inner.size||blocked)this.present(inner);
-        }
+        if(this.waiting&&this.windowSide===5)this.presentAvailableWindow();
         this.trimRecycled();
       }
       // Generation may not outrun the small byte-bounded CPU-ready/upload queue.
       for(let i=0;i<2&&this.pool.available>0&&this.active;i++){
         const imageReservation=(this.imageFlight||this.imageReady)?STREAM_LIMITS.reservedCellBytes:0;
         if(this.scheduler.queuedBytes+this.scheduler.reservedBytes+imageReservation+STREAM_LIMITS.reservedCellBytes>STREAM_LIMITS.maxQueuedBytes)break;
-        if(this.config.source==='mapbox'&&this.imageFlight&&this.httpCharged>=HTTP_LIMIT)break;
+        if(this.config.source==='mapbox'&&this.imageFlight&&this.httpCharged>=this.requestLimit)break;
         const job=this.scheduler.next(this.now);if(!job)break;this.dispatch(job);
       }
       if(this.active){
-        if(this.imageFlight&&(!this.shown.has(this.imageFlight.key)||this.scheduler.snapshot().states.QUEUED>0))this.imageFlight.controller.abort();
+        // Finish images for retained cells so they are usable on the return
+        // trip. Terrain still gets first choice of every free worker slot.
         if(!this.admission&&!this.didGpuWork&&performance.now()<deadline)this.updateImagery();
       }
       if(this.now-this.lastReport>200){this.report();this.lastReport=this.now;}
@@ -454,6 +524,7 @@ export class StreamSession {
       mainThreadBvhBuildCount:this.player.physics?.mainThreadBvhBuildCount||0,
       preparedBvhAdoptions:this.player.physics?.preparedBvhAdoptions||0,
       admissionStage:this.admission?.stage||null,maxStageMs:this.maxStageMs||{},maxCellWorkMs:this.maxCellWorkMs||0,
+      workerBuildMs:this.workerBuildMs||0,admissionWorkMs:this.admissionWorkMs||0,
       imageryEnabled:this.config?.imagery===true,imageryInstalled:this.imageryInstalled||0,
       imageryCells:[...this.loaded.values()].filter(bundle=>bundle.texture).length,imageryError:this.imageryError||null,
       imageryPending:!!(this.imageFlight||this.imageReady),
@@ -462,9 +533,9 @@ export class StreamSession {
       workers:this.pool?{created:this.pool.created,terminated:this.pool.terminated,available:this.pool.available}:null,
       renderedKeys:[...this.loaded.keys()],pinnedKeys:[...(this.pinned||[])],centerKey:this.plan?.centerKey,
       cells:this.loaded.size,peakCells:this.peakCells||this.loaded.size,maxCells:STREAM_LIMITS.maxCells,
-      loadedBytes:[...this.loaded.values()].reduce((n,v)=>n+packetBytes(v),0),
+      loadedBytes:[...this.loaded.values()].reduce((n,v)=>n+residentBytes(v),0),
       cacheBytes:this.cache?.bytes||0,cacheEntries:this.cache?.size||0,cacheHits:this.cache?.hits||0,diskHits:this.diskHits||0,
-      sourceCacheBytes:this.sourceCacheBytes||0,httpCharged:this.httpCharged||0,httpActual:this.httpActual||0,httpLimit:HTTP_LIMIT,
+      sourceCacheBytes:this.sourceCacheBytes||0,httpCharged:this.httpCharged||0,httpActual:this.httpActual||0,httpLimit:this.requestLimit,
       maxCommitMs:this.maxCommitMs||0,peakQueuedBytes:this.peakQueuedBytes||0,
       scheduler:this.scheduler?.snapshot()||null};
     window.__ZERANA_STREAM_DEBUG__=summary;
@@ -493,7 +564,7 @@ export class StreamSession {
       toleranceMeters:.00001,depthAuthority:'preview-artificial-hydro-clearance',
       verticalReference:this.config?.hydro?'UNRESOLVED_DATUM_PREVIEW':null,
       modifiedSamples:hydroCells.reduce((n,c)=>n+c.modifiedSamples,0),
-      error:this.error,httpActual:summary.httpActual,httpLimit:HTTP_LIMIT,
+      error:this.error,httpActual:summary.httpActual,httpLimit:summary.httpLimit,
       sameTerrainAndCollider:true,waterCollider:false,renderLiftMeters:0};
     let hydroPanel=this.panel.querySelector('#hydro-status');
     if(this.config?.hydro&&!hydroPanel){hydroPanel=document.createElement('pre');hydroPanel.id='hydro-status';hydroPanel.className='footnote';hydroPanel.style.whiteSpace='pre-wrap';this.panel.append(hydroPanel);}
@@ -513,15 +584,24 @@ export class StreamSession {
       maxDeltaMeters:Math.max(0,...engineered.map(([,b])=>b.engineering.maxDeltaMeters)),
       modifiedSamples:engineered.reduce((n,[,b])=>n+b.engineering.modifiedSamples,0),
       mainThreadBvhBuildCount:summary.mainThreadBvhBuildCount,preparedBvhAdoptions:summary.preparedBvhAdoptions,
-      error:summary.error,httpActual:summary.httpActual,httpLimit:HTTP_LIMIT};
+      error:summary.error,httpActual:summary.httpActual,httpLimit:summary.httpLimit};
     const rows=[['Visibles / recyclées',`${summary.shownKeys.length} / ${summary.recycledKeys.length}`],['Réactivées sans génération',summary.reused],['Cellules résidentes',`${summary.cells} / ${summary.maxCells}`],['Nouvelles / libérées',`${summary.installed} / ${summary.evicted}`],
       ['Cache mémoire',`${(summary.cacheBytes/1048576).toFixed(2)} Mio`],['Cache disque : hits',summary.diskHits],
-      ['Requêtes Mapbox',`${summary.httpActual} / ${HTTP_LIMIT}`],['Étape d’intégration max.',`${summary.maxCommitMs.toFixed(1)} ms`]];
-    this.$('stream-metrics').replaceChildren(...rows.flatMap(([key,value])=>{const a=document.createElement('dt'),b=document.createElement('dd');a.textContent=key;b.textContent=String(value);return[a,b];}));
+      ['Requêtes Mapbox',`${summary.httpActual} / ${summary.httpLimit}`],['Étape d’intégration max.',`${summary.maxCommitMs.toFixed(1)} ms`],
+      ['Génération cumulée',`${Math.round(summary.workerBuildMs)} ms`],['Intégration cumulée',`${Math.round(summary.admissionWorkMs)} ms`]];
+    if(document.getElementById('diagnostics')?.open||!this.$('stream-metrics').firstChild){
+      this.$('stream-metrics').replaceChildren(...rows.flatMap(([key,value])=>{const a=document.createElement('dt'),b=document.createElement('dd');a.textContent=key;b.textContent=String(value);return[a,b];}));
+    }
     const blocked=this.active?this.waiting&&this.plan?.activeKeys&&this.scheduler.terminalFailure(this.plan.activeKeys):this.error;
-    const notice=streamNotice(blocked);
+    const canContinue=this.canContinueMapbox(summary.scheduler?.errors??[]);
+    if(this.continueButton)this.continueButton.hidden=!canContinue;
+    const notice=blocked==='STREAM_HTTP_BUDGET'&&!canContinue?'Le chargement des nouvelles cellules est bloqué par le budget Mapbox.':streamNotice(blocked);
     if(notice!==this.lastNotice){this.lastNotice=notice;this.onNotice?.(notice);}
-    if(this.active&&this.sliding&&!summary.scheduler?.errors.length)this.message(this.waiting?'Préparation de la fenêtre suivante ; terrain précédent conservé.':`Fenêtre ${this.windowSide}×${this.windowSide} prête. Les cellules quittées restent en recyclage.`);
+    if(this.active&&this.sliding&&!summary.scheduler?.errors.length){
+      if(!this.waiting)this.message(`Fenêtre ${this.windowSide}×${this.windowSide} prête. Les cellules quittées restent en recyclage.`);
+      else if(this.windowSide===5)this.message(`${this.shown.size}/25 cellules affichées. Chargement des cellules voisines en cours.`);
+      else this.message('Préparation de la fenêtre suivante.');
+    }
     if(this.active&&summary.scheduler?.errors.length)this.message(`Chargements en erreur : ${summary.scheduler.errors.join(', ')}. Le sol valide est conservé.`);
   }
   dispose(){this.stop();this.disposed=true;this.disposeImageryPool();this.imageFlight=null;this.loaded.clear();this.seen?.clear();this.events.abort();this.view.onBeforeFrame=null;this.player.beforeRespawn=null;this.panel.remove();window.__ZERANA_STREAM_DEBUG__={disposed:true};window.__ZERANA_REAL_ENGINEERING_DEBUG__={disposed:true};window.__ZERANA_HYDRO_DEBUG__={disposed:true};delete window.__ZERANA_HYDRO_VIEW_PROBE__;}

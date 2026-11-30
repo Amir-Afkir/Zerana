@@ -1,8 +1,9 @@
-import { decodeTerrainRgb, RasterMosaic, RASTER_LIMITS, tileKey } from '../../src/providers/raster/raster-grid.ts';
+import { decodeTerrainRgb, pixelTaps, RasterMosaic, RASTER_LIMITS, tileKey } from '../../src/providers/raster/raster-grid.ts';
 import { planRasterTiles } from '../../src/providers/raster/request-plan.ts';
 import { mapboxTileUrl, MAPBOX_RASTER, providerFailure } from '../../src/providers/raster/mapbox-contract.ts';
 import { MAPBOX_ELEVATION_DATUM, rasterElevationSource } from '../../src/providers/raster/vertical-datum.ts';
 import { buildCellImagery } from '../../src/providers/raster/imagery.ts';
+import { MAKKAH_MATAF_LEVEL_TAPS, makkahGroundSource, needsMakkahGround } from '../../src/generation/landmarks/makkah-ground.ts';
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 12000;
@@ -39,11 +40,12 @@ async function requestBytes(url, signal, elevation = false, onAttempt = () => {}
     const controller = new AbortController(); let timedOut = false;
     const abort = () => controller.abort(); signal.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
+    const backoff = 500 * 2 ** attempt;
     let retryDelay = 0;
     try {
       onAttempt();
       const response = await fetch(url, { signal: controller.signal, credentials: 'omit', redirect: 'error' });
-      const bytes = await limitedBytes(response, controller.signal); aborted(signal);
+      const bytes = await limitedBytes(response, controller.signal); aborted(controller.signal); aborted(signal);
       const mime = (response.headers.get('content-type') || '').split(';')[0];
       if (!response.ok) {
         // Only Mapbox's documented all-water message is a sea-level fallback, never an arbitrary 404.
@@ -58,14 +60,19 @@ async function requestBytes(url, signal, elevation = false, onAttempt = () => {}
         const wait = Number.isFinite(seconds) ? seconds * 1000 : Math.max(0, Date.parse(retryAfter || '') - Date.now());
         // Do not retry earlier than the provider asks; large waits abort this bounded preview.
         if (wait > 5000) throw new Error('PROVIDER_RETRY_LATER');
-        retryDelay = Number.isFinite(wait) && wait > 0 ? wait : 500 * 2 ** attempt;
+        retryDelay = Number.isFinite(wait) && wait > 0 ? wait : backoff;
       } else return { bytes, mime, water: false };
     } catch (error) {
       if (signal.aborted) throw new DOMException('Chargement annulé', 'AbortError');
-      if (timedOut) throw new Error('PROVIDER_TIMEOUT');
-      // Never surface a fetch URL / token in the status, log, or evidence.
-      if (error instanceof TypeError) throw new Error('PROVIDER_NETWORK_OR_CORS_ERROR');
-      throw error;
+      if (timedOut) {
+        // Keep the rest of the patch running while this request retries.
+        if (attempt + 1 === MAX_ATTEMPTS) throw new Error('PROVIDER_TIMEOUT');
+        retryDelay = backoff;
+      } else {
+        // Never surface a fetch URL / token in the status, log, or evidence.
+        if (error instanceof TypeError) throw new Error('PROVIDER_NETWORK_OR_CORS_ERROR');
+        throw error;
+      }
     } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
     await pause(retryDelay, signal);
   }
@@ -98,23 +105,51 @@ async function sha256(bytes) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return [...hash].map(value => value.toString(16).padStart(2, '0')).join('');
 }
+const evidenceDigest = rows => sha256(new TextEncoder().encode(JSON.stringify(rows)));
+const elevationSource = (heights, snapshotId) => rasterElevationSource(new RasterMosaic(heights), {
+  sourceId:'mapbox.terrain-rgb', snapshotId, verticalDatum:MAPBOX_ELEVATION_DATUM,
+}, {allowUnresolvedDatumPreview:true});
+
+function prioritizeTiles(tiles, focus, zoom) {
+  if (!focus || tiles.length < 2) return tiles;
+  const width = 2 ** zoom, scale = 2 ** (zoom - focus.level);
+  const x = (focus.x + .5) * scale, y = (focus.y + .5) * scale;
+  const distance = tile => {
+    const east = Math.abs(tile.x + .5 - x);
+    return Math.min(east, width - east) ** 2 + (tile.y + .5 - y) ** 2;
+  };
+  return [...tiles].sort((a,b) => distance(a) - distance(b));
+}
+
+export function planMapboxElevationTiles(cells, zoom, subdivisions) {
+  const planned = planRasterTiles(cells, zoom, MAPBOX_RASTER.tileSize, subdivisions, 1);
+  if (!needsMakkahGround(cells, subdivisions)) return planned;
+  const tiles = new Map(planned.map(id => [tileKey(id), id]));
+  for (const {u,v} of MAKKAH_MATAF_LEVEL_TAPS) for (const {tile} of pixelTaps(u, v, zoom, MAPBOX_RASTER.tileSize)) {
+    tiles.set(tileKey(tile), tile);
+  }
+  return [...tiles.values()].sort((a,b) => a.y - b.y || a.x - b.x);
+}
+
 /** Session-scoped, bounded parallel loading. No persistence, token storage or background prefetch. */
-export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, onHttpAttempt = () => {}, layers = 'terrain' }) {
+export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, onHttpAttempt = () => {}, layers = 'terrain', focus, onFirstRelief }) {
   if (!['all','terrain','imagery'].includes(layers)) throw new Error('INVALID_RASTER_LAYERS');
   if (allowPreview !== true) throw new Error('VERTICAL_DATUM_UNRESOLVED — active explicitement l’aperçu approximatif.');
   aborted(signal);
   if (!cells.length || cells.some(cell => cell.level !== cells[0].level)) throw new Error('One patch level required');
   token = token.trim();
   const elevationZoom = Math.min(cells[0].level, 15), imageryZoom = Math.min(cells[0].level, 18);
-  const dem = layers === 'imagery' ? [] : planRasterTiles(cells, elevationZoom, 256, subdivisions, 1);
+  const dem = layers === 'imagery' ? [] : planMapboxElevationTiles(cells, elevationZoom, subdivisions);
   const imagery = layers === 'terrain' ? [] : planRasterTiles(cells, imageryZoom, 256, 256, 1);
-  const tasks = [...dem.map(id => ({ layer: 'elevation', id })), ...imagery.map(id => ({ layer: 'imagery', id }))];
+  const tasks = [...prioritizeTiles(dem, focus, elevationZoom).map(id => ({ layer: 'elevation', id })),
+    ...prioritizeTiles(imagery, focus, imageryZoom).map(id => ({ layer: 'imagery', id }))];
   if (tasks.length > RASTER_LIMITS.maxTiles) throw new Error('Budget de requêtes dépassé');
   // Validate public token before starting any request.
   mapboxTileUrl(dem.length ? 'elevation' : 'imagery', dem[0] || imagery[0], token);
   const session = new AbortController(), stop = () => session.abort();
   signal.addEventListener('abort', stop, { once: true }); aborted(signal);
   const heights = [], colours = [], evidence = [], attributions = []; let cursor = 0, completed = 0, failure, httpAttempts = 0;
+  let previewPublished = false;
   const onAttempt = () => { onHttpAttempt(); httpAttempts++; };
   const cachedRequest = async (url, signal, elevation, onAttempt) => {
     // This cache is session-scoped and bound to one public-token/provider config.
@@ -141,7 +176,16 @@ export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview
           const payload = await cachedRequest(mapboxTileUrl(task.layer, task.id, token), session.signal, task.layer === 'elevation', onAttempt);
           const data = await decodePixels(payload, task.id, task.layer); aborted(session.signal);
           (task.layer === 'elevation' ? heights : colours).push(data);
-          evidence.push({ layer: task.layer, tile: tileKey(task.id), sha256: await sha256(payload.bytes), waterFallback: payload.water });
+          const entry = {layer:task.layer, tile:tileKey(task.id), sha256:await sha256(payload.bytes), waterFallback:payload.water};
+          evidence.push(entry);
+          if (onFirstRelief && task.layer === 'elevation' && !previewPublished) {
+            previewPublished = true;
+            const firstEvidence = [entry];
+            const firstSnapshot = await evidenceDigest(firstEvidence);
+            aborted(session.signal);
+            onFirstRelief({source:elevationSource([data], firstSnapshot), evidence:firstEvidence,
+              attributions:[...attributions], elevationZoom});
+          }
           onProgress(++completed, tasks.length);
         }
       } catch (error) { if (!failure) failure = error; session.abort(); }
@@ -149,9 +193,9 @@ export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tasks.length) }, worker));
     if (failure) throw failure; aborted(signal);
     evidence.sort((a,b) => a.layer.localeCompare(b.layer) || a.tile.localeCompare(b.tile));
-    const snapshotId = await sha256(new TextEncoder().encode(JSON.stringify(evidence)));
-    const source = heights.length ? rasterElevationSource(new RasterMosaic(heights), { sourceId: 'mapbox.terrain-rgb', snapshotId,
-      verticalDatum: MAPBOX_ELEVATION_DATUM }, { allowUnresolvedDatumPreview: true }) : null;
+    const snapshotId = await evidenceDigest(evidence);
+    const rawSource = heights.length ? elevationSource(heights, snapshotId) : null;
+    const source = rawSource && needsMakkahGround(cells, subdivisions) ? makkahGroundSource(rawSource) : rawSource;
     const textures = new Map();
     if (colours.length) {
       const colourMosaic = new RasterMosaic(colours);

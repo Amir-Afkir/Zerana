@@ -12,6 +12,7 @@ export class WeightedLru<T> {
   }
   get bytes(): number { return this.used; }
   get size(): number { return this.entries.size; }
+  peek(key: string): T | undefined { return this.entries.get(key)?.value; }
   get(key: string): T | undefined {
     const found = this.entries.get(key);
     if (!found) { this.misses++; return undefined; }

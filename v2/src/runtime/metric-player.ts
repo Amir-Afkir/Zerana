@@ -78,10 +78,10 @@ export class MetricPlayer {
     return !seated.limited&&rise>.003&&rise<=PLAYER.stepMeters+1e-5&&
       seated.normals.some(n=>dot(n,up)>=walkable)?seated:null;
   }
-  look(deltaHeading:number,deltaPitch:number): void {
+  look(deltaHeading:number,deltaPitch:number,firstPerson=false): void {
     if(!Number.isFinite(deltaHeading)||!Number.isFinite(deltaPitch)) throw new RangeError('Invalid look input');
     this.current=Object.freeze({...this.current,headingRad:normalizeLongitude(radians(this.current.headingRad+deltaHeading)),
-      pitchRad:radians(Math.max(-.15,Math.min(1.2,this.current.pitchRad+deltaPitch)))});
+      pitchRad:radians(Math.max(firstPerson ? -1.45 : -.15,Math.min(1.2,this.current.pitchRad+deltaPitch)))});
   }
   step(dt:number,input:PlayerInput=IDLE): void {
     if(!Number.isFinite(dt)||Math.abs(dt-1/60)>1e-12) throw new RangeError('Player requires a fixed 1/60 second step');

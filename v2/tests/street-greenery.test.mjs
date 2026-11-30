@@ -5,6 +5,7 @@ import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevati
 import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
 import { buildTerrainCell } from '../dist/generation/terrain/terrain-builder.js';
 import { cellId } from '../dist/geo/mercator-cell-scheme.js';
+import { threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { canonicalizeEnvironmentTile, clipEnvironmentCell } from '../dist/generation/environment/kernel.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
@@ -57,11 +58,13 @@ test('real trees use observed cover, exclude water, and leave room for buildings
   const wood = environmentLayer('landuse', 'wood', square(0, 0, 4096));
   const environment = clipEnvironmentCell([canonicalizeEnvironmentTile({ ...fixtureTile, layers: [water, wood] })], terrain.id);
   const dressing = realStreetDressing(terrain, null, { environment });
-  assert.ok(dressing.trees.length >= 12);
-  assert.ok(dressing.trees.every(tree => tree.origin === 'inferred' && tree.variant === 'woodland' && tree.position[0] < 0));
+  const canopy = dressing.trees.filter(tree => tree.variant === 'woodland');
+  assert.ok(canopy.length >= 12);
+  assert.ok(dressing.trees.every(tree => tree.origin === 'inferred' &&
+    ['woodland','scrub'].includes(tree.variant) && tree.position[0] < 0));
   assert.deepEqual(realStreetDressing(terrain, null, { environment }), dressing);
 
-  const [first, second] = dressing.trees;
+  const [first, second] = canopy;
   const [x, y, z] = first.position;
   const outer = [[x - 1, y, z - 1], [x + 1, y, z - 1], [x + 1, y, z + 1], [x - 1, y, z + 1]];
   const [sx, sy, sz] = second.position;
@@ -101,6 +104,49 @@ test('real furniture and observed tree rows preserve a single owner across the c
   assert.deepEqual(realStreetDressing(east, null, { features: features.toReversed() }), right);
 });
 
+test('football goals face each other on the shared pitch baseline across cells', () => {
+  const land=environmentLayer('landuse','pitch', [[535,880],[3550,880],[3550,2790],[535,2790]]);
+  land.features[0].attributes=normalizeMapboxEnvironment('landuse',{class:'pitch',sport:'soccer',surface:'grass'});
+  const tile=canonicalizeEnvironmentTile({...fixtureTile,layers:[land]});
+  const cells=[0,1].map(dx=>buildTerrainCell(cellId(19,fixtureTile.x*2+dx,fixtureTile.y*2),sampler,16));
+  const goals=cells.flatMap(terrain=>{
+    const environment=clipEnvironmentCell([tile],terrain.id);
+    const packet=realStreetDressing(terrain,null,{environment});
+    validateStreetDressingPacket(packet,terrain);
+    return packet.furnishings.filter(item=>item.kind==='soccer_goal').map(item=>({
+      ...item,ecef:threeLocalToEcef(item.position,terrain.anchor),
+    }));
+  });
+  assert.equal(goals.length,2);
+  const [left,right]=goals;
+  assert.notEqual(left.id,right.id);
+  assert.ok(goals.every(goal=>goal.widthMeters===7.32 && goal.heightMeters===2.44));
+  assert.ok(Math.cos(left.bearingRad-right.bearingRad)<-.999);
+  const distance=Math.hypot(left.ecef.xMeters-right.ecef.xMeters,left.ecef.yMeters-right.ecef.yMeters,
+    left.ecef.zMeters-right.ecef.zMeters);
+  assert.ok(Math.abs(distance-.45*(left.lengthMeters+right.lengthMeters)-105)<.005);
+});
+
+test('garden planting stays near low houses on residential ground', () => {
+  const terrain = buildTerrainCell(cellId(18, fixtureTile.x, fixtureTile.y), sampler, 16);
+  const district = environmentLayer('landuse', 'residential', square(0, 0, 4096));
+  const terrainEnvironment = layers => clipEnvironmentCell([canonicalizeEnvironmentTile({ ...fixtureTile, layers })], terrain.id);
+  const environment = terrainEnvironment([district]);
+  const footprint = [[-16,0,-56],[16,0,-56],[16,0,56],[-16,0,56]];
+  const packet = kind => ({ terrainSourceId: terrain.sourceId,
+    buildings: [{ kind, floors: 1, outer: footprint, holes: [] }] });
+  const generated = realStreetDressing(terrain, packet('residential'), { environment }).trees;
+  assert.ok(generated.length > 0);
+  for (const { position: [x,,z], origin } of generated) {
+    assert.equal(origin, 'inferred');
+    const distance = Math.hypot(Math.max(0,Math.abs(x)-16), Math.max(0,Math.abs(z)-56));
+    assert.ok(distance > 0 && distance <= 12);
+  }
+  assert.equal(realStreetDressing(terrain, packet('industrial'), { environment }).trees.length, 0);
+  const paved = terrainEnvironment([district, environmentLayer('landuse_overlay', 'parking', square(0, 0, 4096))]);
+  assert.equal(realStreetDressing(terrain, packet('residential'), { environment: paved }).trees.length, 0);
+});
+
 test('real residential road generates lamps outside the carriageway with stable ownership', () => {
   const roadTile = {
     ...fixtureTile, extent: 4096, features: [{
@@ -132,4 +178,46 @@ test('real mapped scenery rests on the restored bank triangle at a cut shore', (
   const original = realStreetDressing(terrain, null, { features }).trees[0];
   const bank = realStreetDressing(shore, null, { features }).trees[0];
   assert.ok(Math.abs(bank.position[1] - original.position[1] - 3) < 1e-6);
+});
+
+test('forest understory follows the surveyed wood polygon, clearing and paved paths', () => {
+  const terrain=buildTerrainCell(cellId(18, fixtureTile.x, fixtureTile.y),sampler,16);
+  const size=2**terrain.id.level, u=t=>(terrain.id.x+t)/size, v=t=>(terrain.id.y+t)/size;
+  const ring=(w,n,e,s)=>[[u(w),v(n)],[u(e),v(n)],[u(e),v(s)],[u(w),v(s)]];
+  const coverAreas=[{cover:'WOOD',rings:[ring(0,0,.76,1),ring(.20,.18,.58,.60)]}];
+  const options={coverAreas};
+  const forest=realStreetDressing(terrain,null,options);
+  const shrubs=forest.trees.filter(tree=>tree.variant==='scrub');
+  const clusters=Map.groupBy(shrubs,plant=>plant.id.split('/').slice(0,-1).join('/'));
+  assert.ok([...clusters.values()].some(plants=>plants.length>1));
+  assert.ok(forest.ferns.length>3 && forest.ferns.length<=72);
+  assert.deepEqual(forest,realStreetDressing(terrain,null,options));
+  const {min,max}=terrain.bounds;
+  for (const plant of [...shrubs,...forest.ferns]) {
+    const x=(plant.position[0]-min[0])/(max[0]-min[0]),z=(plant.position[2]-min[2])/(max[2]-min[2]);
+    assert.ok(x<.761 && !(x>.201 && x<.579 && z>.181 && z<.599));
+  }
+  const ground={cellKey:forest.cellKey,size:64,materialIds:new Uint8Array(4096).fill(10)};
+  const paved=realStreetDressing(terrain,null,{...options,landCover:ground});
+  assert.equal(paved.ferns.length,0);
+  assert.equal(paved.trees.length,0);
+});
+
+test('forest stands vary in age and density for tagged conifers and unclassified woodland', () => {
+  const cells=[0,1,2,3].map(index=>buildTerrainCell(cellId(19,
+    fixtureTile.x*2+index%2,fixtureTile.y*2+Math.floor(index/2)),sampler,16));
+  for (const [leafType,variant] of [[undefined,'woodland'],['needleleaved','conifer']]) {
+    const land=environmentLayer('landuse','wood',square(0,0,4096));
+    land.features[0].attributes=normalizeMapboxEnvironment('landuse',{class:'wood',leaf_type:leafType});
+    const tile=canonicalizeEnvironmentTile({...fixtureTile,layers:[land]});
+    const forest=cells.map(terrain=>realStreetDressing(terrain,null,{environment:clipEnvironmentCell([tile],terrain.id)}));
+    const populations=forest.map(packet=>packet.trees.filter(tree=>tree.variant!=='scrub'));
+    const canopy=populations.flat();
+    assert.ok(canopy.every(tree=>tree.variant===variant));
+    assert.ok(canopy.some(tree=>tree.heightMeters<8) && canopy.some(tree=>tree.heightMeters>20));
+    const counts=populations.map(trees=>trees.length);
+    assert.ok(Math.max(...counts)-Math.min(...counts)>=3);
+    const trees=forest.flatMap(packet=>packet.trees);
+    assert.equal(new Set(trees.map(tree=>tree.id)).size,trees.length);
+  }
 });

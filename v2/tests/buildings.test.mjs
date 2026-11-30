@@ -6,6 +6,7 @@ import { projectMercator } from '../dist/geo/mercator.js';
 import { degrees, meters } from '../dist/geo/units.js';
 import { buildBuildingPacket, buildingPacketBytes, validateBuildingPacket } from '../dist/generation/buildings/generator.js';
 import { BUILDING_LIMITS, fitBuildingPacket } from '../dist/generation/buildings/model.js';
+import { LANDMARKS, MAKKAH_CLOCK_SITE, MAKKAH_HARAM_SITE } from '../dist/generation/landmarks/catalog.js';
 import { pitchedRoofFrame } from '../dist/generation/buildings/roof.js';
 import { DISTRICT_GRID, syntheticBuildingFootprints, syntheticDistrictRoadLines, syntheticDistrictStreetStart } from '../dist/generation/buildings/synthetic.js';
 import { buildTerrainCell } from '../dist/generation/terrain/terrain-builder.js';
@@ -13,12 +14,78 @@ import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
 import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevation.js';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
+import { terrainPatchCells } from '../dist/world/terrain-patch.js';
 
 const scheme = new MercatorCellScheme();
 const geo = (lon,lat) => geodeticDegrees(degrees(lon),degrees(lat),meters(0));
 const source = syntheticElevation('flat');
 const terrain = id => buildTerrainCell(id,new TerrainSampler(source),16);
 const rect = (w,n,e,s) => [[w,n],[e,n],[e,s],[w,s]];
+
+function landmarkRect(site,w,n,e,s) {
+  const c=Math.cos(site.rotation), s1=Math.sin(site.rotation);
+  return rect(w,n,e,s).map(([x,z])=>[site.u+(c*x+s1*z)/site.mx,site.v+(-s1*x+c*z)/site.mz]);
+}
+
+test('Eiffel building footprints leave the real footings and deck clear while preserving neighbouring buildings', () => {
+  const site=LANDMARKS.find(site=>site.id==='Q243');
+  const building=(id,box,heightMeters=5,holes=[])=>({id,sourceKey:'mapbox-fixture',outer:landmarkRect(site,...box),
+    holes:holes.map(hole=>landmarkRect(site,...hole)),heightMeters,kind:'commercial',levels:null});
+  const footprints=[
+    building('wide-offset-shell',[-27,-21,83,21]),
+    building('offset-pier',[60,46,76,60]),
+    building('small-pier',[48,48,51,51]),
+    building('facade-crosses-pier',[30,51,78,54]),
+    building('pier-crossing-hole-wall',[39,39,67,67],5,[[45,42,63,63]]),
+    building('tall-into-deck',[-16,25,-2,42],90),
+    building('courtyard-clears-pier',[-67,-67,-39,-39],5,[[-63,-63,-42,-42]]),
+    building('forecourt-kiosk',[3,5,12,16]),
+    building('neighbour-separate',[64,44,80,60]),
+  ];
+  const ids=terrainPatchCells(geo(site.lon,site.lat),19,5);
+  for (const elevation of [source,undefined]) {
+    const results=ids.flatMap(id=>{
+      const t=terrain(id), packet=buildBuildingPacket(t,footprints,elevation);
+      validateBuildingPacket(packet,t);
+      return packet.buildings.map(b=>b.id);
+    }).sort();
+    assert.deepEqual(results,['courtyard-clears-pier','forecourt-kiosk','neighbour-separate']);
+  }
+});
+
+test('mapped shells of the other monuments are still replaced', () => {
+  for (const site of LANDMARKS.filter(site=>site.form!=='tower')) {
+    const id=scheme.getCellAt(geo(site.lon,site.lat),19);
+    const f={id:site.id,sourceKey:'mapbox-fixture',outer:landmarkRect(site,-22,-22,22,22),holes:[],
+      kind:'civic',heightMeters:18,levels:null};
+    assert.deepEqual(buildBuildingPacket(terrain(id),[f],source).buildings,[],site.name);
+  }
+});
+
+test('Makkah keeps the plaza and towers free of duplicates and uses local styles outside them', () => {
+  const footprints=[
+    ['entrance-duplicate',MAKKAH_HARAM_SITE,[-42,180,-28,194],15],
+    ['court-duplicate',MAKKAH_HARAM_SITE,[-5,-5,5,5],15],
+    ['clock-duplicate',MAKKAH_CLOCK_SITE,[-23,-18,23,19],180],
+    ['adjacent-hotel',MAKKAH_CLOCK_SITE,[-18,-100,18,-76],61],
+    ['exterior-shop',MAKKAH_HARAM_SITE,[-115,192,-100,205],7],
+  ];
+  for (const [id,site,box,heightMeters] of footprints) {
+    const outer=landmarkRect(site,...box);
+    const footprint={id,sourceKey:'mapbox-fixture',outer,holes:[],heightMeters,levels:null,kind:'commercial'};
+    const n=2**19, xs=outer.map(p=>p[0]),ys=outer.map(p=>p[1]);
+    const cell=cellId(19,Math.floor((Math.min(...xs)+Math.max(...xs))*n/2),Math.floor((Math.min(...ys)+Math.max(...ys))*n/2));
+    const t=terrain(cell),packet=buildBuildingPacket(t,[footprint],source);
+    validateBuildingPacket(packet,t);
+    const {buildings}=packet;
+    if(id.endsWith('duplicate'))assert.deepEqual(buildings,[],id);
+    else {
+      assert.equal(buildings.length,1,id);
+      assert.equal(buildings[0].profile,'makkah');
+      assert.equal(buildings[0].roofStyle,heightMeters>=30?'flat':'terrace');
+    }
+  }
+});
 
 test('district is a metric walkable lattice and resolves into two regional palettes', () => {
   const {step,sourceLevel,extent} = DISTRICT_GRID;
@@ -111,6 +178,44 @@ test('cartographic street rejects a crossing foundation and orients the closest 
   assert.ok(result.buildings.every(b=>b.entryEdge===0));
 });
 
+test('street frontage uses a terminating footpath, both streets of a corner shop and the accessible side of a terrace',()=>{
+  const id=cellId(19,2**18,2**18), n=2**id.level,t=terrain(id);
+  const u=x=>(id.x+x/4096)/n,v=y=>(id.y+y/4096)/n;
+  const shell={id:'corner',sourceKey:'fixture',outer:rect(u(1200),v(1600),u(2400),v(2700)),
+    holes:[],kind:'commercial',groundFloorUse:'retail',heightMeters:7,levels:2};
+  const road=(c,type,points,extras={})=>({attributes:normalizeMapboxRoad({class:c,type,structure:'none',layer:0,...extras}),lines:[points]});
+  const north=road('street','residential',[[100,1340],[3950,1340]]);
+  const east=road('street','residential',[[2740,500],[2740,3750]]);
+  const rear=road('service','alley',[[500,2760],[3000,2760]]);
+  const build=(features,footprint=shell,neighbours=[],pedestrianAreas=[])=>{
+    const graph=buildRoadGraph([{providerId:'fixture',version:'1',digest:'0'.repeat(64),z:19,x:id.x,y:id.y,extent:4096,features}]);
+    const packet=buildBuildingPacket(t,[footprint,...neighbours],source,{roadGraph:graph,pedestrianAreas});
+    validateBuildingPacket(packet,t);
+    return packet.buildings.find(b=>b.id===footprint.id);
+  };
+  const corner=build([north,east,rear]);
+  assert.equal(corner.entryEdge,0);
+  assert.deepEqual(corner.shopFrontEdges,[1]);
+  const path=road('path','footway',[[1580,3400],[1580,2704]]);
+  const courtyard=build([north,east,path]);
+  assert.equal(courtyard.entryEdge,2);
+  assert.ok(Math.abs(courtyard.entryFraction-(2400-1580)/1200)<1e-6);
+  const reversed=build([path,east,north],{...shell,outer:[...shell.outer].reverse()});
+  assert.equal(reversed.entryEdge,0);
+  assert.ok(Math.abs(reversed.entryFraction+courtyard.entryFraction-1)<1e-6);
+  const plaza=rect(u(850),v(2708),u(2600),v(3250));
+  assert.equal(build([north,east],shell,[],[[plaza]]).entryEdge,2);
+  assert.equal(build([north,east,path],shell,[],[[plaza]]).entryFraction,courtyard.entryFraction);
+  const cutout=rect(u(1100),v(2709),u(2480),v(3220));
+  assert.equal(build([north,east],shell,[],[[plaza,cutout]]).entryEdge,0);
+  const tunnel=road('street','residential',[[2740,500],[2740,3750]],{structure:'tunnel'});
+  assert.equal(build([tunnel,north]).shopFrontEdges,undefined);
+  const attached={...shell,id:'adjacent',outer:rect(u(1200),v(900),u(2400),v(1600))};
+  assert.equal(build([north,east],shell,[attached]).entryEdge,1);
+  const privateLane=road('street','residential',[[2740,500],[2740,3750]],{access:'restricted'});
+  assert.equal(build([privateLane,north]).shopFrontEdges,undefined);
+});
+
 test('dense mapped blocks and surveyed buildings on slopes keep their footprints', () => {
   const id=cellId(19,2**18,2**18), n=2**id.level;
   const u=x=>(id.x+x)/n, v=y=>(id.y+y)/n;
@@ -175,4 +280,23 @@ test('roof ridge follows documented long edge, across hint or downhill axis',()=
   assert.equal(pitchedRoofFrame(flat,'across').ridgeLength,8);
   assert.equal(pitchedRoofFrame(flat,undefined,90).ridgeLength,8);
   assert.equal(pitchedRoofFrame([...flat].reverse(),undefined,180).ridgeLength,12);
+});
+
+test('the same house responds to the local region and keeps surveyed materials', () => {
+  for (const [lon,lat,countryCode,regionCode,profile] of [
+    [1.949,47.932,'FR','FR-CVL','loire'],[-5.81,35.76,'MA',undefined,'maghreb'],
+    [139.693,35.689,'JP',undefined,'japanese'],[6.87,45.92,'FR','FR-ARA','alpine'],
+  ]) {
+    const id=scheme.getCellAt(geo(lon,lat),19), t=terrain(id),n=2**id.level;
+    const house={id:'same-house',sourceKey:'survey',countryCode,regionCode,kind:'residential',
+      outer:rect((id.x+.2)/n,(id.y+.2)/n,(id.x+.5)/n,(id.y+.5)/n),holes:[],heightMeters:7,levels:2};
+    const generated=f=>buildBuildingPacket(t,[f],source).buildings[0];
+    const b=generated(house);
+    assert.equal(b.profile,profile); assert.equal(b.heightAuthority,'mapped');
+    assert.equal(b.wallMaterialAuthority,'estimated');
+    if(profile==='maghreb')assert.equal(b.roofStyle,'terrace');
+    const tagged=generated({...house,wallMaterial:'brick',roofMaterial:'metal'});
+    assert.equal(tagged.wallMaterial,'brick'); assert.equal(tagged.roofMaterial,'metal');
+    assert.equal(tagged.wallMaterialAuthority,'tagged');
+  }
 });

@@ -25,7 +25,11 @@
         <label>Monde<select id="source-mode"><option value="district">Quartier généré — hors ligne</option><option value="mapbox">Monde réel reconstruit</option><option value="synthetic" selected>Terrain de test — hors ligne</option><option value="bridges">Ponts d’essai — hors ligne</option></select></label>
         <label id="bridge-preset-control" hidden>Type de pont<select id="bridge-preset"></select></label>
         <label id="place-control">Lieu<select id="place">
-          <option value="paris">Paris</option><option value="semoy">Semoy</option><option value="tanger">Tanger</option><option value="tokyo">Tokyo</option>
+          <option value="paris">Paris · centre</option><option value="semoy">Semoy</option><option value="tanger">Tanger</option><option value="tokyo">Tokyo</option>
+          <option value="vignes">Semoy · vignes</option><option value="chamonix">Chamonix · glacier</option>
+          <option value="erg">Erg Chebbi · dunes</option><option value="iftane">Iftane · plage</option>
+          <option value="eiffel">Paris · tour Eiffel</option><option value="gizeh">Gizeh · pyramides</option><option value="colisee">Rome · Colisée</option>
+          <option value="makkah">La Mecque · Masjid al-Haram</option><option value="mataf">La Mecque · Kaaba et Mataf</option>
           <option value="equator">Équateur</option><option value="antimeridian">Antiméridien</option><option value="north">Haute latitude</option>
           <option value="custom">Adresse ou coordonnées</option>
         </select></label>
@@ -59,11 +63,13 @@
         </details>
       </form>
       <p id="status" role="status" aria-live="polite">Chargement du monde…</p>
+      <button id="offline-landmark" type="button" hidden>Voir le monument hors ligne</button>
       <p id="stream-notice" class="footnote" role="status" hidden></p>
+      <button id="continue-mapbox" type="button" hidden>Autoriser 256 requêtes Mapbox et continuer ici</button>
       <p id="play-guide" class="play-guide"><strong>ZQSD / WASD / flèches</strong> pour avancer.<br>Maj : courir · Espace : sauter.<br>Glisser la souris : regarder · Échap : pause.<br>Une touche de déplacement suffit pour reprendre.</p>
       <details id="diagnostics">
         <summary>Outils du laboratoire</summary>
-        <p class="preview-notice" id="preview-notice">Préversion expérimentale. Relief Mapbox approximatif. Streaming borné à 256 requêtes supplémentaires par activation, potentiellement facturables.</p>
+        <p class="preview-notice" id="preview-notice">Préversion expérimentale. Relief Mapbox approximatif. Chargement par lots de 256 requêtes potentiellement facturables.</p>
         <div class="checks">
           <label><input id="wireframe" type="checkbox" /> Maillage</label>
           <label><input id="normals" type="checkbox" /> Normales</label>
@@ -81,6 +87,7 @@
     </aside>
     <section id="viewport" aria-label="Vue 3D du terrain">
       <div class="badge" id="source-badge">PRÉPARATION DU TERRAIN</div>
+      <output id="nearby-place" hidden></output>
       <div class="map-toolbar" aria-label="Vues et couches de la carte" role="group">
         <div class="map-toolbar-group" role="group" aria-label="Caméra">
           <button type="button" id="map-walk" aria-pressed="true">À pied</button>

@@ -1,11 +1,16 @@
+import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { createScannedMaterials } from './scanned-materials.mjs';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
+import { projectMercator } from '../../src/geo/mercator.ts';
+import { nearMakkah } from '../../src/generation/landmarks/catalog.ts';
 import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { addSurfaceDetail, createSurfaceDetailTexture } from './surface-detail.mjs';
 import { districtPaving } from './district-paving.mjs';
+import { sportPaintUniforms } from './sport-paint.mjs';
 
 const MARKER_HEIGHT_METERS=1.8;
 const INITIAL_MODES=Object.freeze({wireframe:true,normals:false,metricGrid:false});
@@ -43,6 +48,7 @@ function imageryTexture(image) {
 }
 
 const coverIds = Symbol('ground material ids');
+const courtMask = Symbol('ground sport ownership mask');
 function coverIdTexture({materialIds,size}) {
   if(!materialIds)return null;
   const texture=new THREE.DataTexture(materialIds,size,size,THREE.RedFormat);
@@ -62,6 +68,7 @@ export class TerrainView{
     this.renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
+    this.scans=createScannedMaterials(this.renderer.capabilities.getMaxAnisotropy());
     this.surfaceDetail=createSurfaceDetailTexture(this.renderer.capabilities.getMaxAnisotropy());
     this.renderer.domElement.setAttribute('aria-label','Terrain 3D');
     container.appendChild(this.renderer.domElement);
@@ -70,7 +77,7 @@ export class TerrainView{
     this.scene.add(new THREE.HemisphereLight(0xe8f4ff,0x273948,2));
     const light=new THREE.DirectionalLight(0xffffff,2.2);light.position.set(1000,1800,600);this.scene.add(light);
     this.patchRoot=new THREE.Group();this.scene.add(this.patchRoot);this.resources=new Set();this.cellViews=[];
-    this.photoReference=false;
+    this.photoReference=false;this.aerialDepth=false;
     this.resize=()=>{
       const width=Math.max(1,container.clientWidth),height=Math.max(1,container.clientHeight);
       this.camera.aspect=width/height;this.camera.updateProjectionMatrix();this.renderer.setSize(width,height);
@@ -96,6 +103,7 @@ export class TerrainView{
     this.cellViews=[];this.markerRoot=null;this.grid=null;
   }
   setPatch(packets,world,markerEcef,imagery=new Map()){
+    this.scans.load();
     this.clearPatch();this.world=world;this.markerEcef=markerEcef;
     this.frameSamples=0;
     this.texture=this.own(checkerTexture());
@@ -151,11 +159,16 @@ export class TerrainView{
   makeGroundMaterial(packet,cover,own){
     const texture=cover?own(imageryTexture({rgba:cover.rgba,width:cover.size,uvScale:1,uvOffset:0})):null;
     const ids=cover&&coverIdTexture(cover);
-    const material=own(new THREE.MeshStandardMaterial({map:texture,color:texture?0xffffff:0x737850,roughness:1,metalness:0}));
+    if(ids && ['SNOW','ICE','BEACH','ROCK'].some(kind=>cover.materialIds.includes(LAND_SURFACE_IDS[kind])))this.scans.loadBiomes();
+    const {u,v}=projectMercator(packet.anchor.geodetic.longitudeRad,packet.anchor.geodetic.latitudeRad);
+    const groundColor=nearMakkah(u,v,4500)?0x9b8876:0x737850;
+    const material=own(new THREE.MeshStandardMaterial({map:texture,color:texture?0xffffff:groundColor,roughness:1,metalness:0}));
     const district=!texture&&packet.sourceId==='synthetic-district-v1'?districtPaving(packet):null;
     if(district?.paths)own(district.paths);
     if(ids)material[coverIds]=own(ids);
-    return addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,ids);
+    const courts=cover?.sportCourts ? sportPaintUniforms(cover.sportCourts,cover.size,own) : null;
+    if(courts)material[courtMask]=courts.zeranaCourtMask.value;
+    return addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,ids,this.scans,courts);
   }
   makePhotoMaterial(texture){return new THREE.MeshBasicMaterial({map:texture,fog:false,toneMapped:false});}
   /** Prepare the actual material variant before any visibility switch. */
@@ -174,21 +187,34 @@ export class TerrainView{
     if(!this.warmTarget){
       this.warmTarget=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false});
       this.warmScene=new THREE.Scene();
-      for(const object of this.scene.children)if(object.isLight)this.warmScene.add(object.clone());
+      this.warmLights=this.scene.children.filter(object=>object.isLight).map(light=>[light,light.clone()]);
+      for(const [,copy] of this.warmLights)this.warmScene.add(copy);
       this.warmCamera=new THREE.PerspectiveCamera(50,1,.01,50000);
     }
+    for(const [light,copy] of this.warmLights??[]){copy.castShadow=light.castShadow;copy.visible=light.visible;}
+    this.warmScene.fog=this.scene?.fog??null;
     // Preserve the primitive kind for diagnostic lines, and compute bounds
     // before the first draw (new BufferGeometry has no bounding sphere yet).
     if(!source.geometry.boundingSphere)source.geometry.computeBoundingSphere();
     const mesh=source.isLineSegments?new THREE.LineSegments(source.geometry,source.material):new THREE.Mesh(source.geometry,source.material);mesh.frustumCulled=false;
+    mesh.receiveShadow=source.receiveShadow;
     const sphere=mesh.geometry.boundingSphere,extent=Math.max(1,sphere.radius);
     this.warmCamera.position.copy(sphere.center).add(new THREE.Vector3(0,extent*2,extent*2));
     this.warmCamera.lookAt(sphere.center);this.warmScene.add(mesh);
-    const previous=this.renderer.getRenderTarget();
+    const renderer=this.renderer,previous=renderer.getRenderTarget(),shadow=renderer.shadowMap;
+    const autoUpdate=shadow?.autoUpdate,needsUpdate=shadow?.needsUpdate;
+    const {start,count}=source.geometry.drawRange;
     try{
-      for(const material of Array.isArray(source.material)?source.material:[source.material])if(material.map)this.renderer.initTexture(material.map);
-      this.renderer.setRenderTarget(this.warmTarget);this.renderer.render(this.warmScene,this.warmCamera);
-    }finally{this.renderer.setRenderTarget(previous);mesh.removeFromParent();}
+      for(const material of Array.isArray(source.material)?source.material:[source.material])if(material.map)renderer.initTexture(material.map);
+      // Three binds/uploads the full vertex and index buffers before issuing the draw.
+      source.geometry.setDrawRange(start,0);
+      if(shadow){shadow.autoUpdate=false;shadow.needsUpdate=false;}
+      renderer.setRenderTarget(this.warmTarget);renderer.render(this.warmScene,this.warmCamera);
+    }finally{
+      source.geometry.setDrawRange(start,count);
+      if(shadow){shadow.autoUpdate=autoUpdate;shadow.needsUpdate=needsUpdate;}
+      renderer.setRenderTarget(previous);mesh.removeFromParent();
+    }
   }
   /** Imagery changes the material only; terrain vertices/collision are untouched. */
   applyTexture(id,image){
@@ -216,7 +242,7 @@ export class TerrainView{
     this.applyCellMaterial(cell);this.releaseMaterial(cell,previous);
   }
   releaseMaterial(cell,material){
-    for(const resource of [material,material.map,material[coverIds]])if(resource&&cell.resources.delete(resource)){
+    for(const resource of [material,material.map,material[coverIds],material[courtMask]])if(resource&&cell.resources.delete(resource)){
       this.resources.delete(resource);resource.dispose();
     }
   }
@@ -262,6 +288,7 @@ export class TerrainView{
     const keys=new Set(ids.map(key)), resident=new Set(this.cellViews.map(c=>key(c.packet.id)));
     if(!keys.size || [...keys].some(k=>!resident.has(k)))throw new Error('VISIBLE_CELL_NOT_RESIDENT');
     for(const cell of this.cellViews)cell.root.visible=keys.has(key(cell.packet.id));
+    this.onVisibleCells?.();
   }
   removeCell(id){
     const cell=this.cellViews.find(c=>c.packet.id.level===id.level&&c.packet.id.x===id.x&&c.packet.id.y===id.y);
@@ -302,28 +329,49 @@ export class TerrainView{
     if(this.grid)this.grid.visible=metricGrid;
     if(this.axes)this.axes.visible=metricGrid;
   }
-  overview(){
-    const bounds=new THREE.Box3();this.scene.updateMatrixWorld(true);
-    for(const cell of this.cellViews)if(cell.root.visible)bounds.expandByObject(cell.mesh);
+  overview(bounds=new THREE.Box3()){
+    this.aerialDepth=false;
+    this.scene.updateMatrixWorld(true);
+    if(bounds.isEmpty())for(const cell of this.cellViews)if(cell.root.visible)bounds.expandByObject(cell.mesh);
     if(bounds.isEmpty())return;
     const center=bounds.getCenter(new THREE.Vector3()),size=bounds.getSize(new THREE.Vector3());
     const extent=Math.max(size.x,size.y,size.z,10);
     this.camera.up.set(0,1,0);this.camera.position.copy(center).add(new THREE.Vector3(extent*.8,extent*.85,extent*.95));
     this.controls.target.copy(center);this.controls.update();
   }
-  mapView(){
-    const bounds=new THREE.Box3();this.scene.updateMatrixWorld(true);
-    for(const cell of this.cellViews)if(cell.root.visible)bounds.expandByObject(cell.mesh);
+  mapView(bounds=new THREE.Box3(),oblique=false,minimumSpan=0){
+    this.scene.updateMatrixWorld(true);
+    if(bounds.isEmpty())for(const cell of this.cellViews)if(cell.root.visible)bounds.expandByObject(cell.mesh);
     if(bounds.isEmpty())return;
     const center=bounds.getCenter(new THREE.Vector3()),size=bounds.getSize(new THREE.Vector3());
-    const fit=Math.max(5,size.z/2,size.x/(2*this.camera.aspect));
-    const height=size.y/2+fit*1.12/Math.tan(THREE.MathUtils.degToRad(this.camera.getEffectiveFOV()/2));
-    this.camera.up.set(0,0,-1);this.camera.position.copy(center).add(new THREE.Vector3(0,height,0));
-    this.controls.target.copy(center);this.controls.update();
+    const tanY=Math.tan(THREE.MathUtils.degToRad(this.camera.getEffectiveFOV()/2));
+    if(oblique){
+      // Look north over the monument. Fit the nearest and farthest box corners in perspective.
+      const elevation=Math.PI/5, up=Math.sin(elevation), south=Math.cos(elevation);
+      let distance=5;
+      for(const y of [-size.y/2,size.y/2])for(const z of [-size.z/2,size.z/2]){
+        const depth=y*up+z*south, vertical=Math.abs(y*south-z*up);
+        distance=Math.max(distance,depth+1.12*Math.max(vertical,size.x/(2*this.camera.aspect))/tanY);
+      }
+      this.camera.up.set(0,1,0);this.camera.position.copy(center).add(new THREE.Vector3(0,up*distance,south*distance));
+    }else{
+      const fit=Math.max(5,minimumSpan/2,size.z/2,size.x/(2*this.camera.aspect));
+      const height=size.y/2+fit*1.12/tanY;
+      this.camera.up.set(0,0,-1);this.camera.position.copy(center).add(new THREE.Vector3(0,height,0));
+    }
+    this.controls.target.copy(center);this.controls.update();this.aerialDepth=true;
+  }
+  setAerialDepth(enabled){this.aerialDepth=enabled;this.updateCameraDepth();}
+  updateCameraDepth(){
+    // Keep millimetre-scale depth differences readable at map altitude.
+    const near=this.aerialDepth&&this.controls.enabled?THREE.MathUtils.clamp(this.camera.position.distanceTo(this.controls.target)/48,.05,16):.05;
+    if(Math.abs(near-this.camera.near)<.001)return;
+    this.camera.near=near;this.camera.updateProjectionMatrix();
   }
   setPhotoReference(enabled){this.photoReference=enabled===true;}
   humanView(){
     if(!this.markerAnchor)return;
+    this.aerialDepth=false;
     const frame=frameTransform(this.markerAnchor,this.world);
     this.camera.up.copy(vector([frame.rotation[1],frame.rotation[4],frame.rotation[7]]));
     this.camera.position.copy(vector(transformPoint([4,3,5],frame)));
@@ -343,6 +391,7 @@ export class TerrainView{
   }
   render(){
     if(this.disposed)return;
+    if(this.aerialDepth||this.camera.near!==.05)this.updateCameraDepth();
     if(!this.photoReference){this.renderer.render(this.scene,this.camera);return;}
     const hidden=[];
     for(const cell of this.cellViews)if(cell.root.visible&&cell.photoMaterial){
@@ -375,6 +424,6 @@ export class TerrainView{
     if(this.disposed)return;this.disposed=true;cancelAnimationFrame(this.frame);
     this.observer.disconnect();this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost',this.contextLost);
-    this.clearPatch();this.surfaceDetail.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
+    this.clearPatch();this.scans.dispose();this.surfaceDetail.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
   }
 }

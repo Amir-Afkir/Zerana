@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildReliefPreview } from '../../demo/hydro/relief-preview.mjs';
+import { buildSceneryPreview, sceneryTransfer } from '../../demo/hydro/scenery-preview.mjs';
+import { projectMercator } from '../../src/geo/mercator.ts';
+import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
+import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
+
+const z = 16, scale = 2 ** z, x = 33196, y = 22545, extent = 4096;
+const ll = ([u,v]) => [(u+x)/scale,(v+y)/scale];
+const source = {id:'scenery-fixture',heightAt(p){
+  const {u,v} = projectMercator(p.longitudeRad,p.latitudeRad);
+  return 32+8*Math.cos((u*scale-x)*8)+3*Math.sin((v*scale-y)*5);
+}};
+const rectangle = (west,north,east,south) => [[west,north],[east,north],[east,south],[west,south]];
+const ground = {category:'STREET',structure:'ground',sourceClass:'street',surface:'paved',layer:null};
+const roadTile = (features, buildings = []) => ({z,x,y,extent,features,buildings});
+const relief = buildReliefPreview(source,[{layer:'elevation',tile:`15/${Math.floor(x/2)}/${Math.floor(y/2)}`}]);
+const feature = (layer, paths, properties) => ({sourceIndex:0,geometry:'polygon',paths:[paths],
+  attributes:normalizeMapboxEnvironment(layer,properties)});
+const tile = {
+  ...roadTile([{attributes:ground,lines:[[[0,3100],[1800,3250],[extent,3550]]]},
+    {attributes:{...ground,structure:'tunnel'},lines:[[[100,100],[100,1200]]]}],
+  [{id:'house',sourceKey:'fixture',outer:rectangle(.25,.43,.31,.49).map(ll),holes:[],heightMeters:8,
+    levels:2,kind:'residential',roofHint:'gable'}]),
+  environment:canonicalizeEnvironmentTile({providerId:'fixture',version:'1',digest:'0'.repeat(64),z,x,y,
+    layers:[{name:'landuse',extent,state:'present',features:[feature('landuse',rectangle(0,1350,extent,extent),{class:'wood'})]},
+      {name:'water',extent,state:'present',features:[feature('water',rectangle(0,0,extent,1000),{})]}]}),
+};
+const water = {core:[x/scale,y/scale,(x+1)/scale,(y+1)/scale],rings:[rectangle(0,0,1,1000/extent).map(ll)],level:32};
+const stations = [[.5,.04],[.5,.35]].map(uv=>{const [u,v]=ll(uv);return {u,v,heightMeters:73};});
+
+test('distant sector uses common terrain, real layers and one ownership UV per building', () => {
+  const [sector] = buildSceneryPreview({tiles:[tile],source,relief,revision:'fixture',profile:{footprints:[water]},
+    bridgeProfiles:[{stations,widthMeters:8,thicknessMeters:1}]});
+  assert.deepEqual(sector.layers.map(({kind})=>kind),['cover','road','water','buildings','trees']);
+  const [cover,roads,waterLayer,buildings,trees] = sector.layers;
+  assert.equal(cover.complete,true);
+  assert.equal(cover.map.rgba.length,64*64*4);
+  assert.deepEqual(Array.from(cover.map.rgba.slice(0,3)),[69,100,111], 'the north row represents the water polygon');
+  assert.ok(roads.positions.some((v,i)=>i%3===1 && v>35),'the shared elevated deck remains above the raw ground');
+  assert.ok(waterLayer.uvs.every((v,i)=>i%2===0 || v<=.25));
+  for (let i=0; i<buildings.uvs.length; i+=2) assert.deepEqual(buildings.uvs.slice(i,i+2),buildings.uvs.slice(0,2));
+  assert.ok(trees.positions.length>0);
+  assert.ok(trees.positions[1]+2<trees.positions[10], 'the preview crown has a trunk down to the ground');
+  for(let i=0;i<40;i+=2)assert.deepEqual(trees.uvs.slice(i,i+2),trees.uvs.slice(0,2));
+  for (const layer of sector.layers) {
+    assert.ok(layer.positions.every(Number.isFinite));
+    assert.ok(layer.normals.every(Number.isFinite));
+    assert.ok(layer.indices.every(i => i < layer.positions.length/3));
+    assert.equal(layer.colors.length,layer.positions.length);
+  }
+  const transfer = sceneryTransfer([sector]);
+  assert.equal(transfer.length,new Set(transfer).size);
+  assert.ok(transfer.reduce((sum,buffer)=>sum+buffer.byteLength,0)<1024**2);
+  const copy = structuredClone(sector,{transfer});
+  assert.ok(copy.layers.every(layer=>layer.positions.byteLength>0));
+  assert.ok(relief[0].positions.byteLength>0,'moving scenery buffers does not detach the relief');
+});
+
+test('sectors without DEM and tunnels without supported profiles emit no route', () => {
+  const tunnel = roadTile([{attributes:{...ground,structure:'tunnel'},lines:[[[0,3000],[extent,3000]]]}]);
+  assert.deepEqual(buildSceneryPreview({tiles:[tunnel],relief:[],revision:'fixture'}),[]);
+  assert.deepEqual(buildSceneryPreview({tiles:[tunnel],relief,revision:'fixture'}),[]);
+});
+
+test('dense blocks tint only adjacent unknown ground, preserving mapped wood and remote ground', () => {
+  const buildings=Array.from({length:6},(_,i)=>{
+    const west=.47+(i%3)*.021,north=.46+Math.floor(i/3)*.026;
+    return {id:`house-${i}`,sourceKey:'fixture',outer:rectangle(west,north,west+.016,north+.018).map(ll),
+      holes:[],heightMeters:8,levels:2,kind:'residential'};
+  });
+  const pixel=(map,x,y)=>Array.from(map.rgba.slice((y*map.size+x)*4,(y*map.size+x)*4+3));
+  const [sector]=buildSceneryPreview({tiles:[roadTile([],buildings)],relief,revision:'fixture'});
+  assert.ok(pixel(sector.layers[0].map,31,31)[0]>115);
+  assert.deepEqual(pixel(sector.layers[0].map,60,60),[115,120,80]);
+  const [surveyed]=buildSceneryPreview({tiles:[{...tile,features:[],buildings}],relief,revision:'fixture'});
+  assert.deepEqual(pixel(surveyed.layers[0].map,31,31),[78,101,65]);
+});

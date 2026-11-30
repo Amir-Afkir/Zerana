@@ -77,6 +77,8 @@ async def run(base):
                         unexpected.append('credential-fingerprint');await route.abort();return
                     await route.continue_();return
                 try:
+                    if flags.get('hold_eiffel'):
+                        await asyncio.wait_for(gate.wait(),30)
                     if vector and flags['blocked']:
                         blocked.set();await asyncio.wait_for(gate.wait(),30)
                     if parts.path.endswith('.json'):
@@ -174,8 +176,68 @@ async def run(base):
             await page.screenshot(path=str(OUTPUT/f'{name}.png'))
             return pixels
         try:
+            if not LIVE:
+                landmark_page=await context.new_page()
+                landmark_page.on('pageerror',lambda e:errors.append(str(type(e).__name__)))
+                # Before provider responses the only mesh in this viewport is the landmark.
+                await landmark_page.add_init_script('''{
+                  const gl=WebGL2RenderingContext.prototype,draw=gl.drawArrays;
+                  gl.drawArrays=function(mode,start,count){
+                    const result=draw.call(this,mode,start,count);
+                    if(mode===this.TRIANGLES&&count>1000)window.landmarkDrawn=true;
+                    return result;
+                  };
+                  const post=Worker.prototype.postMessage;
+                  Worker.prototype.postMessage=function(message,...options){
+                    if(message.kind==='build'&&message.job.hydro&&
+                      (window.failHydroStage==='spawn'&&message.ticket.revision<0||
+                       window.failHydroStage==='stream'&&message.ticket.revision>0)){
+                      window.clearanceInjected++;
+                      queueMicrotask(()=>this.dispatchEvent(new MessageEvent('message',{data:{
+                        kind:'error',ticket:message.ticket,code:'HYDRO_CLEARANCE_LIMIT',attempts:0,
+                      }})));
+                    }else post.call(this,message,...options);
+                  };
+                }''')
+                flags['hold_eiffel']=True
+                gate.clear()
+                try:
+                    paris=query(urlsplit(base)._replace(query='').geturl(),source='mapbox',lon='2.2945',lat='48.8585',view='map')
+                    await landmark_page.goto(paris,wait_until='domcontentloaded')
+                    await landmark_page.wait_for_function("window.landmarkDrawn && document.querySelector('#source-badge').textContent==='Tour Eiffel · chargement Mapbox'")
+                    assert not await landmark_page.get_attribute('body','data-ready')
+                    assert await landmark_page.input_value('#place')=='custom'
+                    assert await landmark_page.input_value('#longitude')=='2.2945'
+                    assert await landmark_page.input_value('#latitude')=='48.8585'
+                finally:
+                    flags['hold_eiffel']=False
+                    gate.set()
+                await landmark_page.wait_for_function("window.__ZERANA_TERRAIN_DEBUG__?.providerReport?.hydro && document.querySelector('#source-badge').textContent.startsWith('Tour Eiffel · MAPBOX')",timeout=90000)
+                assert await landmark_page.get_attribute('#map-aerial','aria-pressed')=='true'
+                report['checks'].append('eiffel-coordinate-link-draws-before-provider-and-keeps-real-terrain-in-aerial-view')
+                for stage in ['spawn','stream']:
+                    before=await landmark_page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.revision')
+                    await landmark_page.evaluate('stage=>{window.failHydroStage=stage;window.clearanceInjected=0;}',stage)
+                    await landmark_page.fill('#address-query','5 avenue Anatole France, Champ de Mars, 75007 Paris')
+                    await landmark_page.click('#address-submit')
+                    await landmark_page.get_by_role('button',name='Paris · Tour Eiffel').click()
+                    await landmark_page.wait_for_function('''before=>{
+                      const terrain=window.__ZERANA_TERRAIN_DEBUG__,stream=window.__ZERANA_STREAM_DEBUG__;
+                      const error=document.querySelector('#status.error');if(error)throw Error(error.textContent);
+                      return terrain?.revision>before&&terrain.providerReport?.hydroFallback==='HYDRO_CLEARANCE_LIMIT'&&
+                        stream?.source==='mapbox'&&stream.active&&!stream.waitingForWindow&&stream.shownKeys.length===25;
+                    }''',arg=before,timeout=120000)
+                    assert await landmark_page.evaluate('window.clearanceInjected>0 && !window.__ZERANA_HYDRO_DEBUG__.active')
+                    assert await landmark_page.inner_text('#source-badge')=='Tour Eiffel · MAPBOX · RELIEF BRUT'
+                    assert await landmark_page.locator('#offline-landmark').is_hidden()
+                    assert await landmark_page.input_value('#longitude')=='2.2945'
+                    assert await landmark_page.input_value('#latitude')=='48.8585'
+                    assert await landmark_page.get_attribute('#map-aerial','aria-pressed')=='true'
+                    report['checks'].append(f'eiffel-address-recovers-from-{stage}-clearance-with-25-mapbox-cells')
+                await landmark_page.close()
             # Same Seine regression point as PR15. Additional fixed probes are
             # reported even if dry; dry probes NEVER count as successful water.
+            probe_vector_start=len(vectors)
             probes=[('seine',2.351,48.854)] if LIVE else [('fixture',2.351,48.854)]
             if LIVE:probes += [('lac_daumesnil',2.4152,48.8289),('canal',2.3650,48.8746),('cote_marseille',5.3715,43.295)]
             for name,lon,lat in probes:
@@ -220,7 +282,7 @@ async def run(base):
                     report['checks'].append(name+'-two-sided-elevation-bounds-and-human-camera')
             assert report['probes'][0]['waterPresent'], 'Seine regression must contain visible water'
             if not LIVE:
-                paths=[s for s in vectors if s.endswith('.pbf')];assert len(paths)==len(set(paths))
+                paths=[s for s in vectors[probe_vector_start:] if s.endswith('.pbf')];assert len(paths)==len(set(paths))
                 report['checks'].append('one-vector-snapshot-shared-by-ground-roads-water-and-environment')
                 expected=window_signature(report['probes'][0]['state'])
                 await page.goto(query(base,source='mapbox',hydro='1',lon='2.351',lat='48.854'),wait_until='domcontentloaded')

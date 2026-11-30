@@ -1,0 +1,28 @@
+# Sources des matériaux et modèles
+
+Les ressources suivantes sont distribuées par Poly Haven sous [CC0](https://polyhaven.com/license).
+
+- [White Plaster 02](https://polyhaven.com/a/white_plaster_02) — Rob Tuytel
+- [White Sandstone Bricks](https://polyhaven.com/a/white_sandstone_bricks) — Rob Tuytel
+- [Roof Tiles](https://polyhaven.com/a/roof_tiles) — Stephan Seeliger
+- [Gravel Floor](https://polyhaven.com/a/gravel_floor) — Jenelle van Heerden, Matterfield
+- [Red Brick 03](https://polyhaven.com/a/red_brick_03) — Rob Tuytel
+- [Roof Slates 02](https://polyhaven.com/a/roof_slates_02) — Rob Tuytel
+- [Concrete Floor 02](https://polyhaven.com/a/concrete_floor_02) — Rob Tuytel
+- [Asphalt 04](https://polyhaven.com/a/asphalt_04) — Jenelle van Heerden, Sergej Majboroda
+- [Leafy Grass](https://polyhaven.com/a/leafy_grass) — Charlotte Baglioni
+- [Cobblestone Square](https://polyhaven.com/a/cobblestone_square) — Rob Tuytel
+- [Sand 02](https://polyhaven.com/a/sand_02) — Charlotte Baglioni
+- [Forest Floor](https://polyhaven.com/a/forest_floor) — eye-candy.xyz
+- [Fern 02](https://polyhaven.com/a/fern_02) — Rob Tuytel et Rico Cilliers. Les quatre spécimens partagent un atlas.
+- [Island Tree 01](https://polyhaven.com/a/island_tree_01) — Rob Tuytel et Rico Cilliers. Huit vues latérales et une vue aérienne servent aux arbres lointains. Un recadrage du scan d’écorce (`woodland-bark.webp`) habille les troncs et les branches des arbres 3D proches.
+- [Tree Small 02](https://polyhaven.com/a/tree_small_02) — Rico Cilliers
+- [Shrub 01](https://polyhaven.com/a/shrub_01) — Rico Cilliers
+- [Painted Wooden Bench](https://polyhaven.com/a/painted_wooden_bench) — Kirill Sannikov
+- [Kloofendal 48d Partly Cloudy Pure Sky](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky)
+
+Les douze premières ressources composent les couches de couleur, de normale et de rugosité de `street-materials.webp`. L’arbre, le buisson et la fougère sont précalculés en trois projections de trois tranches. Le buisson regroupe plusieurs tiges du modèle Shrub 01. Le banc embarque ses textures réduites dans le GLB. Le ciel est une conversion du panorama HDR en WebP.
+
+Le fichier `biome-materials.webp` contient trois surfaces CC0, chargées à la première cellule concernée. La neige utilise la couleur, la normale OpenGL et la rugosité de [Snow 010 A](https://ambientcg.com/view?id=Snow010A) par ambientCG. Le littoral utilise [Coast Sand Rocks 02](https://polyhaven.com/a/coast_sand_rocks_02) et les parois rocheuses [Aerial Rocks 02](https://polyhaven.com/a/aerial_rocks_02) de Poly Haven. Les deux surfaces rocheuses utilisent la rugosité du scan et une normale de détail dérivée localement de la luminance. Versions sources obtenues dans les miroirs [Claude of Tanks](https://github.com/Kevin-Liu-01/Claude-of-Tanks/tree/main/public/textures/terrain/512) et [game-visual-assets](https://github.com/OmniTender-Systems/game-visual-assets/tree/main/vendor/polyhaven).
+
+Le fichier `urban-facade.webp` rassemble trois projections orthographiques des modules de [Modular Urban Apartments Facade](https://polyhaven.com/a/modular_urban_apartments_facade) de James Ray Cock (CC0). De gauche à droite, `window_centered_small_03`, `door_centered_large_01` et `cornice_standard_standard_01`. Les projections utilisent les UV et les couleurs d'origine. La fenêtre provient de la [copie modulaire de Job or Not Job](https://github.com/1122414/job-or-not-job/blob/038c9c77f0a7d2e75ef85b58a71f5e3550a71039/assets/city_architecture/centered_small_03.res). La porte, la corniche et les textures proviennent du [kit glTF optimisé de Headshotz](https://github.com/jdubb357/headshotz/blob/725947fa2a9917f30fd4e5c875b81a1ff2e0a839/assets/models/buildings/facade_kit.glb).

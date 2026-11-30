@@ -15,6 +15,7 @@ import { geodeticRadians } from '../dist/geo/geodetic.js';
 import { unprojectMercator } from '../dist/geo/mercator.js';
 import { meters } from '../dist/geo/units.js';
 import { threeLocalToEcef } from '../dist/geo/three-frame.js';
+import { MAKKAH_CLOCK_SITE, MAKKAH_HARAM, MAKKAH_HARAM_SITE, siteLocal, siteMercator } from '../dist/generation/landmarks/catalog.js';
 const props = p => normalizeMapboxRoad({class:'street',type:'residential',structure:'none',layer:0,oneway:'false',surface:'paved',...p});
 const tile=(lines,options={})=>({providerId:'fixture',version:'1',digest:'0'.repeat(64),z:16,x:32768,y:32768,extent:4096,
  features:[{attributes:props(options.props),lines}],...options});
@@ -97,6 +98,44 @@ test('ground crossings do not modify cartographic topology',()=>{
  const g=graph([[[0,1024],[4096,1024]],[[1024,0],[1024,4096]]]);
  const before=JSON.stringify(g,(_,v)=>typeof v==='bigint'?String(v):v);buildRoadSurface(g,terrain());
  assert.equal(JSON.stringify(g,(_,v)=>typeof v==='bigint'?String(v):v),before);assert.equal(g.nodes.length,4);
+});
+
+function roadThroughLandmark(site,start,end,crossings=[]) {
+ const path=[start,end].map(([x,z])=>siteMercator(site,x,z));
+ const tilesAt=level=>{
+  const n=2**level, result=[];
+  const xs=path.map(p=>Math.floor(p.u*n)),ys=path.map(p=>Math.floor(p.v*n));
+  for(let x=Math.min(...xs);x<=Math.max(...xs);x++)for(let y=Math.min(...ys);y<=Math.max(...ys);y++)result.push([x,y]);
+  return result;
+ };
+ const graph=buildRoadGraph(tilesAt(16).map(([x,y])=>tile([path.map(({u,v})=>
+  [Math.round((u*2**16-x)*4096),Math.round((v*2**16-y)*4096)])],{x,y})));
+ const detail={streetDetails:true,crossingPoints:crossings.map(([x,z])=>siteMercator(site,x,z))};
+ return tilesAt(19).map(([x,y])=>{
+  const t=terrain(x,y,19,32), preview={...t,altitudeAuthority:'preview-only',verticalReference:'UNRESOLVED_DATUM_PREVIEW'};
+  return {before:buildRoadSurface(graph,t,undefined,detail),after:buildRoadSurface(graph,preview,undefined,detail),local:(packet,i)=>
+   siteLocal(site,(x+packet.uvs[i*2])/2**19,(y+1-packet.uvs[i*2+1])/2**19)};
+ });
+}
+
+test('generic street, curb and paint stop at the Haram apron while the exterior survives',()=>{
+ const {gate,apron}=MAKKAH_HARAM, south=apron[3];
+ const patches=roadThroughLandmark(MAKKAH_HARAM_SITE,[gate.x,south-24],[gate.x,south+24],[[gate.x,south-10],[gate.x,south+10]]);
+ const roadVertices=(kind,index)=>patches.flatMap(p=>Array.from(p[kind][index],i=>p.local(p[kind],i)));
+ assert.ok(roadVertices('before','indices').some(([,z])=>z<south-10));
+ const exterior=roadVertices('after','indices'), curbs=roadVertices('after','walkableIndices');
+ assert.ok(exterior.some(([,z])=>z>south+10));
+ assert.ok(curbs.length>0,'the exterior curb still has a collider');
+ assert.ok([...exterior,...curbs].every(([,z])=>z>=south-.001));
+ const paint=patches.flatMap(({after,local})=>Array.from(after.indices).filter(i=>after.paintCoordinates[i*3+2]===4).map(i=>local(after,i)));
+ assert.ok(paint.length>0&&paint.every(([,z])=>z>=south-.001));
+});
+
+test('road surface survives the actual gap between Abraj towers',()=>{
+ const patches=roadThroughLandmark(MAKKAH_CLOCK_SITE,[20,0],[72,0]);
+ const exterior=patches.flatMap(({after,local})=>Array.from(after.indices,i=>local(after,i)));
+ assert.ok(exterior.some(([x])=>x>40&&x<50));
+ assert.ok(exterior.every(([x])=>x>=37-.001&&x<=53+.001));
 });
 test('input arrival order does not change surface byte buffers',()=>{
  const t=terrain(),a=tile([[[0,1024],[1024,1024],[4096,1024]],[[1024,0],[1024,1024],[1024,4096]]]);

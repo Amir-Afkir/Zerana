@@ -1,3 +1,4 @@
+import { LANDMARKS, siteLocal } from '../../src/generation/landmarks/catalog.ts';
 import { VectorTile } from '@mapbox/vector-tile';
 import Pbf from 'pbf';
 import { decodeRoadLayer, MAX_MVT_BYTES } from '../roads/mvt-roads.mjs';
@@ -6,9 +7,51 @@ import { ENV_LAYERS, ENV_LIMITS as L } from '../../src/generation/environment/mo
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { decodeBuildingLayer } from '../buildings/mapbox-buildings.mjs';
 
+// Buffered point labels can represent a neighbouring cell. Use global coordinates for identity.
+function mappedSigns(tile, id) {
+  const features = [];
+  for (const name of ['transit_stop_label','poi_label']) {
+    const layer=tile.layers[name];
+    if (!layer || layer.length>4096 || !(layer.extent>0 && layer.extent<=65536)) continue;
+    const scale=2**id.z, span=layer.extent;
+    for (let i=0;i<layer.length && features.length<256;i++) {
+      try {
+        const f=layer.feature(i), p=f.properties;
+        if (f.type!==1) continue;
+        const kind=name==='transit_stop_label' && p.mode==='bus' ? 'bus_stop' :
+          name==='poi_label' && (p.maki==='monument' || ['Memorial','Monument'].includes(p.type)) ? 'memorial' : null;
+        if (!kind) continue;
+        const reader=f._pbf;
+        reader.pos=f._geometry;
+        const end=reader.readVarint()+reader.pos;
+        if (end>reader.length || reader.readVarint()!==9) continue;
+        const x=reader.readSVarint(), y=reader.readSVarint();
+        if (reader.pos!==end || x < -span || y < -span || x>2*span || y>2*span) continue;
+        const u=(id.x+x/span)/scale,v=(id.y+y/span)/scale;
+        const label=typeof p.name==='string'?p.name.trim().slice(0,96):'';
+        if(kind==='memorial' && LANDMARKS.some(site=>{
+          if(Math.abs(site.u-u)>.000012 || Math.abs(site.v-v)>.000012)return false;
+          const [east,south]=siteLocal(site,u,v);
+          return Math.abs(east)<site.width*.55 && Math.abs(south)<site.depth*.55 &&
+            (p.wikidata===site.id || /eiffel|colosse|colosseo|colisée|pyramid|piramid|هرم/i.test(label));
+        }))continue;
+        const direction=String(p.direction??'').slice(0,24);
+        // Multiple routes can label one physical stop. Opposite platforms keep their own poles.
+        const duplicate=features.find(item=>item.kind===kind && item.direction===direction &&
+          !(item.label && label && item.label!==label) && Math.hypot((item.coordinates[0][0]-u)*scale*span,
+            (item.coordinates[0][1]-v)*scale*span)<12);
+        if (duplicate) { if (!duplicate.label) duplicate.label=label; continue; }
+        features.push({kind,label,direction,id:[kind,id.z,(id.x*span+x+scale*span)%(scale*span),id.y*span+y,direction].join('/'),coordinates:[[u,v]]});
+      } catch { /* Ignore one malformed optional point. */ }
+    }
+  }
+  return features;
+}
+
 function decodeStreetStructure(tile,id){
   const layer=tile.layers.structure;
-  const result={crossings:[],dressingFeatures:[],structureBytes:0};
+  const signs=mappedSigns(tile,id);
+  const result={crossings:[],dressingFeatures:signs,structureBytes:signs.length*768};
   if(!layer||![1,2].includes(layer.version)||!Number.isInteger(layer.extent)||layer.extent<1||
     layer.extent>L.maxTileExtent||layer.length>4096)return result;
   const extent=layer.extent,n=2**id.z;
@@ -16,13 +59,15 @@ function decodeStreetStructure(tile,id){
   let used=0;
   for(let index=0;index<layer.length&&used<8192;index++){
     try{
-      const feature=layer.feature(index),kind=feature.properties.class;
-      if(!((feature.type===1&&kind==='crosswalk')||(feature.type===2&&kind==='hedge')))continue;
-      if(kind==='hedge'){
+      const feature=layer.feature(index),props=feature.properties;
+      const boundary=props.class==='fence' || props.type==='fence';
+      const kind=boundary?(props.material==='wood' || props.fence_type==='wood'?'wood_fence':'fence'):props.class;
+      if(!((feature.type===1&&kind==='crosswalk')||(feature.type===2&&(kind==='hedge'||boundary))))continue;
+      if(kind==='hedge'||boundary){
         const path=environmentPaths(feature,8192-used);
         used+=path.points;
         for(const points of path.paths){
-          result.dressingFeatures.push({kind,id:`mapbox/hedge/${id.z}/${id.x}/${id.y}/${index}/${result.dressingFeatures.length}`,
+          result.dressingFeatures.push({kind,id:`mapbox/${kind}/${id.z}/${id.x}/${id.y}/${index}/${result.dressingFeatures.length}`,
             coordinates:points.map(coordinate)});
         }
         continue;
@@ -43,7 +88,7 @@ function decodeStreetStructure(tile,id){
       if(p.pos===end)result.crossings.push(...points);
     }catch{/* Skip a corrupt optional structure without rejecting the road. */}
   }
-  result.structureBytes=used*128+result.dressingFeatures.length*256+256;
+  result.structureBytes+=used*128+result.dressingFeatures.length*256+256;
   return result;
 }
 

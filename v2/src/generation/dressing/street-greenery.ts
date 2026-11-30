@@ -1,6 +1,9 @@
 import { DISTRICT_GRID } from '../buildings/synthetic.js';
 import { buildingSeed } from '../buildings/model.js';
+import { haramPavingAt, makkahClockBaseAt } from '../landmarks/catalog.js';
 import type { BuildingPacket, BuildingVertex } from '../buildings/model.js';
+import { parcelFrame } from '../environment/parcel.js';
+import { sportCourtFrame, sportForPitch } from '../environment/sport-court.js';
 import { environmentAt } from '../environment/kernel.js';
 import type { EnvironmentCell } from '../environment/kernel.js';
 import { LAND_SURFACE_IDS } from '../environment/land-cover.js';
@@ -28,18 +31,24 @@ export interface StreetTree extends DressingItem {
   readonly heightMeters: number;
   readonly radiusMeters: number;
   readonly leafTint: number;
-  readonly variant?: 'street' | 'woodland' | 'scrub';
+  readonly variant?: 'street' | 'woodland' | 'scrub' | 'orchard' | 'conifer';
+}
+export interface ForestFern extends DressingItem {
+  readonly heightMeters: number;
+  readonly radiusMeters: number;
 }
 export type StreetLamp = DressingItem;
-const FURNITURE_KINDS = ['hedge', 'bench', 'bin', 'bollard', 'bus_shelter'] as const;
+const FURNITURE_KINDS = ['hedge', 'bench', 'bin', 'bollard', 'bus_shelter', 'bus_stop', 'memorial', 'fence', 'wood_fence', 'stump', 'boulder', 'vine', 'soccer_goal', 'basket', 'swing'] as const;
 type FurnitureKind = typeof FURNITURE_KINDS[number];
 export interface StreetFurnishing extends DressingItem {
+  readonly label?: string;
   readonly kind: FurnitureKind;
   readonly heightMeters: number;
   readonly widthMeters: number;
   readonly lengthMeters: number;
 }
 export interface StreetDressingFeature {
+  readonly label?: string;
   readonly id: string;
   readonly kind: 'tree' | 'tree_row' | 'lamp' | FurnitureKind;
   readonly coordinates: readonly MapPoint[];
@@ -64,6 +73,7 @@ export interface StreetDressingPacket {
   readonly cellKey: string;
   readonly terrainSourceId: string;
   readonly trees: readonly StreetTree[];
+  readonly ferns?: readonly ForestFern[];
   readonly lamps: readonly StreetLamp[];
   readonly furnishings: readonly StreetFurnishing[];
 }
@@ -173,16 +183,20 @@ export function districtStreetDressing(terrain: TerrainCellPacket, buildings: Bu
 }
 
 export const STREET_DRESSING_LIMITS = Object.freeze({
-  trees: 96, lamps: 48, furnishings: 96, sourceFeatures: 2048, sourcePathPoints: 4096, packetBytes: 128 * 1024,
+  trees: 96, ferns: 72, lamps: 48, furnishings: 96, sourceFeatures: 2048, sourcePathPoints: 4096, packetBytes: 128 * 1024,
 });
 
 const TREE_GRID = 2 ** 21;
+const WOODLAND_STAND_GRID = TREE_GRID / 4;
 const LAMP_GRID = 2 ** 20;
 const LAMP_ROADS = new Set(['STREET', 'TERTIARY', 'SECONDARY']);
 const PARK_PATHS = new Set(['FOOTWAY', 'PEDESTRIAN', 'CYCLEWAY']);
 const HARD_GROUND = new Set<number>([LAND_SURFACE_IDS.ASPHALT,LAND_SURFACE_IDS.CONCRETE,LAND_SURFACE_IDS.PAVERS,LAND_SURFACE_IDS.GRAVEL]);
 const BLOCKED_USES = new Set(['AGRICULTURE', 'AIRPORT', 'PARKING', 'SPORT']);
 const FURNITURE_SIZE: Readonly<Record<FurnitureKind, readonly [number, number, number]>> = {
+  fence:[1.05,.1,1.7], wood_fence:[1.14,.1,1.7], stump:[.42,.64,.66], boulder:[.55,1.35,1.1],
+  bus_stop:[2.55,.40,.18], memorial:[1.9,1.15,1.15], vine:[1.25,.72,2.8],
+  soccer_goal:[2.05,3.9,1.1], basket:[3.75,1.45,1.15], swing:[2.3,2.1,1.6],
   hedge: [1.15, .75, 1.25], bench: [.85, .55, 1.55], bin: [.82, .45, .45],
   bollard: [.78, .18, .18], bus_shelter: [2.35, 1.25, 2.8],
 };
@@ -193,8 +207,8 @@ function packetCellKey(terrain: TerrainCellPacket): string {
 }
 
 export function streetDressingPacketBytes(packet: StreetDressingPacket): number {
-  return 512 + [...packet.trees, ...packet.lamps, ...packet.furnishings]
-    .reduce((bytes, item) => bytes + 144 + item.id.length * 2, 0);
+  return 512 + [...packet.trees, ...packet.lamps, ...packet.furnishings, ...(packet.ferns ?? [])]
+    .reduce((bytes, item) => bytes + 144 + item.id.length * 2 + ((item as StreetFurnishing).label?.length ?? 0)*2, 0);
 }
 
 export function validateStreetDressingPacket(packet: StreetDressingPacket, terrain: TerrainCellPacket): void {
@@ -214,13 +228,16 @@ export function validateStreetDressingPacket(packet: StreetDressingPacket, terra
     }
   };
   items(packet.trees, STREET_DRESSING_LIMITS.trees);
+  items(packet.ferns ?? [], STREET_DRESSING_LIMITS.ferns);
+  for (const plant of packet.ferns ?? []) if (!range(plant.heightMeters,.18,1) || !range(plant.radiusMeters,.2,1.3)) fail();
   items(packet.lamps, STREET_DRESSING_LIMITS.lamps);
   items(packet.furnishings, STREET_DRESSING_LIMITS.furnishings);
   for (const tree of packet.trees) if (!range(tree.heightMeters, .8, 45) || !range(tree.radiusMeters, .3, 9)
     || !Number.isInteger(tree.leafTint) || !range(tree.leafTint, 0, 4)
-    || !['street', 'woodland', 'scrub'].includes(tree.variant ?? '')) fail();
-  for (const item of packet.furnishings) if (!FURNITURE_KINDS.includes(item.kind)
-    || !range(item.heightMeters, .15, 4) || !range(item.widthMeters, .08, 4) || !range(item.lengthMeters, .08, 4)) fail();
+    || !['street', 'woodland', 'scrub', 'orchard','conifer'].includes(tree.variant ?? '')) fail();
+  for (const item of packet.furnishings) if ((item.label!==undefined && (typeof item.label!=='string' || item.label.length>96)) || !FURNITURE_KINDS.includes(item.kind)
+    || !range(item.heightMeters, .15, 4) || !range(item.widthMeters, .08, item.kind==='soccer_goal'?7.32:4)
+    || !range(item.lengthMeters, .08, 4)) fail();
   if (streetDressingPacketBytes(packet) > STREET_DRESSING_LIMITS.packetBytes) fail();
 }
 
@@ -267,6 +284,19 @@ function parameterRange(a: number, b: number, min: number, max: number): readonl
 }
 
 const random = (seed: number) => seed / 2 ** 32;
+function woodlandStand([u, v]: MapPoint): number {
+  const x = u * WOODLAND_STAND_GRID, y = v * WOODLAND_STAND_GRID;
+  const col = Math.floor(x), row = Math.floor(y);
+  const smooth = (t: number) => t * t * (3 - 2 * t);
+  const tx = smooth(x - col), ty = smooth(y - row);
+  const sample = (dx: number, dy: number) => {
+    const column = (col + dx + WOODLAND_STAND_GRID) % WOODLAND_STAND_GRID;
+    return random(buildingSeed(`woodland-stand/${column}/${row + dy}`));
+  };
+  return (sample(0, 0) * (1 - tx) + sample(1, 0) * tx) * (1 - ty) +
+    (sample(0, 1) * (1 - tx) + sample(1, 1) * tx) * ty;
+}
+
 const exact = ([u, v]: MapPoint) => ({
   u: fraction(Math.round(u * SAMPLE_SCALE), SAMPLE_SCALE),
   v: fraction(Math.round(v * SAMPLE_SCALE), SAMPLE_SCALE),
@@ -313,8 +343,9 @@ function groundQuery(terrain: TerrainCellPacket): (point: MapPoint) => Point | u
 export function realStreetDressing(terrain: TerrainCellPacket, buildings: BuildingPacket | null,
   options: StreetDressingOptions = {}): StreetDressingPacket {
   const trees: StreetTree[] = [], lamps: StreetLamp[] = [], furnishings: StreetFurnishing[] = [];
+  const ferns: ForestFern[] = [];
   const packet: StreetDressingPacket = { schema: 'street-dressing-v1', cellKey: packetCellKey(terrain),
-    terrainSourceId: terrain.sourceId, trees, lamps, furnishings };
+    terrainSourceId: terrain.sourceId, trees, lamps, furnishings, ferns };
   if (terrain.id.level < 16) return packet;
   const n = 2 ** terrain.id.level;
   const west = terrain.id.x / n, east = (terrain.id.x + 1) / n;
@@ -324,17 +355,26 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   const owned = ([u, v]: MapPoint): boolean => u >= west && u < east && v >= north && (v < south || v === 1 && south === 1);
   const environment = options.environment?.cellKey === packet.cellKey ? options.environment : undefined;
   const material = options.landCover?.cellKey === packet.cellKey ? options.landCover : undefined;
-  const paved = ([u,v]: MapPoint): boolean => {
-    if (!material || !owned([u,v])) return false;
+  const materialAt = ([u,v]: MapPoint) => {
+    if (!material || !owned([u,v])) return undefined;
     const col=Math.floor((u*n-terrain.id.x)*material.size);
     const row=Math.min(material.size-1,Math.floor((v*n-terrain.id.y)*material.size));
-    return HARD_GROUND.has(material.materialIds[(material.size-1-row)*material.size+col]!);
+    return material.materialIds[(material.size-1-row)*material.size+col];
   };
+  const paved = (p: MapPoint) => HARD_GROUND.has(materialAt(p) ?? 0);
   const areaFeatures = environment?.fragments.filter(({ shape }) => shape.geometry === 'polygon'
     && (shape.attributes.cover !== 'UNKNOWN' || shape.attributes.water !== 'UNKNOWN'
       || shape.attributes.wetland || shape.attributes.use !== 'UNKNOWN'));
   const land = environment && { ...environment, fragments: areaFeatures! };
   const classifications = (point: MapPoint) => land ? environmentAt(land, exact(point)) : [];
+  // Decorative candidates can be numerous. Convert tile coordinates once instead of
+  // multiplying rational numbers for every leaf and every edge of the same wood.
+  const areas = (areaFeatures ?? []).map(({shape,mask}) => ({
+    west:value(mask.west), east:value(mask.east), north:value(mask.north), south:value(mask.south),
+    key:shape.key, attrs:shape.attributes, polygons:shape.polygons.map(poly=>poly.map(ring=>ring.map(p=>[value(p.u),value(p.v)] as MapPoint))),
+  }));
+  const coverAt = (p:MapPoint) => areas.filter(a=>p[0]>=a.west && p[0]<a.east && p[1]>=a.north && p[1]<a.south
+    && a.polygons.some(poly=>poly[0] && pointInMapRing(p,poly[0]) && poly.slice(1).every(h=>!pointInMapRing(p,h)))).map(a=>a.attrs);
   const exclusions = options.exclusions?.map(surface => surfaceExclusion(terrain, surface)) ?? [];
   const sampleGround = groundQuery(terrain);
   const envelopes = buildings?.terrainSourceId === terrain.sourceId ? buildings.buildings : [];
@@ -345,8 +385,9 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
         return pointSegmentDistanceSquared(x, z, p[0], p[2], q[0], q[2]) <= radius ** 2;
       })))
     || exclusions.some(exclude => exclude([x, 0, z], radius));
-  const position = (point: MapPoint, radius: number): Point | undefined => {
-    if (!owned(point) || classifications(point).some(a => a.water === 'WATER_AREA')) return undefined;
+  const acceptsDressing = (point: MapPoint):boolean => owned(point)&&!haramPavingAt(...point)&&!makkahClockBaseAt(...point);
+  const position = (point: MapPoint, radius: number, checked = false): Point | undefined => {
+    if (!acceptsDressing(point) || !checked && classifications(point).some(a => a.water === 'WATER_AREA')) return undefined;
     const ground = sampleGround(point);
     return ground && !blocked(ground, radius) ? ground : undefined;
   };
@@ -355,15 +396,55 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     Math.min(max, Math.max(min, Number.isFinite(candidate) ? candidate! : fallback));
   const yaw = (bearing: number) => Math.atan2(Math.sin(bearing), Math.cos(bearing));
   const inReach = (a: Point, b: Point, metres: number) => Math.hypot(a[0] - b[0], a[2] - b[2]) < metres;
+  const [cellMx,cellMz]=metricAt([center,(north+south)/2]);
+  const covers = options.coverAreas?.map(({ cover, rings }) => ({ cover,
+    rings: rings.map(ring => ring.map(([u, v]) => [near(u), v] as const)),
+  })) ?? [];
+  const regionalAt = (p: MapPoint) => covers.filter(({rings}) => rings[0] && pointInMapRing(p, rings[0]) &&
+    rings.slice(1).every(hole => !pointInMapRing(p, hole))).map(area => area.cover);
+  const woodland = covers.filter(area => area.cover === 'WOOD');
+  const woodlandEdges: [number,number,number,number][]=[];
+  const addWoodlandEdge = (ring: readonly MapPoint[], sourceGrid?: number) => {
+    for(let i=0;i<ring.length && woodlandEdges.length<1024;i++){
+      const [a,b]=ring[i]!, [c,d]=ring[(i+1)%ring.length]!;
+      if(Math.max(a,c)<west-8/cellMx || Math.min(a,c)>east+8/cellMx ||
+        Math.max(b,d)<north-8/cellMz || Math.min(b,d)>south+8/cellMz)continue;
+      // Map tiles may split a continuous forest. Regional polygons keep their surveyed edges.
+      if(sourceGrid && (a===c && Number.isInteger(a*sourceGrid) || b===d && Number.isInteger(b*sourceGrid)))continue;
+      woodlandEdges.push([(a-west)*cellMx,(b-north)*cellMz,(c-west)*cellMx,(d-north)*cellMz]);
+    }
+  };
+  for (const area of woodland) for (const ring of area.rings) addWoodlandEdge(ring);
+  const sourceGrid = environment && 2 ** environment.sourceZoom;
+  for (const area of areas) if (area.attrs.cover === 'WOOD') {
+    for (const poly of area.polygons) for (const ring of poly) addWoodlandEdge(ring, sourceGrid);
+  }
+  const inWoodland = (point: MapPoint): boolean => {
+    if (!acceptsDressing(point)) return false;
+    const surface = materialAt(point);
+    if (surface !== undefined && surface !== LAND_SURFACE_IDS.WOOD) return false;
+    const attrs = coverAt(point);
+    if (attrs.some(a => a.water !== 'UNKNOWN' || a.wetland || BLOCKED_USES.has(a.use))) return false;
+    const regional = regionalAt(point);
+    return regional.length ? regional.every(cover => cover === 'WOOD') : attrs.some(a => a.cover === 'WOOD');
+  };
   const tree = (id: string, point: MapPoint, variant: NonNullable<StreetTree['variant']>, origin: Origin,
-    source?: StreetDressingFeature): void => {
+    source?: StreetDressingFeature, separation = origin === 'mapped' ? 1 : 4): void => {
     if (trees.length >= STREET_DRESSING_LIMITS.trees || ids.has(id) || origin==='inferred'&&paved(point)) return;
     const seed = buildingSeed(id), variation = random(buildingSeed(id + '/size'));
-    const height = variant === 'scrub' ? .9 + variation * 1.6 : variant === 'woodland' ? 8 + variation * 8 : 4.8 + variation * 3.2;
+    let height = variant === 'scrub' ? .9 + variation * 1.6 : variant === 'orchard' ? 2.8 + variation * 1.3 : 4.8 + variation * 3.2;
+    if (variant === 'woodland' || variant === 'conifer') {
+      const age = random(buildingSeed(id + '/age'));
+      height = age < .24 ? 3.8 + variation * 4.5 : age > .8 ? 19 + variation * 8 : 9 + variation * 9;
+      const x = (point[0] - west) * cellMx, z = (point[1] - north) * cellMz;
+      const edgeDistance = woodlandEdges.reduce((distance, [a,b,c,d]) =>
+        Math.min(distance, pointSegmentDistanceSquared(x,z,a,b,c,d)), 64);
+      height *= .66 + .34 * Math.sqrt(edgeDistance) / 8;
+    }
     const heightMeters = scalar(source?.heightMeters, height, .8, 45);
-    const radiusMeters = scalar(source?.radiusMeters, heightMeters * (variant === 'scrub' ? .55 : .26), .3, 9);
-    const ground = position(point, origin === 'mapped' ? Math.min(.55, radiusMeters) : Math.max(.55, radiusMeters * .65));
-    if (!ground || trees.some(t => inReach(ground, t.position, origin === 'mapped' ? 1 : 4))
+    const radiusMeters = scalar(source?.radiusMeters, heightMeters * (variant === 'scrub' ? .55 : variant==='orchard' ? .48 : variant === 'woodland' ? .36 : .26), .3, 9);
+    const ground = position(point, origin === 'mapped' ? Math.min(.55, radiusMeters) : Math.max(.55, radiusMeters * .65), origin === 'inferred');
+    if (!ground || trees.some(t => inReach(ground, t.position, separation))
       || lamps.some(lamp => inReach(ground, lamp.position, 1.7))
       || furnishings.some(item => inReach(ground,item.position,1.5))) return;
     trees.push({ id, position: ground, heightMeters, radiusMeters, bearingRad: random(seed) * 2 * Math.PI,
@@ -379,18 +460,52 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     ids.add(id);
   };
   const furnish = (id: string, point: MapPoint, kind: FurnitureKind, bearingRad: number,
-    source?: StreetDressingFeature, length?: number): void => {
+    source?: StreetDressingFeature, length?: number, courtScale?: number): void => {
     if (furnishings.length >= STREET_DRESSING_LIMITS.furnishings || ids.has(id)) return;
-    const [height, width, run] = FURNITURE_SIZE[kind];
+    const [baseHeight,baseWidth,baseRun]=FURNITURE_SIZE[kind];
+    const size=kind==='boulder'||kind==='stump' ? .65+random(buildingSeed(id+'/form'))*.7 : 1;
+    const height=courtScale===undefined?baseHeight*size:Math.max(1.6,2.44*Math.sqrt(courtScale));
+    const width=courtScale===undefined?baseWidth*size:Math.max(2.5,7.32*courtScale);
+    const run=baseRun*size;
     const heightMeters = scalar(source?.heightMeters, height, .15, 4);
-    const widthMeters = scalar(source?.radiusMeters === undefined ? undefined : source.radiusMeters * 2, width, .08, 4);
+    const widthMeters = scalar(source?.radiusMeters === undefined ? undefined : source.radiusMeters * 2, width, .08, kind==='soccer_goal'?7.32:4);
     const lengthMeters = scalar(length, run, .08, 4);
-    const ground = position(point, Math.hypot(widthMeters, lengthMeters) / 2);
+    const radius=Math.hypot(widthMeters,lengthMeters)/2;
+    let ground=position(point,radius,kind==='vine' && materialAt(point)===LAND_SURFACE_IDS.VINEYARD);
+    // Surveyed public fixtures often stand on a paved platform or square.
+    if (!ground && source && (kind==='bus_stop'||kind==='memorial') && acceptsDressing(point)
+      && !classifications(point).some(a=>a.water==='WATER_AREA')) {
+      const surface=sampleGround(point);
+      if (surface && !envelopes.some(b=>touchesRing(surface[0],surface[2],radius,b.outer))) ground=surface;
+    }
     if (!ground || (!source && (furnishings.some(item=>inReach(ground,item.position,2))
       || trees.some(tree=>inReach(ground,tree.position,1.5)) || lamps.some(item=>inReach(ground,item.position,1.5))))) return;
-    furnishings.push({ id, position: ground, kind, bearingRad, widthMeters, heightMeters, lengthMeters, origin: source?'mapped':'inferred' });
+    furnishings.push({ id, position: ground, kind, bearingRad, widthMeters, heightMeters, lengthMeters, ...(source?.label ? {label:source.label.slice(0,96)} : {}), origin: source?'mapped':'inferred' });
     ids.add(id);
   };
+
+  // Transit labels may sit on a road centreline. Pick the nearest kerb in metres
+  // before checking cell ownership, so the same stop survives a boundary crossing.
+  function busPosition(p:MapPoint):MapPoint {
+    if(p[0]<west-7/cellMx || p[0]>east+7/cellMx || p[1]<north-7/cellMz || p[1]>south+7/cellMz)return p;
+    let nearest=Infinity, result=p;
+    for(const edge of options.roadGraph?.edges??[]){
+      if(edge.attributes.structure!=='ground')continue;
+      const style=resolveRoadSurfaceStyle(edge.attributes);
+      if(!style || style.material!=='asphalt')continue;
+      const ax=(near(value(edge.a.u))-p[0])*cellMx,az=(value(edge.a.v)-p[1])*cellMz;
+      const bx=(near(value(edge.b.u))-p[0])*cellMx,bz=(value(edge.b.v)-p[1])*cellMz;
+      const dx=bx-ax,dz=bz-az,len=Math.hypot(dx,dz);
+      if(len<.1)continue;
+      const t=Math.max(0,Math.min(1,-(ax*dx+az*dz)/(len*len)));
+      const x=ax+t*dx,z=az+t*dz,dist=Math.hypot(x,z),margin=style.widthMeters*.5+.45;
+      if(dist>=margin || dist>=nearest)continue;
+      nearest=dist;
+      const side=x*dz-z*dx<0 ? -1 : 1;
+      result=[p[0]+(x-dz/len*margin*side)/cellMx,p[1]+(z+dx/len*margin*side)/cellMz];
+    }
+    return result;
+  }
 
   for (const feature of [...(options.features ?? [])].slice(0, STREET_DRESSING_LIMITS.sourceFeatures)
     .sort((a, b) => a.id.localeCompare(b.id))) {
@@ -399,15 +514,16 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
       || feature.coordinates.some(point => point.length !== 2 || !point.every(Number.isFinite))) continue;
     const bearing = yaw(scalar(feature.bearingRad, 0, -2 * Math.PI, 2 * Math.PI));
     const sourceId = ['mapped', feature.kind, feature.id].join('/');
-    if (feature.kind !== 'tree_row' && feature.kind !== 'hedge') {
+    const boundary=feature.kind==='hedge'||feature.kind==='fence'||feature.kind==='wood_fence';
+    if (feature.kind !== 'tree_row' && !boundary) {
       const first = feature.coordinates[0]!;
       const point: MapPoint = [near(first[0]), first[1]];
       if (feature.kind === 'tree') tree(sourceId, point, 'street', 'mapped', feature);
       else if (feature.kind === 'lamp') lamp(sourceId, point, bearing, 'mapped');
-      else if (FURNITURE_KINDS.includes(feature.kind)) furnish(sourceId, point, feature.kind, bearing, feature);
+      else if (FURNITURE_KINDS.includes(feature.kind)) furnish(sourceId, feature.kind==='bus_stop'?busPosition(point):point, feature.kind, bearing, feature);
       continue;
     }
-    const isHedge = feature.kind === 'hedge';
+
     for (let i = 1; i < feature.coordinates.length; i++) {
       const pa = feature.coordinates[i - 1]!, pb = feature.coordinates[i]!;
       const a: MapPoint = [near(pa[0]), pa[1]], b: MapPoint = [near(pb[0], a[0]), pb[1]];
@@ -419,20 +535,72 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
       const dx = b[0] - a[0], dz = b[1] - a[1];
       const metres = Math.hypot(dx * mx, dz * mz);
       if (metres < .08) continue;
-      const count = Math.ceil(metres / (isHedge ? 1.45 : 8));
+      const count = Math.ceil(metres / (boundary ? feature.kind==='hedge'?1.45:2.2 : 8));
       const angle = Math.atan2(dx * mx, dz * mz);
       for (let j = Math.floor(begin * count), stop = Math.min(count - 1, Math.floor(finish * count)); j <= stop; j++) {
-        if (isHedge ? furnishings.length >= STREET_DRESSING_LIMITS.furnishings : trees.length >= STREET_DRESSING_LIMITS.trees) break;
+        if (boundary ? furnishings.length >= STREET_DRESSING_LIMITS.furnishings : trees.length >= STREET_DRESSING_LIMITS.trees) break;
         const t = (j + .5) / count;
         const point: MapPoint = [a[0] + dx * t, a[1] + dz * t];
         const id = [sourceId, i, j].join('/');
-        if (isHedge) furnish(id, point, 'hedge', angle, feature, metres / count + .04);
+        if (boundary) furnish(id, point, feature.kind as FurnitureKind, angle, feature, metres / count + .04);
         else tree(id, point, 'street', 'mapped', feature);
       }
     }
   }
 
-  const [cellMx, cellMz] = metricAt([center, (north + south) / 2]);
+  // Use the source polygon rather than the cut cell outline to keep rows and goals aligned.
+  for (const area of areas) {
+    const type=area.attrs.sourceType;
+    const sport=sportForPitch(area.attrs.sourceClass,type);
+    if (!['vineyard','orchard','playground'].includes(type) && sport!=='football' && sport!=='basketball') continue;
+    for (const [index,rings] of area.polygons.entries()) {
+      const outer=rings[0];
+      if (!outer) continue;
+      const court=sport? sportCourtFrame(outer,sport) : null;
+      const frame=court?.frame??parcelFrame(outer);
+      if (!frame) continue;
+      const key='parcel/'+buildingSeed(area.key)+'/'+index;
+      const inside=(p:MapPoint)=> owned(p) && p[0]>=area.west && p[0]<area.east && p[1]>=area.north && p[1]<area.south
+        && pointInMapRing(p,outer) && !rings.slice(1).some(h=>pointInMapRing(p,h));
+      const midA=(frame.a0+frame.a1)/2, midB=(frame.b0+frame.b1)/2;
+      if (type==='vineyard' || type==='orchard') {
+        const vine=type==='vineyard', along=vine?3.15:6.4, across=vine?3.25:6.4;
+        const corners=([[west,north],[west,south],[east,north],[east,south]] as MapPoint[]).map(frame.project);
+        const startA=Math.floor((Math.max(frame.a0,Math.min(...corners.map(p=>p[0])))-frame.a0)/along);
+        const startB=Math.floor((Math.max(frame.b0,Math.min(...corners.map(p=>p[1])))-frame.b0)/across);
+        const endA=Math.ceil((Math.min(frame.a1,Math.max(...corners.map(p=>p[0])))-frame.a0)/along);
+        const endB=Math.ceil((Math.min(frame.b1,Math.max(...corners.map(p=>p[1])))-frame.b0)/across);
+        let attempts=0;
+        for (let row=startB;row<endB && attempts<768;row++) for (let col=startA;col<endA && attempts<768;col++) {
+          attempts++;
+          const a=frame.a0+(col+.5)*along,b=frame.b0+(row+.5)*across,p=frame.world(a,b);
+          if (!inside(p) || materialAt(p)!==(vine?LAND_SURFACE_IDS.VINEYARD:LAND_SURFACE_IDS.ORCHARD)) continue;
+          const id=key+'/'+row+'/'+col;
+          if (vine) {
+            if ([frame.world(a-1.4,b),frame.world(a+1.4,b)].every(q=>pointInMapRing(q,outer)&&!rings.slice(1).some(h=>pointInMapRing(q,h))))
+              furnish(id,p,'vine',frame.bearing);
+          } else tree(id,p,'orchard','inferred');
+        }
+      } else if (type==='playground') {
+        const p=frame.world(midA,midB);
+        if (inside(p)) furnish(key+'/swing',p,'swing',frame.bearing);
+      } else if (court) {
+        const football=sport==='football', kind=football?'soccer_goal':'basket';
+        const depth=football ? Math.max(1.1,1.9*court.scale) : FURNITURE_SIZE.basket[2];
+        const frontOffset=football ? .45*depth : .4*depth - 1.575*court.scale;
+        for (const [end,side] of [-1,1].entries()) {
+          const baseline = court.centreA + side*court.layout.length*.5*court.scale;
+          const id=key+'/'+end, bearing=yaw(frame.bearing+end*Math.PI);
+          for(const shift of [0,.45,.85]){
+            const spot=frame.world(baseline+side*(frontOffset-shift),court.centreB);
+            if(inside(spot))furnish(id,spot,kind,bearing,undefined,depth,football?court.scale:undefined);
+            if(ids.has(id))break;
+          }
+        }
+      }
+    }
+  }
+
   for (const edge of options.roadGraph?.edges ?? []) {
     if (edge.attributes.structure !== 'ground' || edge.attributes.access === 'restricted') continue;
     const street=LAMP_ROADS.has(edge.attributes.category)&&lamps.length<STREET_DRESSING_LIMITS.lamps;
@@ -472,10 +640,9 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     }
   }
 
-  const covers = options.coverAreas?.map(({ cover, rings }) => ({ cover,
-    rings: rings.map(ring => ring.map(([u, v]) => [near(u), v] as const)),
-  })) ?? [];
   if (land?.fragments.length || covers.length) {
+    const houses = envelopes.filter(b => b.kind === 'residential' && b.floors <= 2
+      && b.typology !== 'garage' && b.typology !== 'shed');
     const candidates: { point: MapPoint; id: string; priority: number }[] = [];
     for (let row = Math.floor(north * TREE_GRID); row < Math.ceil(south * TREE_GRID); row++) {
       for (let col = Math.floor(west * TREE_GRID); col < Math.ceil(east * TREE_GRID); col++) {
@@ -487,15 +654,61 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     }
     for (const { point, id, priority } of candidates.sort((a, b) => a.priority - b.priority)) {
       if (trees.length >= STREET_DRESSING_LIMITS.trees) break;
-      const attrs = classifications(point);
+      const attrs = coverAt(point);
       if (attrs.some(a => a.water !== 'UNKNOWN' || a.wetland || a.cover === 'CROPS' || BLOCKED_USES.has(a.use))) continue;
-      const regional = covers.filter(area => area.rings[0] && pointInMapRing(point, area.rings[0])
-        && !area.rings.slice(1).some(ring => pointInMapRing(point, ring))).map(area => area.cover);
+      const regional = regionalAt(point);
       const types = regional.length ? regional : attrs.map(a => a.cover);
-      if (types.includes('WOOD') && priority < .94) tree(id, point, 'woodland', 'inferred');
-      else if (types.includes('SCRUB') && priority < .54) tree(id, point, 'scrub', 'inferred');
+      if(types.includes('ROCK') && materialAt(point)===LAND_SURFACE_IDS.ROCK && priority<.17){
+        furnish(id+'/rock',point,'boulder',priority*31);
+      } else if (types.includes('WOOD') && priority<.08 && buildingSeed(id)%4===0) {
+        furnish(id+'/stump',point,'stump',priority*65);
+      } else if (types.includes('WOOD')) {
+        // The density field spans cells, leaving light gaps between stands within the mapped wood.
+        const density = Math.max(.12, Math.min(.96, (woodlandStand(point) - .12) * 1.9));
+        if (priority < density) tree(id,point,
+          attrs.some(a=>a.leafType==='needleleaved' || a.leafType==='mixed' && buildingSeed(id)%2===0 || ['coniferous','needleleaved','needleleaf'].includes(a.sourceType)) ? 'conifer' : 'woodland','inferred');
+      } else if (types.includes('SCRUB') && priority < .54) tree(id, point, 'scrub', 'inferred');
       else if ((types.includes('GRASS') || attrs.some(a => a.use === 'PARK')) && priority < .19) {
         tree(id, point, 'street', 'inferred');
+      } else if (houses.length && priority < .46 && attrs.some(a => a.use === 'RESIDENTIAL')
+        && attrs.every(a => a.use === 'RESIDENTIAL' || a.use === 'UNKNOWN')
+        && types.every(cover => cover === 'GRASS' || cover === 'UNKNOWN') && !paved(point)) {
+        const ground = sampleGround(point);
+        if (ground && houses.some(house => touchesRing(ground[0], ground[2], 12, house.outer))) {
+          tree(id, point, priority < .17 ? 'street' : 'scrub', 'inferred');
+        }
+      }
+    }
+  }
+  // Groups are geographic. Check each shrub and fern against the owning cell, paths and holes.
+  if (woodland.length || land?.fragments.some(f => f.shape.attributes.cover === 'WOOD')) {
+    for (let row=Math.floor(north*TREE_GRID);row<Math.ceil(south*TREE_GRID);row++) {
+      for (let col=Math.floor(west*TREE_GRID);col<Math.ceil(east*TREE_GRID);col++) {
+        const cluster = `understory/${row}/${col}`;
+        if (trees.length < STREET_DRESSING_LIMITS.trees && random(buildingSeed(cluster + '/chance')) < .43) {
+          const u = .28 + .44 * random(buildingSeed(cluster + '/u'));
+          const v = .28 + .44 * random(buildingSeed(cluster + '/v'));
+          const turn = random(buildingSeed(cluster + '/angle')) * 2 * Math.PI;
+          for (let i = 0; i < 3; i++) {
+            const phase = turn + i * 2 * Math.PI / 3;
+            const point: MapPoint = [(col + u + Math.cos(phase) * .12) / TREE_GRID,
+              (row + v + Math.sin(phase) * .12) / TREE_GRID];
+            if (inWoodland(point)) tree(`${cluster}/${i}`, point, 'scrub', 'inferred', undefined, 1.2);
+          }
+        }
+        const group='fern/'+row+'/'+col;
+        if (ferns.length>=STREET_DRESSING_LIMITS.ferns || random(buildingSeed(group+'/chance'))>.69) continue;
+        const u=.26+.48*random(buildingSeed(group+'/u')), v=.26+.48*random(buildingSeed(group+'/v'));
+        for (let i=0;i<4 && ferns.length<STREET_DRESSING_LIMITS.ferns;i++) {
+          const id=group+'/'+i, phase=random(buildingSeed(id+'/angle'))*2*Math.PI;
+          const reach=Math.sqrt(i/3)*.225;
+          const point:MapPoint=[(col+u+Math.sin(phase)*reach)/TREE_GRID,(row+v+Math.cos(phase)*reach)/TREE_GRID];
+          if (!inWoodland(point)) continue;
+          const size=.51+.61*random(buildingSeed(id+'/size'));
+          const ground=sampleGround(point);
+          if (!ground || blocked(ground,size*.52) || trees.some(t=>inReach(ground,t.position,.46))) continue;
+          ferns.push({id,origin:'inferred',position:ground,bearingRad:phase,radiusMeters:size*.52,heightMeters:size*.44});
+        }
       }
     }
   }

@@ -3,12 +3,12 @@
 export class StreamWorkerPool {
   constructor(count, factory=()=>new Worker(new URL('./terrain.worker.mjs',import.meta.url),{type:'module'})) {
     if(!Number.isInteger(count)||count<1||count>2)throw new Error('INVALID_WORKER_COUNT');
-    this.factory=factory;this.slots=Array.from({length:count},()=>({worker:null,task:null}));
+    this.factory=factory;this.slots=Array.from({length:count},()=>({worker:null,task:null,preview:null}));
     this.disposed=false;this.created=0;this.terminated=0;this.lateResults=0;
   }
   get available(){return this.disposed?0:this.slots.filter(s=>!s.task).length;}
-  kill(slot){if(slot.worker){slot.worker.terminate();slot.worker=null;this.terminated++;}}
-  run(ticket,job,signal) {
+  kill(slot){slot.preview=null;if(slot.worker){slot.worker.terminate();slot.worker=null;this.terminated++;}}
+  run(ticket,job,signal,onRelief) {
     const slot=this.slots.find(s=>!s.task);
     if(!slot||this.disposed||signal.aborted)return Promise.reject(Object.assign(new Error('ABORTED'),{attempts:0}));
     return new Promise((resolve,reject)=>{
@@ -27,8 +27,23 @@ export class StreamWorkerPool {
       signal.addEventListener('abort',task.abort,{once:true});
       try{if(!slot.worker){slot.worker=this.factory();this.created++;}}catch{settle(Object.assign(new Error('STREAM_WORKER_ERROR'),{attempts:0}),null,true);return;}
       slot.worker.onmessage=({data})=>{
+        if(data.kind==='scenery'){
+          const preview=slot.preview;
+          if(preview&&data.ticket?.revision===preview.ticket.revision&&data.ticket.key===preview.ticket.key){
+            if(data.sceneryDone!==false)slot.preview=null;
+            if(!preview.signal.aborted&&data.scenery?.length)preview.onRelief?.(data);
+          }
+          return;
+        }
         if(slot.task!==task||data.ticket?.revision!==ticket.revision||data.ticket?.key!==ticket.key){this.lateResults++;return;}
-        if(data.kind==='result') settle(null,data);
+        if(data.kind==='relief'){
+          if(!signal.aborted)onRelief?.(data);
+          return;
+        }
+        if(data.kind==='result'){
+          if(data.sceneryPending)slot.preview={ticket,signal,onRelief};
+          settle(null,data);
+        }
         else settle(Object.assign(new Error(data.code||'STREAM_WORKER_ERROR'),{attempts:data.attempts}));
       };
       slot.worker.onerror=()=>settle(Object.assign(new Error('STREAM_WORKER_ERROR'),{attempts:null}),null,true);

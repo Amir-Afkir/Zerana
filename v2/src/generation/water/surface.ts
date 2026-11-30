@@ -123,7 +123,7 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
   const cellBox=box(t.id.level,t.id.x,t.id.y),cell=rectangle(cellBox),period=2**r.z*n;
   if(!overlaps(cellBox,r.geometry.core))throw new Error('WATER_REGION_MISMATCH');
   const primitives=r.geometry.primitives.filter(p=>overlaps(p.bounds,cellBox));
-  const positions:number[]=[],normals:number[]=[],uvs:number[]=[],indices:number[]=[],shoreVisuals:number[]=[];
+  const positions:number[]=[],normals:number[]=[],uvs:number[]=[],indices:number[]=[],shoreVisuals:number[]=[],heights:number[]=[];
   const vertices=new Map<string,number>(),banks=new Map<string,BankSamples>();
   const basinRings=new Map(r.geometry.basins.map(basin=>[basin.key,basin.rings]));
   let operations=0,area=0,minLevel=Infinity,maxLevel=-Infinity;
@@ -154,17 +154,24 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
     const geo=unprojectMercator({u,v}),local=ecefToThreeLocal(geodeticToEcef(geodeticRadians(geo.longitudeRad,geo.latitudeRad,meters(h+lift))),t.anchor);
     const cl=Math.cos(geo.longitudeRad),sl=Math.sin(geo.longitudeRad),cp=Math.cos(geo.latitudeRad),sp=Math.sin(geo.latitudeRad);
     const normal=enuToThree(rotate(t.anchor.ecefToEnu,vector(cp*cl,cp*sl,sp)));
-    const index=vertices.size;vertices.set(k,index);positions.push(...local);normals.push(...normal);shoreVisuals.push(shore);
-    uvs.push(u*2**20-uOffset,v*2**20-vOffset);minLevel=Math.min(minLevel,h);maxLevel=Math.max(maxLevel,h);return index;
+    const index=vertices.size;vertices.set(k,index);positions.push(...local.map(Math.fround));normals.push(...normal);
+    shoreVisuals.push(shore);heights.push(h);
+    uvs.push(u*2**20-uOffset,v*2**20-vOffset);return index;
   };
   const emit=(p:Polygon,basinKey:string|null):void=>{
     for(let i=1;i+1<p.length;i++){
       if(area2([p[0]!,p[i]!,p[i+1]!]).n===0n)continue;
       if(indices.length>=L.maxTriangles*3)throw new Error('WATER_TRIANGLE_BUDGET');
-      const a=vertex(p[0]!,basinKey),b=vertex(p[i+1]!,basinKey),c=vertex(p[i]!,basinKey);indices.push(a,b,c);
+      const a=vertex(p[0]!,basinKey),b=vertex(p[i+1]!,basinKey),c=vertex(p[i]!,basinKey);
+      const ab=[0,1,2].map(j=>positions[b*3+j]!-positions[a*3+j]!),ac=[0,1,2].map(j=>positions[c*3+j]!-positions[a*3+j]!);
+      // Source clipping can create a sliver that collapses in Float32.
+      // Keep it out of both rendering and the ground/water certificate.
+      if(Math.abs(ab[0]!*ac[2]!-ab[2]!*ac[0]!)<1e-12)continue;
+      indices.push(a,b,c);
+      minLevel=Math.min(minLevel,heights[a]!,heights[b]!,heights[c]!);
+      maxLevel=Math.max(maxLevel,heights[a]!,heights[b]!,heights[c]!);
       options.onTriangle?.(basinKey===null);
       options.onFace?.([p[0]!,p[i]!,p[i+1]!],[a,c,b]);
-      const ab=[0,1,2].map(j=>positions[b*3+j]!-positions[a*3+j]!),ac=[0,1,2].map(j=>positions[c*3+j]!-positions[a*3+j]!);
       area+=Math.hypot(ab[1]!*ac[2]!-ab[2]!*ac[1]!,ab[2]!*ac[0]!-ab[0]!*ac[2]!,ab[0]!*ac[1]!-ab[1]!*ac[0]!)/2;
     }
   };

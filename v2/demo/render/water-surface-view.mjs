@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { DAYLIGHT } from './district-atmosphere.mjs';
 
-export function waterMaterial(cell){
+export function waterMaterial(cell,distantCoverage=null){
   const {x,y,level}=cell.packet.id;
   // Water UVs use global level-20 coordinates modulo 256. The terrain texture
   // uses one cell and has its origin in the south-west corner.
@@ -17,17 +17,26 @@ export function waterMaterial(cell){
     photoCellMeters:{value:new THREE.Vector2(...(crossings?.meters??[1,1]))},
     sunDirection:{value:DAYLIGHT.sun}, horizonColor:{value:DAYLIGHT.horizon}, zenithColor:{value:DAYLIGHT.zenith},
   }]);
+  if(distantCoverage)uniforms.waterCoverage=distantCoverage;
   const material=new THREE.ShaderMaterial({uniforms,fog:true,depthTest:true,depthWrite:true,
+    defines:distantCoverage?{DISTANT_WATER:1}:{},
     vertexShader:`
+      #ifndef DISTANT_WATER
       attribute float shoreInfluence;
+      #endif
       varying vec2 waterUv;
       varying vec3 waterNormal, waterEast, waterView;
       varying float waterBank;
       #include <fog_pars_vertex>
       void main(){
         waterUv=uv;
+        #ifdef DISTANT_WATER
+        waterBank=.32;
+        waterNormal=normalize(normalMatrix*vec3(0.0,1.0,0.0));
+        #else
         waterBank=shoreInfluence;
         waterNormal=normalize(normalMatrix*normal);
+        #endif
         waterEast=normalize(normalMatrix*vec3(1.0,0.0,0.0));
         vec4 mvPosition=modelViewMatrix*vec4(position,1.0);
         waterView=-mvPosition.xyz;
@@ -46,6 +55,9 @@ export function waterMaterial(cell){
       varying vec2 waterUv;
       varying vec3 waterNormal, waterEast, waterView;
       varying float waterBank;
+      #ifdef DISTANT_WATER
+      uniform sampler2D waterCoverage;
+      #endif
       #include <fog_pars_fragment>
 
       vec2 wave(vec2 uv, vec2 cycles, float speed, float strength){
@@ -70,10 +82,13 @@ export function waterMaterial(cell){
       }
 
       void main(){
-        float range=length(waterView);
-        float distant=smoothstep(44.0,112.0,range);
         float bank=smoothstep(.06,.94,waterBank);
-        vec3 normal=normalize(waterNormal);
+        vec3 n=normalize(waterNormal);
+        #ifdef DISTANT_WATER
+        if(texture2D(waterCoverage,waterUv).r>.5) discard;
+        #else
+        float distant=smoothstep(44.0,112.0,length(waterView));
+        vec3 normal=n;
         vec3 east=normalize(waterEast-normal*dot(waterEast,normal));
         vec3 south=cross(east,normal);
         // Broad winds change the direction and strength of the smaller ripples.
@@ -86,7 +101,8 @@ export function waterMaterial(cell){
             +wave(waveUv,vec2(7981.0,-7897.0),.76,.016);
         float windStrength=.73+1.70*length(wind);
         ripples*=windStrength*mix(1.0,.42,bank)*(1.0-.82*distant);
-        vec3 n=normalize(normal+east*ripples.x+south*ripples.y);
+        n=normalize(normal+east*ripples.x+south*ripples.y);
+        #endif
         vec3 eye=normalize(waterView);
         float facing=clamp(dot(n,eye),0.0,1.0);
         float fresnel=.02+.98*pow(1.0-facing,5.0);
@@ -98,12 +114,14 @@ export function waterMaterial(cell){
         vec3 shallows=vec3(.081,.093,.048);
         vec3 water=mix(mix(deep,shallows,.69*bank),reflectedSky*.56,.88*fresnel)+specular;
 
+        #ifndef DISTANT_WATER
         if(waterPhotoMix > 0.0){
           vec2 cellUv=vec2(waterUv.x,-waterUv.y)*waterCellUv.x+waterCellUv.yz;
           vec3 photograph=texture2D(waterPhoto,cellUv*waterPhotoUv.xy+waterPhotoUv.zw).rgb;
           float blend=mix(.44*bank*(1.0-.66*fresnel),.96,distant)*waterPhotoMix*photographWeight(cellUv);
           water=mix(water,photograph,blend);
         }
+        #endif
         water*=mix(vec3(1.0),vec3(.48,.60,.79),nightWater);
         gl_FragColor=vec4(water,1.0);
         #include <tonemapping_fragment>
@@ -114,7 +132,7 @@ export function waterMaterial(cell){
   return material;
 }
 
-export function updateWaterMaterial(material,cell,time,lighting){
+export function updateWaterLighting(material,lighting){
   const uniforms=material.uniforms;
   if(material.userData.waterLighting!==lighting){
     const sky=lighting||DAYLIGHT;
@@ -124,6 +142,11 @@ export function updateWaterMaterial(material,cell,time,lighting){
     uniforms.nightWater.value=lighting?.night||0;
     material.userData.waterLighting=lighting;
   }
+}
+
+export function updateWaterMaterial(material,cell,time,lighting){
+  updateWaterLighting(material,lighting);
+  const uniforms=material.uniforms;
   const map=cell.photoMaterial?.map??null;
   if(uniforms.waterPhoto.value!==map){
     uniforms.waterPhoto.value=map;

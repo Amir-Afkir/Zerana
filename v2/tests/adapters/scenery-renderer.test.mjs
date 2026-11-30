@@ -1,0 +1,209 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Scene } from 'three';
+import { createGeoAnchor } from '../../src/geo/enu.ts';
+import { geodeticDegrees } from '../../src/geo/geodetic.ts';
+import { frameTransform } from '../../src/geo/floating-origin.ts';
+import { ReliefHorizon } from '../../demo/render/relief-horizon.mjs';
+import { DAYLIGHT } from '../../demo/render/district-atmosphere.mjs';
+
+const anchor = createGeoAnchor(geodeticDegrees(2.34,48.86,42));
+const tile = {level:16,x:33193,y:22520};
+const detailCell = (x,y) => ({level:17,x:tile.x*2+x,y:tile.y*2+y});
+function triangle(kind) {
+  return {kind, positions:new Float32Array([0,0,0,0,0,1,1,0,0]),
+    normals:new Float32Array([0,1,0,0,1,0,0,1,0]),uvs:new Float32Array([0,0,0,1,1,0]),
+    indices:new Uint16Array([0,1,2]),colors:new Uint8Array(9).fill(255),
+    ...(kind === 'cover' ? {map:{size:1,rgba:new Uint8Array([123,125,90,255])}} : {})};
+}
+
+test('distant scenery hands each layer to its ready, visible cell independently', () => {
+  const horizon = new ReliefHorizon(new Scene());
+  const [northWest,southEast] = [detailCell(0,0),detailCell(1,1)];
+  horizon.sync(anchor,[northWest,southEast],[],{cover:[northWest,southEast],roads:[northWest]});
+  horizon.installScenery([{id:tile,revision:'sample',anchor,layers:['cover','road','water','buildings','trees'].map(triangle)}],anchor);
+  const sector = horizon.scenery.values().next().value;
+  const layer = kind => sector.layers.find(value => value.kind === kind);
+  const mask = kind => Array.from(layer(kind).coverage.value.image.data);
+  assert.deepEqual(mask('cover'),[255,0,0,255]);
+  assert.deepEqual(mask('road'),[255,0,0,0]);
+  assert.deepEqual(mask('water'),[0]);
+  assert.deepEqual(mask('buildings'),[0]);
+  assert.deepEqual(mask('trees'),[0]);
+
+  const prior = layer('road').coverage.value;
+  horizon.sync(anchor,[southEast],[],{cover:[southEast],water:[southEast],buildings:[southEast],vegetation:[southEast]});
+  assert.deepEqual(mask('cover'),[0,0,0,255]);
+  assert.notEqual(layer('road').coverage.value,prior);
+  assert.deepEqual(mask('road'),[0]);
+  assert.deepEqual(mask('water'),[0,0,0,255]);
+  assert.deepEqual(mask('buildings'),[0,0,0,255]);
+  assert.deepEqual(mask('trees'),[0,0,0,255]);
+  const next = createGeoAnchor(geodeticDegrees(2.341,48.861,54));
+  horizon.sync(next,[southEast]);
+  const {translationMeters} = frameTransform(anchor,next);
+  assert.deepEqual(sector.group.matrix.elements.slice(12,15),Array.from(translationMeters));
+  assert.deepEqual(mask('water'),[0,0,0,255],'floating origin preserves ownership');
+  horizon.setSceneryLayers({roads:false,water:false});
+  assert.deepEqual(horizon.scenerySnapshot().visible,{cover:1,buildings:1,trees:1});
+  horizon.setPhotoReference(true);
+  assert.deepEqual(horizon.scenerySnapshot().visible,{});
+  horizon.clear();
+  assert.equal(horizon.scenerySnapshot().bytes,0);
+});
+
+test('scenery refresh deduplicates sectors and preserves the last valid revision on a rejected update', () => {
+  const scene = new Scene(), horizon = new ReliefHorizon(scene);
+  const packet = {id:tile,revision:'first',anchor,layers:[triangle('road'),triangle('cover')]};
+  horizon.installScenery([packet,packet],anchor);
+  const first = horizon.scenery.values().next().value;
+  assert.equal(horizon.scenerySnapshot().triangles,2);
+  const bad = {...packet,revision:'bad',layers:[triangle('road'),{...triangle('cover'),uvs:new Float32Array(0)}]};
+  horizon.installScenery([bad],anchor);
+  assert.equal(horizon.scenery.values().next().value,first);
+  let disposed = 0;
+  for (const layer of first.layers) layer.mesh.geometry.addEventListener('dispose',() => disposed++);
+  horizon.installScenery([{...packet,revision:'next'}],anchor);
+  assert.equal(disposed,2);
+  assert.equal(horizon.scenery.values().next().value.revision,'next');
+  horizon.clear();
+  assert.equal(scene.children.length,0);
+});
+
+test('byte pressure retains playable and nearby sectors instead of evicting by arrival order', () => {
+  const horizon = new ReliefHorizon(new Scene());
+  const payload = {...triangle('road'),indices:new Uint32Array(210000)};
+  function sector(offset,long) {
+    return {id:{...tile,x:tile.x+offset},revision:'one',
+      anchor:createGeoAnchor(geodeticDegrees(long,48.86,42)),layers:[payload]};
+  }
+  const key = packet => `${packet.id.level}/${packet.id.x}/${packet.id.y}`;
+  const packets = Array.from({length:14},(_,i) => sector(i,2.34+i*.001));
+  horizon.sync(anchor,[detailCell(0,0)]);
+  horizon.installScenery(packets,anchor);
+  assert.equal(horizon.scenerySnapshot().sectors,14);
+  const remote = sector(14,2.46);
+  horizon.installScenery([remote],anchor,[0,0,0]);
+  assert.deepEqual(horizon.scenerySnapshot().loadedKeys,packets.map(key));
+  const closer = sector(15,2.3398);
+  horizon.installScenery([closer],anchor,[0,0,0]);
+  assert.ok(horizon.scenery.has(key(closer)));
+  assert.ok(horizon.scenery.has(key(packets[0])));
+  assert.ok(!horizon.scenery.has(key(packets.at(-1))));
+
+  const focus = frameTransform(remote.anchor,anchor).translationMeters;
+  horizon.installScenery([remote],anchor,focus);
+  assert.ok(horizon.scenery.has(key(remote)));
+  assert.ok(horizon.scenery.has(key(packets[0])),'visible playable footprint stays protected even if the view pans');
+  assert.ok(!horizon.scenery.has(key(closer)));
+  assert.equal(horizon.scenerySnapshot().sectors,14);
+  horizon.clear();
+});
+
+test('complete cover replaces the overlapping DEM and restores it in the photo reference view', () => {
+  const horizon = new ReliefHorizon(new Scene());
+  const coarse = {level:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)};
+  horizon.install([{...triangle('cover'),id:coarse, revision:'dem', anchor}],anchor);
+  const relief = horizon.tiles.values().next().value;
+  const mask = () => Array.from(relief.coverage.value.image.data);
+  const packet = {id:tile,revision:'partial',anchor,layers:[triangle('cover')]};
+  horizon.installScenery([packet],anchor);
+  assert.deepEqual(mask(),[0]);
+  horizon.installScenery([{...packet,revision:'complete',layers:[{...triangle('cover'),complete:true}]}],anchor);
+  assert.deepEqual(mask(),[0,255,0,0]);
+  horizon.setPhotoReference(true);
+  assert.deepEqual(mask(),[0]);
+  horizon.setPhotoReference(false);
+  assert.deepEqual(mask(),[0,255,0,0]);
+  horizon.installScenery([{...packet,revision:'partial again'}],anchor);
+  assert.deepEqual(mask(),[0]);
+  horizon.clear();
+});
+
+test('cell handoff updates only the affected sector masks and reuses their storage', () => {
+  const horizon = new ReliefHorizon(new Scene());
+  const adjacent = {...tile,x:tile.x+1}, west = detailCell(0,0), east = detailCell(2,0), next = detailCell(3,0);
+  horizon.sync(anchor,[west,east],[],{cover:[west,east]});
+  horizon.install([tile,adjacent].map(id => ({...triangle('cover'),id,revision:'dem',anchor})),anchor);
+  horizon.installScenery([tile,adjacent].map(id => ({id,revision:'cover',anchor,layers:[triangle('cover')]})),anchor);
+  const [westRelief,eastRelief] = [...horizon.tiles.values()];
+  const [westCover,eastCover] = [...horizon.scenery.values()].map(sector => sector.layers[0]);
+  const records = [westRelief,westCover,eastRelief,eastCover];
+  const masks = records.map(record => record.mask), versions = masks.map(mask => mask.version);
+  horizon.sync(anchor,[west,next],[],{cover:[west,next]});
+  assert.deepEqual(records.map(record => record.mask),masks);
+  for (const [i,mask] of masks.entries()) {
+    assert.equal(mask.version,versions[i]+(i<2?0:1));
+    assert.deepEqual(Array.from(mask.image.data),i<2?[255,0,0,0]:[0,255,0,0]);
+  }
+  horizon.clear();
+});
+
+test('distant meshes are skipped only while the entire footprint belongs to detailed cells', () => {
+  const horizon = new ReliefHorizon(new Scene());
+  const cells = [detailCell(0,0),detailCell(1,0),detailCell(0,1),detailCell(1,1)];
+  horizon.install([{...triangle('cover'),id:tile,revision:'dem',anchor}],anchor);
+  horizon.installScenery([{id:tile,revision:'road',anchor,layers:[triangle('road')]}],anchor);
+  const relief = horizon.tiles.values().next().value.mesh;
+  const road = horizon.scenery.values().next().value.layers[0].mesh;
+  horizon.sync(anchor,cells,[],{roads:cells});
+  assert.equal(relief.visible,false);
+  assert.equal(road.visible,false);
+  horizon.setSceneryLayers({roads:false});
+  horizon.setSceneryLayers({roads:true});
+  assert.equal(road.visible,false);
+  const partial = cells.slice(1);
+  horizon.sync(anchor,partial,[],{roads:partial});
+  assert.equal(relief.visible,true);
+  assert.equal(road.visible,true);
+  horizon.clear();
+});
+
+test('perimeter changes reuse the join buffers and rebasing only moves the join transform', () => {
+  const horizon = new ReliefHorizon(new Scene());
+  const square = height => ({subdivisions:1,positions:new Float32Array([0,height,0,10,height,0,0,height,10,10,height,10]),
+    normals:new Float32Array([0,1,0,0,1,0,0,1,0,0,1,0]),uvs:new Float32Array([0,0,1,0,0,1,1,1]),
+    indices:new Uint16Array([0,2,1,1,2,3]),valid:new Uint8Array(4).fill(1)});
+  const west = detailCell(0,0), east = detailCell(1,0), south = detailCell(0,1);
+  const packet = {id:west,anchor,...square(10)};
+  horizon.install([{id:tile,anchor,revision:'dem',...square(2)}],anchor);
+  horizon.sync(anchor,[west],[packet]);
+  const join = horizon.join, {geometry} = join, positions = geometry.attributes.position;
+  assert.equal(geometry.drawRange.count,12);
+  [10,10,0,5,2,0,10,10,10,5,2,5].forEach((value,i) => assert.ok(Math.abs(positions.array[i]-value) < 1e-6));
+  assert.ok(geometry.boundingBox.min.y < 2.01 && geometry.boundingBox.max.y > 9.99);
+
+  const initialVersion = positions.version, initialEdges = horizon.joinEdges;
+  const next = createGeoAnchor(geodeticDegrees(2.341,48.861,54));
+  horizon.sync(next,[west],[packet]);
+  assert.equal(positions.version,initialVersion);
+  assert.deepEqual(join.matrix.elements.slice(12,15),Array.from(frameTransform(anchor,next).translationMeters));
+  horizon.sync(next,[west,east],[packet]);
+  assert.equal(horizon.join.geometry,geometry);
+  assert.equal(positions.version,initialVersion+1);
+  assert.equal(geometry.drawRange.count,6);
+  assert.equal(horizon.joinEdges[0],initialEdges[1]);
+  horizon.sync(next,[west,east,south],[packet]);
+  assert.equal(join.parent,null);
+  horizon.sync(next,[west],[packet]);
+  assert.equal(horizon.join,join);
+  assert.equal(join.geometry,geometry);
+  assert.equal(geometry.drawRange.count,12);
+  horizon.clear();
+});
+
+test('distant water shares lighting and consumes the live geographic ownership mask', () => {
+  const horizon = new ReliefHorizon(new Scene());
+  horizon.installScenery([{id:tile,revision:'water',anchor,layers:[triangle('water')]}],anchor);
+  const [water] = horizon.scenery.values().next().value.layers;
+  assert.equal(water.mesh.material.defines.DISTANT_WATER,1);
+  assert.equal(water.mesh.material.uniforms.waterCoverage,water.coverage);
+  const northWest = detailCell(0,0);
+  horizon.sync(anchor,[northWest],[],{water:[northWest]});
+  assert.deepEqual(Array.from(water.mesh.material.uniforms.waterCoverage.value.image.data),[255,0,0,0]);
+  horizon.setSceneryLighting({...DAYLIGHT,night:1});
+  assert.equal(water.mesh.material.uniforms.nightWater.value,1);
+  horizon.setSceneryLighting(null);
+  assert.equal(water.mesh.material.uniforms.nightWater.value,0);
+  horizon.clear();
+});

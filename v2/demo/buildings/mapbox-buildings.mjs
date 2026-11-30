@@ -1,7 +1,7 @@
 import { BUILDING_LIMITS, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { pointInRing } from '../../src/generation/environment/kernel.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
-import { buildingUseFromSiteLabel, normalizeBuildingProperties } from './properties.mjs';
+import { buildingSite, normalizeBuildingProperties } from './properties.mjs';
 
 export { normalizeBuildingProperties } from './properties.mjs';
 
@@ -46,8 +46,8 @@ function sitePoints(layer, buildingExtent) {
     for (let i=0;i<layer.length;i++) {
       const feature=layer.feature(i);
       if (feature.type!==1) continue;
-      const use=buildingUseFromSiteLabel(feature.properties.type);
-      if (!use) continue;
+      const site=buildingSite(feature.properties.type);
+      if (!site) continue;
       const p=feature._pbf;
       if (!p||!Number.isInteger(feature._geometry)||feature._geometry<0) continue;
       p.pos=feature._geometry;
@@ -56,7 +56,7 @@ function sitePoints(layer, buildingExtent) {
       const x=p.readSVarint(),y=p.readSVarint(),extent=layer.extent;
       if (p.pos!==end||![x,y].every(Number.isSafeInteger)||[x,y].some(n=>n < -extent||n>2*extent)) continue;
       if (result.length===MAX_SITE_POINTS) return [];
-      result.push({use,point:exactPoint(x,y,extent),x:x*buildingExtent/extent,y:y*buildingExtent/extent});
+      result.push({site,point:exactPoint(x,y,extent),x:x*buildingExtent/extent,y:y*buildingExtent/extent});
     }
   } catch { return []; }
   return result;
@@ -64,12 +64,12 @@ function sitePoints(layer, buildingExtent) {
 
 function containedSiteUse(sites,outer,holes,extent,west,north,east,south) {
   let match,rings;
-  for (const {x,y,point,use} of sites) {
+  for (const {x,y,point,site} of sites) {
     if (x<=west||x>=east||y<=north||y>=south) continue;
     rings??=[outer,...holes].map(ring=>ring.map(([u,v])=>exactPoint(u,v,extent)));
     if (pointInRing(point,rings[0])!=='inside'||rings.slice(1).some(ring=>pointInRing(point,ring)!=='outside')) continue;
-    if (match) return undefined;
-    match=use;
+    if (match && !(match.groundFloorUse === 'retail' && site.groundFloorUse === 'retail')) return undefined;
+    match=site;
   }
   return match;
 }
@@ -106,7 +106,6 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
         else if (polygons.length) polygons.at(-1).push(deduped);
       }
       const attributes=normalizeBuildingProperties(props);
-      const canUseSite=sites.length&&attributes.use==='unknown'&&[undefined,'unknown','public'].includes(attributes.groundFloorUse);
       for (const [outer,...holes] of polygons) {
         const n=outer.length+holes.reduce((sum,ring)=>sum+ring.length,0);
         if (n>BUILDING_LIMITS.maxFootprintPoints||outer.length>BUILDING_LIMITS.maxOuterPoints||clipped(outer,extent)) continue;
@@ -123,9 +122,16 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
         seen.add(key);
         // A venue's point can supply the use of a generic shell. Keep explicit
         // building and tenant tags, and decline ambiguous or courtyard matches.
-        const siteUse=canUseSite?containedSiteUse(sites,outer,holes,extent,west,north,east,south):undefined;
+        const site=sites.length ? containedSiteUse(sites,outer,holes,extent,west,north,east,south) : undefined;
+        let activity;
+        if (site?.groundFloorUse && ['unknown','residential','commercial','mixed'].includes(attributes.use)
+          && [undefined,'unknown'].includes(attributes.groundFloorUse)) activity={groundFloorUse:'retail'};
+        if (site?.use && (attributes.use === 'unknown' || attributes.use === site.use)
+          && [undefined,'unknown','public'].includes(attributes.groundFloorUse)) {
+          activity={use:site.use,kind:'civic',...(site.venue && !attributes.venue ? {venue:site.venue} : {})};
+        }
         buildings.push({id:key,sourceKey,outer:exterior,holes:interiors,...attributes,
-          ...(siteUse===undefined?{}:{use:siteUse,kind:'civic'}),
+          ...activity,
           ...(featureId!==undefined?{featureId}:{})});
         bytes+=48*n+512;
       }

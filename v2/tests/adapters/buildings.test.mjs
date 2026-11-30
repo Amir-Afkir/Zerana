@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Pbf from 'pbf';
-import { Group } from 'three';
+import { Group, Raycaster, Vector3 } from 'three';
+import { geodeticDegrees } from '../../src/geo/geodetic.ts';
+import { MercatorCellScheme } from '../../src/geo/mercator-cell-scheme.ts';
+import { projectMercator } from '../../src/geo/mercator.ts';
+import { fraction } from '../../src/generation/roads/exact.ts';
+import { buildBuildingPacket, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
+import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
+import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
+import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
+import { buildBuildingWallIndex } from '../../src/physics/building-walls.ts';
+import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
 import { normalizeBuildingProperties } from '../../demo/buildings/mapbox-buildings.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
 import { BuildingView } from '../../demo/render/building-view.mjs';
@@ -127,6 +138,124 @@ test('batched facade and roof render the normalized loading bay and downhill slo
   assert.equal(resources.size,0);
 });
 
+test('a long Bercy footprint stays grounded where terrain falls between its corners', () => {
+  const id = new MercatorCellScheme().getCellAt(geodeticDegrees(2.381,48.837,0),19), n = 2**id.level;
+  const u = x => (id.x+x)/n, v = y => (id.y+y)/n;
+  // Both ends sit at street level. This synthetic dip represents a lower strip
+  // crossing a building whose footprint extends outside the owner cell.
+  const elevation = {
+    ...syntheticElevation('flat'),
+    heightAt(position) {
+      const local = projectMercator(position.longitudeRad,position.latitudeRad).u*n-id.x;
+      return 12 - 9 * Math.exp(-Math.pow((local-.5)/.16,2));
+    },
+  };
+  const terrain = buildTerrainCell(id,new TerrainSampler(elevation),32);
+  const footprint = {
+    id: 'slope-reproduction',sourceKey:'fixture',outer:rect(u(-.22),v(.25),u(1.20),v(.54)),holes:[],
+    kind:'residential',heightMeters:7,levels:2,entryEdge:0,
+  };
+  const packet = buildBuildingPacket(terrain,[footprint],elevation);
+  validateBuildingPacket(packet,terrain);
+  const building = packet.buildings[0], floor = building.foundationFloors[0][0];
+  const ground = sampleTerrainPoint({u:fraction(id.x*2+1,n*2),v:fraction(id.y*4+1,n*4)},terrain);
+  assert.ok(building.outer.every(p=>p[1]>ground[1]+8));
+  assert.ok(floor<ground[1]+.08);
+
+  const view = new BuildingView({resources:new Set(),own(){}},false);
+  const cell = {root:new Group(),resources:new Set(),packet:terrain};
+  const original = {...packet,buildings:[{...building,foundationFloors:undefined}]};
+  const a = view.stage(cell,original), b = view.stage(cell,packet);
+  cell.root.updateMatrixWorld(true);
+  const start = [ground[0],ground[1]+.8,ground[2]-2], direction = [0,0,1];
+  const ray = new Raycaster(new Vector3(...start),new Vector3(...direction),0,3);
+  assert.equal(ray.intersectObject(a.mesh,false).length,0);
+  assert.ok(Math.abs(ray.intersectObject(b.mesh,false)[0].distance-2)<.02);
+  assert.equal(a.geometry.boundingBox.max.y,b.geometry.boundingBox.max.y);
+  assert.equal(a.stats.bytes,b.stats.bytes);
+
+  const physics = new TerrainPhysics([terrain],terrain.anchor);
+  const capsule = {foot:[ground[0],ground[1]+.08,ground[2]-2],up:[0,1,0],height:1.8,radius:.3};
+  const camera = {...capsule,height:.3,radius:.15};
+  physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,original));
+  assert.ok(Math.abs(physics.move(capsule,[0,0,3]).position[2]-capsule.foot[2]-3)<.01);
+  physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,packet));
+  for (const shape of [capsule,camera]) {
+    assert.ok(Math.abs(physics.move(shape,[0,0,3]).position[2]-shape.foot[2]-(2-shape.radius))<.02);
+  }
+  view.remove(b);view.remove(a);
+  physics.dispose();
+});
+
+test('contemporary apartments share one facade style across floors, sides and geometry budgets', () => {
+  const resources = new Set();
+  const scene = { resources, own(resource) { resources.add(resource); } };
+  const original = new BuildingView(scene, false, false);
+  const detailed = new BuildingView(scene, false, true);
+  const cell = { root: new Group(), resources: new Set(), packet: { sourceId: 'fixture' } };
+  const apartment = {
+    id: 'apartment', sourceKey: 'fixture', outer: [[0,0,0],[24,0,0],[24,0,12],[0,0,12]], holes: [],
+    baseY: 0, height: 16, roofHeight: 0, floors: 5, kind: 'residential', typology: 'apartment',
+    use: 'residential', groundFloorUse: 'residential', wallMaterial: 'concrete', wallMaterialAuthority: 'tagged',
+    roofStyle: 'flat', profile: 'masonry', wallColor: 0xc6c1b6, roofColor: 0x626669, trimColor: 0xefece3,
+    entryEdge: 0, entryFraction: 0.64,
+  };
+  const stage = (view, building) => view.stage(cell, { terrainSourceId: 'fixture', buildings: [building] });
+
+  const before = stage(original, apartment);
+  const after = stage(detailed, apartment);
+  const { geometry, stats } = after;
+  assert.ok(stats.facadeModules > 0);
+  assert.equal(before.stats.facadeModules, 0);
+  assert.equal(stats.detailedBays, before.stats.detailedBays);
+  assert.equal(stats.buildingCount, before.stats.buildingCount);
+  assert.deepEqual(after.renderedBuildings, before.renderedBuildings);
+  assert.equal(geometry.boundingBox.max.y, before.geometry.boundingBox.max.y);
+  assert.ok(stats.bytes < before.stats.bytes * 1.12);
+  assert.equal(after.mesh.parent, cell.root);
+
+  const grid = geometry.getAttribute('buildingGrid'), positions = geometry.attributes.position;
+  const slots = new Set();
+  const corniceSides = new Set();
+  let upperWindow = false, sideWindow = false, simplifiedModernWindows = false;
+  for (let i = 0; i < grid.count; i++) {
+    const marker = grid.getZ(i) / 256;
+    simplifiedModernWindows ||= marker > 2 && positions.getY(i) > 6.4;
+    assert.ok(marker <= 0 || marker > 2, 'fallback window panels use the same modern style');
+    if (marker >= 0) continue;
+    const slot = -marker;
+    slots.add(slot);
+    assert.ok(grid.getX(i) >= 0 && grid.getY(i) >= 0 && grid.getY(i) <= 256);
+    if (slot === 4) {
+      assert.ok(positions.getY(i) >= 15.84);
+      const x = positions.getX(i), z = positions.getZ(i);
+      if (x < 0) corniceSides.add('west');
+      if (x > 24) corniceSides.add('east');
+      if (z < 0) corniceSides.add('north');
+      if (z > 12) corniceSides.add('south');
+    } else {
+      assert.ok(grid.getX(i) <= 256);
+      if (slot === 1) {
+        upperWindow ||= positions.getY(i) > 6.4;
+        sideWindow ||= Math.abs(positions.getZ(i)) > .2;
+      }
+    }
+  }
+  assert.deepEqual(slots, new Set([1, 2, 3, 4]));
+  assert.deepEqual(corniceSides, new Set(['west', 'east', 'north', 'south']));
+  assert.ok(upperWindow && sideWindow && simplifiedModernWindows);
+
+  const heritage = { ...apartment, wallMaterial: 'stone', roofStyle: 'mansard', roofHeight: 2 };
+  const heritageBefore = stage(original, heritage);
+  const heritageAfter = stage(detailed, heritage);
+  assert.equal(heritageAfter.stats.facadeModules, 0);
+  assert.deepEqual(heritageAfter.geometry.attributes.position.array, heritageBefore.geometry.attributes.position.array);
+  assert.deepEqual(heritageAfter.geometry.index.array, heritageBefore.geometry.index.array);
+  for (const handle of [before, after, heritageBefore, heritageAfter]) detailed.remove(handle);
+  assert.equal(resources.size, 0);
+  assert.equal(cell.root.children.length, 0);
+});
+
 test('known public building uses give the same outline distinct facades and entrances',()=>{
   const resources=new Set();
   const view=new BuildingView({resources,own(resource){resources.add(resource);}},false);
@@ -177,10 +306,69 @@ test('unknown building use adopts one strictly contained facility point from the
   assert.equal(mapped.typology,'unknown');
   assert.equal(mapped.heightMeters,12);
   assert.equal(decode([church]).use,'religious');
+  assert.equal(decode([['Townhall',1030,1080]]).venue,'town-hall');
+  assert.equal(decode([['Hospital',1030,1080]]).venue,'hospital');
+  assert.equal(decode([['Bakery',1030,1080]],{type:'apartments'}).groundFloorUse,'retail');
+  assert.equal(decode([['Bakery',1045,1055]]).groundFloorUse,undefined);
+  assert.equal(normalizeBuildingProperties({building:'civic',amenity:'townhall'}).venue,'town-hall');
+  assert.equal(normalizeBuildingProperties({amenity:'clinic'}).venue,undefined);
   for (const points of [[school,church],[school,school],[['School',1045,1055]],
     [['School',1040,1055]],[['School',1024,1080]],[['School',1115,1080]],[['Restaurant',1030,1080]]]) {
     assert.equal(decode(points).use,'unknown');
   }
   assert.equal(decode([school],{type:'apartments'}).use,'residential');
   assert.equal(decode([school],{type:'building',ground_floor_use:'retail'}).use,'unknown');
+});
+
+test('upper floors keep windows after the geometric opening budget runs out', () => {
+  const resources=new Set();
+  const view=new BuildingView({resources,own(resource){resources.add(resource);}},false);
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const base={sourceKey:'fixture',outer:[[0,0,0],[24,0,0],[24,0,20],[0,0,20]],holes:[],
+    baseY:0,height:24,roofHeight:0,floors:8,kind:'civic',typology:'institutional',use:'healthcare',
+    venue:'hospital',groundFloorUse:'public',wallMaterial:'plaster',roofStyle:'flat',profile:'modern',
+    wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0};
+  const handle=view.stage(cell,{terrainSourceId:'fixture',buildings:Array.from({length:8},(_,i)=>({...base,id:'clinic-'+i}))});
+  const grid=handle.geometry.getAttribute('buildingGrid'),pos=handle.geometry.getAttribute('position');
+  const upper=Array.from({length:grid.count},(_,i)=>i).filter(i=>grid.getZ(i)>0 && pos.getY(i)>23.9);
+  assert.ok(upper.length>0);
+  assert.ok(handle.stats.detailedBays<=120);
+  assert.ok(handle.geometry.boundingBox.min.z<-.66);
+  view.remove(handle);
+});
+
+test('regional facades vary by stable building ID while dense streets keep the mapped entrance', () => {
+  const resources = new Set();
+  const view = new BuildingView({resources,own(resource){resources.add(resource);}},false);
+  const cell = {root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const base = {sourceKey:'fixture',outer:[[0,0,0],[24,0,0],[24,0,10],[0,0,10]],holes:[],
+    baseY:0,height:12,roofHeight:0,floors:4,kind:'residential',typology:'apartment',
+    use:'residential',groundFloorUse:'residential',wallMaterial:'stone',roofStyle:'flat',profile:'masonry',
+    wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0,entryFraction:.72};
+  const stage = buildings => view.stage(cell,{terrainSourceId:'fixture',buildings});
+  const shapes = new Set();
+  for (let i=0;i<16;i++) {
+    const building = {...base,id:`paris-${i}`};
+    const first = stage([building]), second = stage([building]);
+    const positions = first.geometry.attributes.position.array;
+    assert.deepEqual(positions,second.geometry.attributes.position.array);
+    assert.equal(first.geometry.boundingBox.max.y,12);
+    assert.deepEqual(first.renderedBuildings,[building]);
+    // Identical dimensions and material need not imply identical architecture.
+    shapes.add(`${first.stats.triangles}/${first.geometry.attributes.buildingGrid.array.join(',')}`);
+    view.remove(first);view.remove(second);
+  }
+  assert.ok(shapes.size>=4);
+
+  const dense = stage(Array.from({length:24},(_,i)=>({...base,id:`dense-${i}`,
+    outer:base.outer.map(([x,y,z])=>[x+i*30,y,z])})));
+  assert.ok(dense.stats.detailedBays<=120);
+  const {position,buildingGrid,buildingFinish} = dense.geometry.attributes;
+  const front = Array.from({length:position.count},(_,i)=>i).filter(i=>position.getX(i)<24.01 && Math.abs(position.getZ(i))<.2);
+  assert.ok(front.some(i=>buildingFinish.getX(i)===7 && Math.abs(position.getX(i)-24*.72)<.8),
+    'the wood door remains near its mapped position');
+  assert.ok(front.some(i=>buildingGrid.getX(i)>=8*256 && position.getY(i)===12),
+    'upper windows retain normal bay spacing under a tight mesh budget');
+  view.remove(dense);
+  assert.equal(resources.size,0);
 });

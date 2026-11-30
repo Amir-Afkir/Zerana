@@ -48,7 +48,7 @@ export function environmentCategory(a:EnvironmentAttributes):EnvironmentCategory
   if(a.cover==='WOOD')return 'wood';
   if(a.cover==='SCRUB'||a.cover==='GRASS')return 'open-vegetation';
   if(a.cover==='CROPS'||a.use==='AGRICULTURE')return 'agriculture';
-  if(a.cover==='ICE'||a.cover==='SAND'||a.cover==='ROCK')return 'bare';
+  if(a.cover==='ICE'||a.cover==='SNOW'||a.cover==='SAND'||a.cover==='ROCK')return 'bare';
   if(a.use==='PARK'||a.use==='PROTECTED'||a.use==='CEMETERY')return 'green-space';
   if(a.use==='RESIDENTIAL')return 'residential';
   if(a.use==='COMMERCIAL'||a.use==='INDUSTRIAL')return 'economic';

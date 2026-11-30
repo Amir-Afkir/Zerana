@@ -35,6 +35,7 @@ const coverKinds = new Map(Object.entries({
   dirt: 'DIRT', earth: 'DIRT', ground: 'DIRT', mud: 'DIRT', laterite: 'DIRT', terre: 'DIRT',
 }));
 const buildingFields = {
+  amenity: ['amenity'], shop: ['shop'], healthcare: ['healthcare'],
   typology: ['nature', 'building', 'type'],
   use: ['usage_1', 'usage1', 'building:use'],
   ground_floor_use: ['building:use:ground', 'ground_floor:use'],

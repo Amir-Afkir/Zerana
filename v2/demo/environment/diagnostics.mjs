@@ -142,6 +142,7 @@ export class EnvironmentDiagnostics {
     r.cell.root.add(r.group);r.stage='upload';
   }
   update(deadline,allowGpu){
+    let didGpuWork=false;
     for(const [key,r] of this.records){
       if(!this.current(r)){this.remove(key);continue;}
       const visible=r.cell.root.visible;if(visible&&!r.lastVisible&&r.everVisible)this.reused++;
@@ -150,6 +151,7 @@ export class EnvironmentDiagnostics {
     if(this.enabled&&allowGpu&&!document.hidden&&performance.now()<deadline){
       const r=[...this.records.values()].find(r=>r.stage!=='ready'&&r.cell.root.visible);
       if(r)try{
+        didGpuWork=true;
         if(r.stage==='data')this.stage(r);
         else{
           const mesh=r.uploadQueue.shift();
@@ -159,6 +161,7 @@ export class EnvironmentDiagnostics {
       }catch{this.remove(r.key);this.error='ENV_RENDER_FAILED';}
     }
     if(performance.now()>=this.nextReport){this.report();this.nextReport=performance.now()+200;}
+    return didGpuWork;
   }
   report(){
     const cells=[...this.records].map(([key,r])=>({key,ready:r.stage==='ready'||r.stage==='data',visible:r.cell.root.visible,
@@ -173,7 +176,8 @@ export class EnvironmentDiagnostics {
       cells,error:this.error,residentBytes:this.bytes,residentLimit:this.residentLimit,
       decodedSnapshots:this.decodedSnapshots,reused:this.reused,evicted:this.evicted,independentNetworkRequests:0,hydroAuthority:'unresolved',terrainModified:false,
       supportedMode};
-    this.status.textContent=!supportedMode?'Diagnostic environnemental indisponible dans le mode routier seul.':
+    const status=!supportedMode?'Diagnostic environnemental indisponible dans le mode routier seul.':
       `${cells.filter(c=>c.visible&&c.ready).length} cellules documentées · ${this.error||'source partagée avec les routes'}`;
+    if(this.status.textContent!==status)this.status.textContent=status;
   }
 }

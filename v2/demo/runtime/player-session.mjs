@@ -68,7 +68,7 @@ export class PlayerSession {
     });
     this.listen(canvas, 'pointermove', event => {
       if (!this.active || !this.drag || this.drag.id !== event.pointerId) return;
-      this.player.look((event.clientX - this.drag.x) * .003, (event.clientY - this.drag.y) * .003);
+      this.player.look((event.clientX - this.drag.x) * .003, (event.clientY - this.drag.y) * .003, this.firstPerson);
       this.drag.x = event.clientX; this.drag.y = event.clientY;
     });
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) this.listen(canvas, type, () => { this.drag = null; });
@@ -84,14 +84,14 @@ export class PlayerSession {
   discardGround() {
     this.pause();this.physics?.dispose();this.physics=null;this.player=null;this.root.visible=false;this.buttons();this.report();
   }
-  install(packets, frame, origin, allowPreview, prepared, { firstPerson=false,walkable }={}) {
+  install(packets, frame, origin, allowPreview, prepared, { firstPerson=false,spawnLook,walkable }={}) {
     this.discardGround();
-    this.root.visible = false; this.origin = origin; this.firstPerson = firstPerson; this.rebases = 0; this.runtimeError = null;
+    this.root.visible = false; this.origin = origin; this.firstPerson = firstPerson; this.spawnLook=spawnLook; this.rebases = 0; this.runtimeError = null;
     this.clock = new FixedClock();
     try {
       this.physics = new TerrainPhysics(packets, frame, { allowPreview, prepared, walkable });
       this.player = new MetricPlayer(origin, frame, this.physics);
-      if (this.firstPerson) this.player.look(Math.PI / 2, -0.35);
+      this.applySpawnLook();
       this.$('player-status').textContent = allowPreview
         ? 'Marche expérimentale sur le terrain affiché. Altitudes absolues non certifiées.'
         : 'Prêt : capsule de 1,80 m, collisions terrain. Marche limitée à la zone chargée.';
@@ -100,6 +100,11 @@ export class PlayerSession {
       this.$('player-status').textContent = `Marche indisponible : ${error.message}`;
     }
     this.buttons(); this.report();
+  }
+  applySpawnLook() {
+    if(!this.firstPerson)return;
+    const {heading,pitch}=this.spawnLook??{heading:Math.PI/2,pitch:0};
+    this.player.look(heading-this.player.state.headingRad,pitch-this.player.state.pitchRad,true);
   }
   start({focus=true}={}) {
     if (!this.player || this.loading || this.disposed) return;
@@ -127,7 +132,7 @@ export class PlayerSession {
     try {
       this.beforeRespawn?.();
       this.player = new MetricPlayer(this.origin, this.player.frame, this.physics);
-      if (this.firstPerson) this.player.look(Math.PI / 2, -0.35);
+      this.applySpawnLook();
       this.start();
     } catch (error) { this.runtimeError = error.message; this.$('player-status').textContent = error.message; }
   }
@@ -144,7 +149,14 @@ export class PlayerSession {
       const input = { forward: Number(has('KeyW', 'KeyZ', 'ArrowUp')) - Number(has('KeyS', 'ArrowDown')),
         right: Number(has('KeyD', 'ArrowRight')) - Number(has('KeyA', 'KeyQ', 'ArrowLeft')),
         sprint: has('ShiftLeft', 'ShiftRight'), jump: has('Space') };
+      const origin=this.onFirstMove && (input.forward || input.right) ? this.player.state.ecefPosition : null;
       this.alpha = this.clock.advance(dt, step => this.player.step(step, input));
+      if(origin){
+        const next=this.player.state.ecefPosition;
+        if(Math.hypot(next.xMeters-origin.xMeters,next.yMeters-origin.yMeters,next.zMeters-origin.zMeters)>.005){
+          this.onFirstMove(); this.onFirstMove=null;
+        }
+      }
       const local = ecefToThreeLocal(this.player.state.ecefPosition, this.player.frame);
       if (shouldRebase(local, Number(this.$('player-threshold').value))) {
         this.rebaseWorld(createGeoAnchor(ecefToGeodetic(this.player.state.ecefPosition)));
@@ -194,7 +206,7 @@ export class PlayerSession {
       altitudeAuthority: this.physics.altitudeAuthority, footNdc: ndc,
       cameraEcef: threeLocalToEcef(this.view.camera.position.toArray(), this.player.frame), geometryId: this.geometry.uuid };
     const now = performance.now();
-    if (now - (this.lastReportTime || 0) < 200) return;
+    if (now - (this.lastReportTime || 0) < 200 || document.getElementById('diagnostics')?.open === false) return;
     this.lastReportTime = now;
     const rows = [['Taille', '1,80 m · échelle 1'], ['Simulation', '60 Hz fixe'], ['État', !this.active ? 'En pause' : state.boundaryBlocked ? 'Bord de la zone chargée' : state.grounded ? 'Au sol' : 'En l’air'],
       ['Colliders', this.physics.colliderCount], ['Pas simulés', this.clock.steps], ['Recentrages', this.rebases]];

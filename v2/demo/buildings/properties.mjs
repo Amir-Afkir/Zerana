@@ -68,9 +68,17 @@ function key(value) {
   return value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(/[ -]+/g,'_');
 }
 
-export function buildingUseFromSiteLabel(type) {
-  const label=key(type);
-  return siteLabels.has(label)?types.get(label)?.use:undefined;
+const venues = new Map([
+  ...['townhall','town_hall','city_hall','hotel_de_ville','mairie'].map(k => [k,'town-hall']),
+  ...['hospital','hopital','centre_hospitalier'].map(k => [k,'hospital']),
+]);
+const retailLabels = new Set(['restaurant','bakery','bar','cafe','supermarket','hairdresser','clothes','florist','butcher','convenience','bookshop','fast_food','grocery']);
+
+export function buildingSite(type) {
+  const label = key(type), venue = venues.get(label);
+  if (venue) return { use:venue === 'hospital' ? 'healthcare' : 'civic', venue };
+  if (retailLabels.has(label)) return { groundFloorUse:'retail' };
+  if (siteLabels.has(label)) return { use:types.get(label).use };
 }
 
 function firstMatch(table, ...values) {
@@ -117,7 +125,9 @@ export function normalizeBuildingProperties(properties = {}) {
   const taggedUse = firstMatch(types,mappedRetail ? undefined : properties.amenity,
     properties.type,properties.building,properties.class,properties.subtype,properties.typology) ??
     (mappedRetail ? types.get('retail') : undefined);
-  const use = explicitUse?.use ?? taggedUse?.use ?? 'unknown';
+  const venue = firstMatch(venues,properties.amenity,properties.healthcare,properties.type,properties.building,properties.use);
+  const venueUse = venue === 'town-hall' ? 'civic' : venue === 'hospital' ? 'healthcare' : undefined;
+  const use = explicitUse?.use ?? venueUse ?? taggedUse?.use ?? 'unknown';
   const kind = kindFromUse[use] ?? kindFromUse[taggedUse?.use] ?? 'residential';
   const groundFloorUse = firstMatch(groundFloors,properties.ground_floor_use,
     properties['building:ground_floor:use'],properties['building:use:ground'],properties['ground_floor:use']) ??
@@ -134,7 +144,10 @@ export function normalizeBuildingProperties(properties = {}) {
   const heightMeters = number(properties.height ?? properties.height_meters,1.8,350);
   const levelValue = number(properties.levels ?? properties.num_floors ?? properties['building:levels'],1,30);
   return {
+    ...(/^[A-Z]{2}$/.test(properties.iso_3166_1 ?? '') ? { countryCode:properties.iso_3166_1 } : {}),
+    ...(/^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(properties.iso_3166_2 ?? '') ? { regionCode:properties.iso_3166_2 } : {}),
     kind, typology, use, heightMeters, levels: levelValue === null ? null : Math.round(levelValue),
+    ...(venue && use === venueUse ? {venue} : {}),
     ...(groundFloorUse === undefined ? {} : {groundFloorUse}),
     ...(wallMaterial === undefined ? {} : {wallMaterial}),
     ...(roofMaterial === undefined ? {} : {roofMaterial}),

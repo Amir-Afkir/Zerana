@@ -3,6 +3,7 @@ import { unprojectMercator } from '../../geo/mercator.js';
 import { rotate } from '../../geo/linear.js';
 import { enuToThree } from '../../geo/three-frame.js';
 import { validateTerrainGrid } from '../terrain/lattice.js';
+import { makkahRoadMask } from '../landmarks/makkah-road-mask.js';
 import type { BridgeStructuralStyle, RoadGraph } from './model.js';
 import { roadCellKey } from './kernel.js';
 import { ROAD_STYLE_VERSION } from './surface-style.js';
@@ -79,6 +80,13 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
   };
   const bins: number[][] = Array.from({ length: n * n }, () => []);
   for (const [index, primitive] of primitives.entries()) binPolygon(primitive.polygon, bin => bins[bin]!.push(index));
+  const reservedBins: ConvexPolygon[][] = [];
+  if (t.altitudeAuthority === 'preview-only') for (const outline of makkahRoadMask(t.id)) {
+    const polygon=outline.map(gridPoint);
+    binPolygon(polygon, bin=>{
+      if (bins[bin]!.length) (reservedBins[bin]??=[]).push(polygon);
+    });
+  }
   const crossingBins: StreetCrossingMarking[][] = [];
   for (const mark of crossings) {
     const gridMark = {...mark, polygon: mark.polygon.map(gridPoint)};
@@ -214,6 +222,10 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
       const triangle: readonly [Point2, Point2, Point2] = half === 0 ? [[x, y], [x + 1, y], [x, y + 1]]
         : [[x + 1, y], [x + 1, y + 1], [x, y + 1]];
       let uncovered: ConvexPolygon[] = [...(dryPanels?.get(bin * 2 + half) ?? [triangle])];
+      for (const polygon of reservedBins[bin]??[]) {
+        uncovered=reserve(uncovered,polygon);
+        if (!uncovered.length) break;
+      }
       if (contacts && uncovered.length) {
         const terrainVertex = ([gx, gy]: Point2): HeightTriangle[number] =>
           [gx, gy, t.positions[(gy * (n + 1) + gx) * 3 + 1]!];

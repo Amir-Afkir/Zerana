@@ -46,15 +46,25 @@ export class CellScheduler<T> {
     }
     return {cancel, evict};
   }
-  private ordered(): Entry<T>[] {
-    return [...this.entries.values()].sort((a,b) => a.interest.priority-b.interest.priority ||
-      a.interest.distanceMeters-b.interest.distanceMeters || (a.ticket.key < b.ticket.key ? -1 : a.ticket.key > b.ticket.key ? 1 : 0));
+  private firstMatching(matches: (entry:Entry<T>) => boolean): Entry<T> | undefined {
+    let best:Entry<T> | undefined;
+    for (const entry of this.entries.values()) {
+      if (!matches(entry)) continue;
+      const order = best && (entry.interest.priority-best.interest.priority ||
+        entry.interest.distanceMeters-best.interest.distanceMeters || (entry.ticket.key < best.ticket.key ? -1 : 1));
+      if (order === undefined || order < 0) best = entry;
+    }
+    return best;
+  }
+  get hasQueuedWork(): boolean {
+    for (const entry of this.entries.values()) if (entry.wanted && entry.phase === 'QUEUED') return true;
+    return false;
   }
   next(now: number): {ticket: CellTicket; interest: CellInterest} | null {
     if (!Number.isFinite(now) || now < 0) throw new RangeError('INVALID_SCHEDULER_TIME');
     if (this.inFlight >= STREAM_LIMITS.maxInFlight ||
       this.queued + this.reservedBytes + STREAM_LIMITS.reservedCellBytes > STREAM_LIMITS.maxQueuedBytes) return null;
-    const entry = this.ordered().find(e => e.wanted && (e.phase === 'QUEUED' ||
+    const entry = this.firstMatching(e => e.wanted && (e.phase === 'QUEUED' ||
       (e.phase === 'ERROR' && e.attempts < STREAM_LIMITS.maxAttempts && e.nextRetry <= now)));
     if (!entry) return null;
     entry.ticket = this.ticket(entry.ticket.key); entry.phase = 'GENERATING'; entry.attempts++;
@@ -85,8 +95,14 @@ export class CellScheduler<T> {
     }
     return null;
   }
+  retryFailures(code: string): void {
+    for (const entry of this.entries.values()) {
+      if (entry.phase !== 'ERROR' || entry.error !== code || !entry.wanted) continue;
+      entry.phase = 'QUEUED'; entry.attempts = 0; entry.nextRetry = 0; delete entry.error;
+    }
+  }
   ready(): {ticket:CellTicket; value:T; bytes:number} | null {
-    const e = this.ordered().find(item => item.wanted && item.phase === 'CPU_READY');
+    const e = this.firstMatching(item => item.wanted && item.phase === 'CPU_READY');
     return e && e.value !== undefined ? {ticket:e.ticket, value:e.value, bytes:e.bytes} : null;
   }
   isReady(ticket: CellTicket): boolean {

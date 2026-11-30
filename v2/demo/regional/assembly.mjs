@@ -1,4 +1,5 @@
 import { BUILDING_LIMITS, buildingSeed } from '../../src/generation/buildings/model.ts';
+import { MAKKAH_HARAM, MAKKAH_HARAM_SITE, siteMercator } from '../../src/generation/landmarks/catalog.ts';
 import { normalizeBuildingProperties } from '../buildings/mapbox-buildings.mjs';
 import { regionalMercator } from './contract.mjs';
 import semoySurfaces from './catalog/semoy-surfaces.json';
@@ -27,24 +28,40 @@ function overlapsBuilding(a,b){
   return overlap>Math.min(aa,bb)*.75&&Math.min(aa,bb)>Math.max(aa,bb)*.45;
 }
 
+function pedestrianArea(properties){
+  const tags={...properties.tags,...properties};
+  return !['private','no','restricted'].includes(tags.access) && (tags.highway==='pedestrian' || tags.place==='square');
+}
+
 const surfaceCatalog=[semoySurfaces].map(dataset=>({
   attribution:`<a href="${dataset.attributionUrl}">${dataset.attribution}</a>`,
   areas:dataset.features.flatMap(feature=>polygons(feature.geometry).map(polygon=>{
     const rings=polygon.map(ring);
-    return {bounds:bounds(rings[0]),area:{cover:feature.properties.kind,rings}};
+    return {bounds:bounds(rings[0]),pedestrian:pedestrianArea(feature.properties),area:{cover:feature.properties.kind,rings}};
   })),
 }));
 
+const [apronWest,apronNorth,apronEast,apronSouth]=MAKKAH_HARAM.apron;
+const haramPaving=[MAKKAH_HARAM.outline,[[apronWest,apronNorth],[apronEast,apronNorth],
+  [apronEast,apronSouth],[apronWest,apronSouth]]].map(outline=>{
+  const polygon=outline.map(([x,z])=>{const {u,v}=siteMercator(MAKKAH_HARAM_SITE,x,z);return [u,v];});
+  return {bounds:bounds(polygon),area:{cover:'PAVERS',rings:[polygon]}};
+});
+
 export function catalogLandCover(id){
   const n=2**id.level,cellBounds=[id.x/n,id.y/n,(id.x+1)/n,(id.y+1)/n];
-  const coverAreas=[],attributions=[];
+  const coverAreas=haramPaving.filter(entry=>overlaps(cellBounds,entry.bounds)).map(entry=>entry.area);
+  const pedestrianAreas=coverAreas.map(area=>area.rings),attributions=[];
+  const near=[cellBounds[0]-1/n,cellBounds[1]-1/n,cellBounds[2]+1/n,cellBounds[3]+1/n];
   for(const dataset of surfaceCatalog){
     const local=dataset.areas.filter(entry=>overlaps(cellBounds,entry.bounds));
-    if(!local.length)continue;
+    const plazas=dataset.areas.filter(entry=>entry.pedestrian && overlaps(near,entry.bounds));
+    pedestrianAreas.push(...plazas.map(entry=>entry.area.rings));
+    if(!local.length && !plazas.length)continue;
     coverAreas.push(...local.map(entry=>entry.area));
     attributions.push(dataset.attribution);
   }
-  return {coverAreas,attributions};
+  return {coverAreas,...(pedestrianAreas.length ? {pedestrianAreas} : {}),attributions};
 }
 
 export function regionalBridgeHints(input){
@@ -55,7 +72,7 @@ export function regionalBridgeHints(input){
 
 export function regionalAssembly(input,id){
   const n=2**id.level,margin=2/n, box=[id.x/n-margin,id.y/n-margin,(id.x+1)/n+margin,(id.y+1)/n+margin];
-  const buildings=[],coverAreas=[],features=[];
+  const buildings=[],coverAreas=[],pedestrianAreas=[],features=[];
   for(const feature of input.buildings.features){
     const origin=feature.properties._zerana;
     for(const [index,polygon] of polygons(feature.geometry).entries()){
@@ -73,7 +90,9 @@ export function regionalAssembly(input,id){
   for(const feature of input.landCover.features){
     for(const polygon of polygons(feature.geometry)){
       const rings=polygon.map(ring);
-      if(overlaps(box,bounds(rings[0])))coverAreas.push({cover:feature.properties.kind,rings});
+      if(!overlaps(box,bounds(rings[0])))continue;
+      coverAreas.push({cover:feature.properties.kind,rings});
+      if(pedestrianArea(feature.properties))pedestrianAreas.push(rings);
     }
   }
   for(const feature of [...input.trees.features,...input.hedges.features]){
@@ -87,13 +106,28 @@ export function regionalAssembly(input,id){
   }
   function mergeBuildings(baseline){
     if(!buildings.length)return baseline;
-    // Compare only the vicinity of the current cell. Keep Mapbox coverage
-    // outside the survey and prefer the local contour for overlapping venues.
-    return [...buildings,...baseline.filter(b=>{
+    const matched=new Map();
+    const outside=baseline.filter(b=>{
       const candidate=bounds(b.outer),[x,y]=center(candidate);
       if(x<box[0]||x>box[2]||y<box[1]||y>box[3])return false;
-      return !buildings.some(row=>overlapsBuilding(row.footprintBounds,candidate));
-    })];
+      const overlaps=buildings.filter(row=>overlapsBuilding(row.footprintBounds,candidate));
+      if (overlaps.length===1) {
+        const row=overlaps[0];
+        matched.set(row,matched.has(row) ? null : b);
+      } else for (const row of overlaps) matched.set(row,null);
+      return !overlaps.length;
+    });
+    const surveyed=buildings.map(row=>{
+      const venue=matched.get(row);
+      if (!venue) return row;
+      const canShareUse=row.use==='unknown' || row.use===venue.use;
+      const canShareRetail=venue.groundFloorUse==='retail' && ['unknown','residential','commercial','mixed'].includes(row.use);
+      return {...row, countryCode:row.countryCode ?? venue.countryCode, regionCode:row.regionCode ?? venue.regionCode,
+        ...(canShareUse && venue.use!=='unknown' && venue.use ? {use:venue.use,kind:venue.kind} : {}),
+        ...(canShareUse && venue.venue && !row.venue ? {venue:venue.venue} : {}),
+        ...(canShareRetail && !row.groundFloorUse ? {groundFloorUse:'retail'} : {})};
+    });
+    return [...surveyed,...outside];
   }
-  return {mergeBuildings,coverAreas,features,attributions:input.sources.map(source=>source.attribution)};
+  return {mergeBuildings,coverAreas,pedestrianAreas,features,attributions:input.sources.map(source=>source.attribution)};
 }

@@ -3,7 +3,8 @@ import { validateHydroCohort } from '../hydro/cohort.mjs';
 import { waterPacketBytes } from '../../src/generation/water/surface.ts';
 import { WATER_VERSION } from '../../src/generation/water/model.ts';
 import { environmentPacketBytes } from '../../src/generation/environment/debug-packet.ts';
-import { LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { LAND_COVER_SIZE, LAND_COVER_VERSION, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { SPORT_COURTS } from '../../src/generation/environment/sport-court.ts';
 import { validateRoadSurface, roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
@@ -14,13 +15,14 @@ import { streetDressingPacketBytes,validateStreetDressingPacket } from '../../sr
 export function packetCacheKey(job) {
   // Every change of formula/format/source/LOD creates a separate namespace.
   return `stream-packet-v3-bvh/WGS84-ECEF/terrain-v1/${job.source}/${job.profile}/` +
-    `${job.source === 'mapbox' ? 'unresolved-preview' : 'ellipsoidal'}/${job.hydro?`${HYDRO_VERSION}/${WATER_VERSION}/`:''}${job.engineering?'real-engineering-v1/':''}${streamCellKey(job.id)}/N${job.subdivisions}`;
+    `${job.source === 'mapbox' ? 'unresolved-preview' : 'ellipsoidal'}/${job.hydro?`${HYDRO_VERSION}/${WATER_VERSION}/${LAND_COVER_VERSION}/`:''}${job.engineering?'real-engineering-v1/':''}${streamCellKey(job.id)}/N${job.subdivisions}`;
 }
 export function packetBytes(bundle) {
   const p = bundle.packet;
   return p.positions.byteLength + p.normals.byteLength + p.uvs.byteLength + p.indices.byteLength +
     p.heightsMeters.byteLength + (bundle.texture?.rgba.byteLength || 0) + (bundle.landCover?.rgba.byteLength || 0) +
     (bundle.landCover?.materialIds?.byteLength || 0) +
+    (bundle.landCover?.sportCourts ? bundle.landCover.sportCourts.mask.byteLength+bundle.landCover.sportCourts.layouts.byteLength : 0) +
     (bundle.roadSurface ? roadSurfaceBytes(bundle.roadSurface) : 0) +
     (bundle.water ? waterPacketBytes(bundle.water) : 0) +
     (bundle.environment ? environmentPacketBytes(bundle.environment) : 0) +
@@ -89,8 +91,21 @@ export function validatePacket(bundle, job) {
     if(job.source!=='mapbox'||cover.cellKey!==streamCellKey(p.id)||cover.size!==LAND_COVER_SIZE||
       !(cover.rgba instanceof Uint8Array)||cover.rgba.length!==LAND_COVER_SIZE**2*4||
       (cover.materialIds!==undefined&&(!(cover.materialIds instanceof Uint8Array)||
-        cover.materialIds.length!==LAND_COVER_SIZE**2||cover.materialIds.some(value=>value>LAND_SURFACE_IDS.WET_SAND)))||
+        cover.materialIds.length!==LAND_COVER_SIZE**2||cover.materialIds.some(value=>value>LAND_SURFACE_IDS.FIELD_LINE)))||
       cover.rgba.some((value,index)=>index%4===3&&value!==255))throw new Error('INVALID_STREAM_LAND_COVER');
+    if (cover.sportCourts) {
+      const {mask,layouts}=cover.sportCourts, stride=SPORT_COURTS.valuesPerCourt;
+      const courts=layouts?.length/stride;
+      if(!cover.materialIds || !(mask instanceof Uint8Array) || mask.length!==LAND_COVER_SIZE**2 ||
+        !(layouts instanceof Float32Array) || !Number.isInteger(courts) || courts<1 || courts>SPORT_COURTS.maxPerCell ||
+        mask.some(index=>index>courts) || layouts.some(value=>!Number.isFinite(value)))
+        throw new Error('INVALID_STREAM_SPORT_COURT');
+      for (let i=0;i<layouts.length;i+=stride) {
+        const [kind,scale,stroke]=layouts.subarray(i+8,i+11);
+        if(!Number.isInteger(kind)||kind<1||kind>4||scale<=0||scale>1||stroke<=0||stroke>.12||
+          layouts[i+3]<=0||layouts[i+7]<=0)throw new Error('INVALID_STREAM_SPORT_COURT');
+      }
+    }
   }
   if(bundle.buildings){
     if(!job.visuals||(!job.hydro&&!job.engineering))throw new Error('UNEXPECTED_BUILDING_PACKET');
@@ -111,6 +126,7 @@ export function transferBuffers(bundle) {
     ...(bundle.texture ? [bundle.texture.rgba.buffer] : []),
     ...(bundle.landCover ? [bundle.landCover.rgba.buffer] : []),
     ...(bundle.landCover?.materialIds ? [bundle.landCover.materialIds.buffer] : []),
+    ...(bundle.landCover?.sportCourts ? [bundle.landCover.sportCourts.mask.buffer,bundle.landCover.sportCourts.layouts.buffer] : []),
     ...(bundle.roadSurface ? [bundle.roadSurface.positions.buffer,bundle.roadSurface.normals.buffer,bundle.roadSurface.colors.buffer,bundle.roadSurface.uvs.buffer,bundle.roadSurface.paintCoordinates.buffer,bundle.roadSurface.indices.buffer] : []),
     ...(bundle.roadSurface?.walkableIndices?[bundle.roadSurface.walkableIndices.buffer]:[]),
     ...(bundle.water ? [bundle.water.positions.buffer,bundle.water.normals.buffer,bundle.water.uvs.buffer,bundle.water.indices.buffer,bundle.water.shoreInfluence.buffer] : []),

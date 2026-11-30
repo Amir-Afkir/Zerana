@@ -43,14 +43,18 @@ export function parseRoadMetadata(json){
   return {maxzoom:json.maxzoom,attribution:json.attribution,
     version:typeof json.modified==='number'&&Number.isFinite(json.modified)?String(json.modified):'live-unversioned'};
 }
-/** Fixed allowlisted endpoint. No arbitrary TileJSON URL/template is executed.
- * No persistence; one bounded worker-local decoded LRU, tied to this token. */
+/** Fixed allowlisted endpoint. Both tile caches are bounded, worker-local and token-scoped. */
 export class RoadSource {
   // Native WorkerGlobalScope.fetch requires its global receiver, unlike Node mocks.
-  constructor(fetcher=(url,init)=>globalThis.fetch(url,init)){this.fetcher=fetcher;this.cache=new WeightedLru(16*1048576,16);this.token=null;this.metadata=null;this.decodedSnapshots=0;}
+  constructor(fetcher=(url,init)=>globalThis.fetch(url,init)){
+    this.fetcher=fetcher;this.cache=new WeightedLru(16*1048576,16);
+    this.encoded=new WeightedLru(8*1048576,64);
+    this.token=null;this.metadata=null;this.decodedSnapshots=0;
+  }
+  get accountedBytes(){return this.cache.bytes+this.encoded.bytes;}
   async load(cells,token,signal,grant,onHttpAttempt=()=>{},includeBuildings=false){
     if(!isPublicMapboxToken(token)||!Number.isInteger(grant)||grant<0||grant>ROAD_HTTP_LIMIT)throw new Error('ROAD_REQUEST_CONTRACT');
-    if(this.token!==token){this.cache.clear();this.metadata=null;this.token=token;this.decodedSnapshots=0;}
+    if(this.token!==token){this.cache.clear();this.encoded.clear();this.metadata=null;this.token=token;this.decodedSnapshots=0;}
     let attempts=0;
     const request=async path=>{
       aborted(signal);if(attempts>=grant)throw new Error('ROAD_HTTP_BUDGET');onHttpAttempt();attempts++;
@@ -79,15 +83,21 @@ export class RoadSource {
       const warm=new Map();
       for(const id of ordered){
         const cacheKey=`${tileKey(id)}:${Number(includeBuildings)}`,tile=this.cache.get(cacheKey);
-        if(tile)warm.set(cacheKey,tile);
+        if(tile){warm.set(cacheKey,tile);this.encoded.get(tileKey(id));}
       }
       let payload=0,environmentDropped=false,buildingBytes=0;
       for(const id of ordered){
         aborted(signal);const key=tileKey(id),cacheKey=`${key}:${Number(includeBuildings)}`;let tile=warm.get(cacheKey);
         warm.delete(cacheKey);
         if(!tile){
-          const bytes=await request(`${TILESET}/${key}.vector.pbf`);
-          tile=decodeVectorSnapshot(bytes,id,{providerId:TILESET,version:this.metadata.version,digest:await sha(bytes)},includeBuildings);
+          let encoded=this.encoded.get(key);
+          const needsDownload=!encoded;
+          if(needsDownload){
+            const bytes=await request(`${TILESET}/${key}.vector.pbf`);
+            encoded={bytes,digest:await sha(bytes)};
+          }
+          tile=decodeVectorSnapshot(encoded.bytes,id,{providerId:TILESET,version:this.metadata.version,digest:encoded.digest},includeBuildings);
+          if(needsDownload)this.encoded.set(key,encoded,encoded.bytes.byteLength+256);
           this.decodedSnapshots++;this.cache.set(cacheKey,tile,tile.decodedBytes);
         }
         if(environmentDropped)tile=withoutEnvironment(tile);
@@ -108,7 +118,7 @@ export class RoadSource {
         }
       }
       if(owners)tiles.sort((a,b)=>tileKey(a).localeCompare(tileKey(b)));
-      return {tiles,attribution:this.metadata.attribution,attempts,sourceZoom:z,cacheBytes:this.cache.bytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
+      return {tiles,attribution:this.metadata.attribution,attempts,sourceZoom:z,cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){error.attempts=attempts;throw error;}
   }
 }

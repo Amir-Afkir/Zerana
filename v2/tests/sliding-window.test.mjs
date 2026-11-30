@@ -182,6 +182,10 @@ test('recycled BVHs survive repeated origin changes and neighbour additions',()=
   const {id,packets,frame,physics}=physicsFixture();physics.setCapacity(16);physics.setActiveCells([id]);
   const builds=physics.bvhBuildCount;
   for(let i=0;i<100;i++)physics.rebase(createGeoAnchor(geo(2.35+i*.001,48.86)));
+  const moved=createGeoAnchor(scheme.getCenter(scheme.getNeighbors(id)[0]));
+  physics.rebase(moved);
+  assert(physics.hasSupport(ecefToThreeLocal(frame.ecef,moved),[0,1,0],.3));
+  assert(!physics.hasSupport([0,0,0],[0,1,0],.3));
   physics.rebase(frame);physics.syncPackets(packets);assert.equal(physics.bvhBuildCount,builds);
   const extra=buildTerrainCell(cellId(17,id.x+2,id.y),new TerrainSampler(syntheticElevation('flat')),16);
   physics.syncPackets([...packets,extra]);assert.equal(physics.bvhBuildCount,builds+1);

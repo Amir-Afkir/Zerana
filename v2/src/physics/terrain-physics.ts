@@ -14,6 +14,8 @@ export const COLLISION = Object.freeze({skinMeters:.015, toleranceMeters:1e-6, m
   maxSlides:5, maxTriangles:131072, maxQueryTriangles:4096, maxMotionMeters:100,
   maxStreamCellTriangles:Math.floor(22000/3),
   maxBuildingWallTrianglesPerCell:2*BUILDING_LIMITS.maxCellPoints, maxWalkableTrianglesPerCell:8192});
+const RAY_EDGE_TOLERANCE_METERS = 2e-5;
+const SUPPORT_RAY_DISTANCE_METERS = 128;
 export interface Capsule { readonly foot: Vec3; readonly up: Vec3; readonly height: number; readonly radius: number; }
 export interface Motion { readonly position: Vec3; readonly normals: readonly Vec3[]; readonly limited: boolean; }
 export interface PhysicsWorld {
@@ -28,6 +30,7 @@ interface Collider {
   readonly walkable: TriangleIndex | undefined;
   readonly toCell: LocalFrameTransform; readonly fromCell: LocalFrameTransform;
 }
+const cellKey = ({level,x,y}: WorldCellId): string => `${level}/${x}/${y}`;
 function endpoints(c: Capsule): readonly [Vec3,Vec3] {
   vector(...c.foot); vector(...c.up);
   if(!Number.isFinite(c.height)||!Number.isFinite(c.radius)||c.radius<=0||c.height<2*c.radius||c.height>5||Math.abs(length(c.up)-1)>1e-6)
@@ -41,8 +44,15 @@ function endpoints(c: Capsule): readonly [Vec3,Vec3] {
 export class TerrainPhysics implements PhysicsWorld {
   private colliders: readonly Collider[];
   private readonly buildingWalls = new Map<TerrainCellPacket, TriangleIndex>();
+  private landmarks: readonly {index:TriangleIndex; anchor:GeoAnchor; toCell:LocalFrameTransform; fromCell:LocalFrameTransform}[] = [];
+  setLandmarks(entries:readonly {anchor:GeoAnchor;index:TriangleIndex}[]):void {
+    if (entries.length>8 || entries.some(e=>!(e.index instanceof TriangleIndex) || e.index.triangleCount>1024))
+      throw new RangeError('Landmark collision budget exceeded');
+    this.landmarks=entries.map(e=>({...e,toCell:frameTransform(this.frame,e.anchor),fromCell:frameTransform(e.anchor,this.frame)}));
+  }
   private count = 0;
   private activeKeys: ReadonlySet<string> | null = null;
+  private activeColliders: readonly Collider[] | null = null;
   private built = 0;
   private adopted = 0;
   private frame: GeoAnchor;
@@ -78,18 +88,18 @@ export class TerrainPhysics implements PhysicsWorld {
   syncPackets(packets: readonly TerrainCellPacket[], prepared: ReadonlyMap<TerrainCellPacket, TriangleIndex> = new Map(),
     walkable: ReadonlyMap<TerrainCellPacket, TriangleIndex> = new Map()): void {
     if(!packets.length||packets.length>this.maxCells) throw new RangeError('Terrain collider capacity exceeded');
-    const key=(p:TerrainCellPacket): string => `${p.id.level}/${p.id.x}/${p.id.y}`;
-    if(new Set(packets.map(key)).size!==packets.length) throw new Error('Duplicate collider cell');
+    const keys=new Set(packets.map(p=>cellKey(p.id)));
+    if(keys.size!==packets.length) throw new Error('Duplicate collider cell');
     const count=packets.reduce((n,p)=>n+p.indices.length/3,0);
     if(count>this.maxTriangles) throw new RangeError('Collision budget exceeded');
-    if (this.activeKeys && [...this.activeKeys].some(k => !packets.some(p => key(p) === k)))
+    if (this.activeKeys && [...this.activeKeys].some(key=>!keys.has(key)))
       throw new Error('ACTIVE_COLLIDER_EVICTION');
-    const old=new Map(this.colliders.map(c=>[key(c.packet),c]));
+    const old=new Map(this.colliders.map(c=>[cellKey(c.packet.id),c]));
     const next=packets.map(p=>{
       if(p.altitudeAuthority!==this.altitudeAuthority ||
         (p.altitudeAuthority==='preview-only'&&!this.allowPreview) ||
         (p.altitudeAuthority==='ellipsoidal'&&p.verticalReference!=='ELLIPSOIDAL_WGS84')) throw new Error('INVALID_COLLIDER_AUTHORITY');
-      const previous=old.get(key(p));if(previous?.packet===p)return previous;
+      const previous=old.get(cellKey(p.id));if(previous?.packet===p)return previous;
       const cell=createGeoAnchor(p.anchor.geodetic);
       const index = prepared.get(p) ?? new TriangleIndex(p.positions,p.indices);
       if (!(index instanceof TriangleIndex) || index.triangleCount !== p.indices.length/3) throw new Error('INVALID_PREPARED_COLLIDER');
@@ -97,14 +107,14 @@ export class TerrainPhysics implements PhysicsWorld {
         toCell:frameTransform(this.frame,cell),fromCell:frameTransform(cell,this.frame)};
     });
     // Count only successfully published builds; existing identities are reused.
-    const added = next.filter(c => old.get(key(c.packet)) !== c);
+    const added = next.filter(c => old.get(cellKey(c.packet.id)) !== c);
     this.built += added.length;
     this.adopted += added.filter(c => prepared.has(c.packet)).length;
     if (this.buildingWalls.size) {
       const resident = new Set(packets);
       for (const packet of this.buildingWalls.keys()) if (!resident.has(packet)) this.buildingWalls.delete(packet);
     }
-    this.colliders=next;this.count=count;
+    this.setColliders(next);this.count=count;
   }
   private checkedWalkable(index: TriangleIndex | undefined): TriangleIndex | undefined {
     if(index && (!(index instanceof TriangleIndex) || index.triangleCount>COLLISION.maxWalkableTrianglesPerCell))
@@ -125,17 +135,21 @@ export class TerrainPhysics implements PhysicsWorld {
   }
   /** Visibility and collision activation change together, without rebuilding a BVH. */
   setActiveCells(ids: readonly WorldCellId[] | null): void {
-    if (ids === null) { this.activeKeys = null; return; }
-    const keys = new Set(ids.map(id => `${id.level}/${id.x}/${id.y}`));
-    const resident = new Set(this.colliders.map(c => `${c.packet.id.level}/${c.packet.id.x}/${c.packet.id.y}`));
-    if (ids.some(id => id.scheme !== 'web-mercator') || !keys.size || keys.size !== ids.length || [...keys].some(key => !resident.has(key)))
+    if (ids === null) { this.activeKeys = null; this.activeColliders = null; return; }
+    const keys = new Set(ids.map(cellKey));
+    const active=this.colliders.filter(c=>keys.has(cellKey(c.packet.id)));
+    const activeKeys=new Set(active.map(c=>cellKey(c.packet.id)));
+    if (ids.some(id => id.scheme !== 'web-mercator') || !keys.size || keys.size !== ids.length || activeKeys.size!==keys.size)
       throw new Error('ACTIVE_COLLIDER_NOT_RESIDENT');
     this.activeKeys = keys;
+    this.activeColliders = active;
   }
-  private enabled(c: Collider): boolean {
-    return this.activeKeys === null || this.activeKeys.has(`${c.packet.id.level}/${c.packet.id.x}/${c.packet.id.y}`);
+  private setColliders(colliders: readonly Collider[]): void {
+    const keys=this.activeKeys;
+    this.activeColliders=keys?colliders.filter(c=>keys.has(cellKey(c.packet.id))):null;
+    this.colliders=colliders;
   }
-  get activeColliderCount(): number { return this.colliders.filter(c => this.enabled(c)).length; }
+  get activeColliderCount(): number { return (this.activeColliders??this.colliders).length; }
   get bvhBuildCount(): number { return this.built; }
   get mainThreadBvhBuildCount(): number { return this.built - this.adopted; }
   get preparedBvhAdoptions(): number { return this.adopted; }
@@ -151,14 +165,14 @@ export class TerrainPhysics implements PhysicsWorld {
   get colliderCount(): number { return this.colliders.length; }
   rebase(anchor: GeoAnchor): void {
     // Prepare every transform before publishing the new frame in one assignment.
-    this.colliders=this.colliders.map(c=>({...c,toCell:frameTransform(anchor,c.anchor),fromCell:frameTransform(c.anchor,anchor)}));
+    this.setColliders(this.colliders.map(c=>({...c,toCell:frameTransform(anchor,c.anchor),fromCell:frameTransform(c.anchor,anchor)})));
     this.frame=anchor;
+    this.setLandmarks(this.landmarks);
   }
-  dispose(): void { this.colliders=[];this.buildingWalls.clear();this.count=0;this.activeKeys=null; }
+  dispose(): void { this.colliders=[];this.activeColliders=null;this.landmarks=[];this.buildingWalls.clear();this.count=0;this.activeKeys=null; }
   private candidates(points: readonly Vec3[],radius: number): readonly Triangle[]{
     const result: Triangle[]=[];
-    for(const c of this.colliders){
-      if (!this.enabled(c)) continue;
+    for(const c of this.activeColliders??this.colliders){
       const box=bounds(points.map(p=>transformPoint(p,c.toCell)),radius);
       const triangles=c.index.query(box);
       const street=c.walkable?.query(box)??[];
@@ -167,6 +181,12 @@ export class TerrainPhysics implements PhysicsWorld {
       for(const t of triangles) result.push({a:transformPoint(t.a,c.fromCell),b:transformPoint(t.b,c.fromCell),c:transformPoint(t.c,c.fromCell)});
       for(const t of street) result.push({a:transformPoint(t.a,c.fromCell),b:transformPoint(t.b,c.fromCell),c:transformPoint(t.c,c.fromCell)});
       for(const t of walls) result.push({a:transformPoint(t.a,c.fromCell),b:transformPoint(t.b,c.fromCell),c:transformPoint(t.c,c.fromCell)});
+    }
+    for (const site of this.landmarks) {
+      const box=bounds(points.map(p=>transformPoint(p,site.toCell)),radius);
+      const faces=site.index.query(box);
+      if (result.length+faces.length>COLLISION.maxQueryTriangles) throw new RangeError('Collision query budget exceeded');
+      for (const t of faces) result.push({a:transformPoint(t.a,site.fromCell),b:transformPoint(t.b,site.fromCell),c:transformPoint(t.c,site.fromCell)});
     }
     return result;
   }
@@ -223,13 +243,15 @@ export class TerrainPhysics implements PhysicsWorld {
   raycast(origin: Vec3,direction: Vec3,maxDistance: number): {distance:number;normal:Vec3}|null {
     vector(...origin);direction=unit(direction);
     if(!Number.isFinite(maxDistance)||maxDistance<=0||maxDistance>512) throw new RangeError('Invalid ray length');
+    return this.raycastColliders(origin,direction,maxDistance,this.activeColliders??this.colliders);
+  }
+  private raycastColliders(origin: Vec3,direction: Vec3,maxDistance: number,colliders: readonly Collider[]): {distance:number;normal:Vec3}|null {
     let nearest=maxDistance,normal: Vec3|null=null;
-    for(const c of this.colliders){
-      if (!this.enabled(c)) continue;
+    for(const c of colliders){
       const from=transformPoint(origin,c.toCell),dir=transformDirection(direction,c.toCell);
-      const box=bounds([from,add(from,scale(dir,maxDistance))],2e-5);
+      const box=bounds([from,add(from,scale(dir,maxDistance))],RAY_EDGE_TOLERANCE_METERS);
       for(const t of [...c.index.query(box),...(c.walkable?.query(box)??[])]){
-        const distance=rayTriangle(from,dir,t,2e-5);
+        const distance=rayTriangle(from,dir,t,RAY_EDGE_TOLERANCE_METERS);
         if(distance!==null && distance<=nearest){
           nearest=distance;normal=transformDirection(unit(cross(sub(t.b,t.a),sub(t.c,t.a))),c.fromCell);
         }
@@ -241,9 +263,21 @@ export class TerrainPhysics implements PhysicsWorld {
     // Conservative operational guard for the loaded patch. Nine footprint probes;
     // not a proof of arbitrary polygon coverage and not a streaming fallback.
     const right=unit(cross(up,Math.abs(up[0])<.8?[1,0,0]:[0,0,1])),forward=cross(right,up);
+    const origin=add(foot,up),down=unit(scale(up,-1)),probeRadius=radius+.05;
+    vector(...origin);
+    // Enclose all nine parallel probes in each cell's own frame. Consider street
+    // geometry independently since bridge decks can extend beyond the terrain.
+    const margin=Math.abs(probeRadius)*Math.max(1,length(up))+2*RAY_EDGE_TOLERANCE_METERS;
+    const active=this.activeColliders??this.colliders;
+    const colliders=Number.isFinite(margin)?active.filter(c=>{
+      const from=transformPoint(origin,c.toCell),dir=transformDirection(down,c.toCell);
+      const box=bounds([from,add(from,scale(dir,SUPPORT_RAY_DISTANCE_METERS))],margin);
+      return c.index.intersectsBox(box)||c.walkable?.intersectsBox(box);
+    }):active;
     for(let i=-1;i<8;i++){
-      const offset=i<0?[0,0,0] as Vec3:add(scale(right,Math.cos(i*Math.PI/4)*(radius+.05)),scale(forward,Math.sin(i*Math.PI/4)*(radius+.05)));
-      const hit=this.raycast(add(add(foot,offset),scale(up,1)),scale(up,-1),128);
+      const offset=i<0?[0,0,0] as Vec3:add(scale(right,Math.cos(i*Math.PI/4)*probeRadius),scale(forward,Math.sin(i*Math.PI/4)*probeRadius));
+      const from=add(add(foot,offset),up);vector(...from);
+      const hit=this.raycastColliders(from,down,SUPPORT_RAY_DISTANCE_METERS,colliders);
       if(!hit || dot(hit.normal,up)<=0) return false;
     }
     return true;

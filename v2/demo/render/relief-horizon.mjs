@@ -1,0 +1,564 @@
+import * as THREE from 'three';
+import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts';
+import { ecefToGeodetic } from '../../src/geo/ecef.ts';
+import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
+import { projectMercator } from '../../src/geo/mercator.ts';
+import { nearMakkah } from '../../src/generation/landmarks/catalog.ts';
+import { MAX_RELIEF_TILES } from '../hydro/relief-preview.mjs';
+import { waterMaterial, updateWaterLighting } from './water-surface-view.mjs';
+
+const MAX_MASK_SIDE = 256;
+const MAX_DETAILED_CELLS = 25;
+const MAX_JOIN_SUBDIVISIONS = 64;
+const MAX_SCENERY_SECTORS = 16;
+const MAX_SCENERY_BYTES = 12 * 1024 * 1024;
+const SCENERY_COVERAGE = {cover:'cover',road:'roads',water:'water',buildings:'buildings',trees:'vegetation'};
+const tileKey = id => `${id.level}/${id.x}/${id.y}`;
+const coverageKey = cells => cells.map(tileKey).sort().join(';');
+
+function containsCell(tile, cell) {
+  const scale = 2 ** (cell.level - tile.level);
+  return scale >= 1 && scale <= MAX_MASK_SIDE && Math.floor(cell.x / scale) === tile.x &&
+    Math.floor(cell.y / scale) === tile.y;
+}
+
+const SIDES = [
+  {dx:-1,dy:0, at:(step) => [step,0]},
+  {dx:1,dy:0, at:(step,n) => [step,n]},
+  {dx:0,dy:-1, at:(step) => [0,step]},
+  {dx:0,dy:1, at:(step,n) => [n,step]},
+];
+
+function maskTexture(data, side) {
+  const texture = new THREE.DataTexture(data, side, side, THREE.RedFormat);
+  texture.minFilter = texture.magFilter = THREE.NearestFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** Mask individual detail cells even when their window is incomplete. */
+function syncCoverageMask(record, cells, emptyMask) {
+  const tile = record.id;
+  const covered = cells.filter(cell => containsCell(tile, cell));
+  const key = coverageKey(covered);
+  if (key === record.maskKey) return;
+  record.maskKey = key;
+  if (!covered.length) {
+    record.mask?.dispose();
+    record.mask = null;
+    record.fullyCovered = false;
+    record.coverage.value = emptyMask;
+    return;
+  }
+  const level = Math.max(...covered.map(cell => cell.level));
+  const side = 2 ** (level - tile.level);
+  if (record.mask?.image.width !== side) {
+    record.mask?.dispose();
+    record.mask = maskTexture(new Uint8Array(side * side), side);
+    record.coverage.value = record.mask;
+  }
+  const data = record.mask.image.data;
+  data.fill(0);
+  for (const cell of covered) {
+    const width = 2 ** (level - cell.level);
+    const x = cell.x * width - tile.x * side, y = cell.y * width - tile.y * side;
+    for (let row = y; row < y + width; row++) data.fill(255, row * side + x, row * side + x + width);
+  }
+  record.fullyCovered = data.every(value => value === 255);
+  record.mask.needsUpdate = true;
+}
+
+function coverageRecord(id, cells, emptyMask) {
+  const record = {id, mask:null, maskKey:'', fullyCovered:false, coverage:{value:emptyMask}};
+  syncCoverageMask(record,cells,emptyMask);
+  return record;
+}
+
+function reliefGroundColor(anchor) {
+  const {u,v}=projectMercator(anchor.geodetic.longitudeRad,anchor.geodetic.latitudeRad);
+  return nearMakkah(u,v,10000)?0x9b8876:0x737850;
+}
+
+function maskMaterial(material, coverage) {
+  material.onBeforeCompile = shader => {
+    shader.uniforms.reliefCoverage = coverage;
+    shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\nvReliefUv = uv;');
+    shader.fragmentShader = 'uniform sampler2D reliefCoverage;\nvarying vec2 vReliefUv;\n' + shader.fragmentShader.replace(
+      '#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (texture2D(reliefCoverage, vReliefUv).r > 0.5) discard;');
+  };
+  return material;
+}
+
+function reliefMaterial(packet, coverage) {
+  return maskMaterial(new THREE.MeshStandardMaterial({
+    color: packet.water ? 0x527783 : reliefGroundColor(packet.anchor), roughness: 1,
+  }), coverage);
+}
+
+function makeSceneryLayer(layer, id, cells, emptyMask) {
+  const {kind,positions,normals,uvs,indices,colors,map} = layer;
+  const count = positions?.length / 3;
+  if (!Object.hasOwn(SCENERY_COVERAGE, kind) || !(positions instanceof Float32Array) ||
+      !(normals instanceof Float32Array) || !(uvs instanceof Float32Array) || !(colors instanceof Uint8Array) ||
+      !(indices instanceof Uint16Array || indices instanceof Uint32Array) ||
+      !Number.isInteger(count) || count < 3 || !indices.length || indices.length % 3 ||
+      normals.length !== positions.length || colors.length !== positions.length || uvs.length !== count * 2) return null;
+  if (map && (kind !== 'cover' || !Number.isInteger(map.size) || map.size < 1 || map.size > 256 ||
+    !(map.rgba instanceof Uint8Array) || map.rgba.length !== map.size ** 2 * 4)) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3, true));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.computeBoundingSphere();
+  const texture = map ? new THREE.DataTexture(map.rgba, map.size, map.size) : null;
+  if (texture) {
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.minFilter = texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+  }
+  const record = coverageRecord(id, cells, emptyMask), {coverage} = record;
+  const material = kind === 'water' ? waterMaterial({packet:{id}},coverage) : maskMaterial(new THREE.MeshLambertMaterial({
+      color: 0xffffff, map: texture, vertexColors: true, side: THREE.DoubleSide,
+      ...(kind === 'cover' ? {polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1} : {}),
+    }), coverage);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = `scenery-${kind}`;
+  return {...record, kind, mesh, texture, triangles: indices.length / 3, complete: kind === 'cover' && layer.complete === true};
+}
+
+function removeSceneryLayer({ mesh, mask, texture }) {
+  mesh.removeFromParent();
+  mesh.geometry.dispose();
+  mesh.material.dispose();
+  mask?.dispose();
+  texture?.dispose();
+}
+
+function place(mesh, from, world) {
+  const {rotation:r, translationMeters:t} = frameTransform(from, world);
+  mesh.matrix.set(r[0], r[1], r[2], t[0], r[3], r[4], r[5], t[1], r[6], r[7], r[8], t[2], 0, 0, 0, 1);
+  mesh.matrixWorldNeedsUpdate = true;
+}
+
+function sampleRelief({id, subdivisions:n, valid, mesh}, u, v) {
+  const scale = 2 ** id.level;
+  let x = (u * scale - id.x);
+  if (x < -1) x += scale;
+  if (x > 2) x -= scale;
+  x = Math.min(n, Math.max(0, x * n));
+  const y = Math.min(n, Math.max(0, (v * scale - id.y) * n));
+  const col = Math.min(n - 1, Math.floor(x)), row = Math.min(n - 1, Math.floor(y));
+  const dx = x - col, dy = y - row, a = row * (n + 1) + col;
+  const corners = dx + dy <= 1 ? [a, a + 1, a + n + 1] : [a + n + 2, a + 1, a + n + 1];
+  if (corners.some(index => !valid[index])) return null;
+  const weights = dx + dy <= 1 ? [1 - dx - dy, dx,dy] : [dx + dy - 1,1 - dy,1 - dx];
+  const positions = mesh.geometry.attributes.position.array;
+  const coordinate = axis => corners.reduce((sum,index,i) => sum + positions[index * 3 + axis] * weights[i], 0);
+  return [coordinate(0), coordinate(1), coordinate(2)];
+}
+
+function joinedEdge(packet, side, tile) {
+  const {id, subdivisions:n} = packet;
+  const scale = 2 ** id.level, frame = frameTransform(tile.anchor, packet.anchor);
+  const positions = [], indices = [];
+  const point = step => {
+    const [row,col] = side.at(step,n);
+    const sample = sampleRelief(tile, (id.x + col / n) / scale, (id.y + row / n) / scale);
+    if (!sample) return null;
+    const coarse = transformPoint(sample,frame);
+    const offset = (row * (n + 1) + col) * 3;
+    const detailed = packet.positions.subarray(offset,offset+3);
+    return {coarse, detailed, gap: Math.hypot(coarse[0]-detailed[0],coarse[1]-detailed[1],coarse[2]-detailed[2])};
+  };
+  let previous = point(0);
+  for (let step = 1; step <= n; step++) {
+    const current = point(step);
+    if (previous && current && Math.max(previous.gap,current.gap) > 0.01) {
+      const a = positions.length / 3;
+      positions.push(...previous.detailed,...previous.coarse,...current.detailed,...current.coarse);
+      indices.push(a,a + 1,a + 2,a + 1,a + 3,a + 2);
+    }
+    previous = current;
+  }
+  if (!indices.length) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return {anchor:packet.anchor, positions:geometry.attributes.position.array, normals:geometry.attributes.normal.array};
+}
+
+function joinGeometry(quadCapacity) {
+  const geometry = new THREE.BufferGeometry();
+  const indices = new Uint16Array(quadCapacity * 6);
+  for (let quad = 0; quad < quadCapacity; quad++) {
+    const a = quad * 4, i = quad * 6;
+    indices.set([a,a+1,a+2,a+1,a+3,a+2],i);
+  }
+  geometry.setIndex(new THREE.BufferAttribute(indices,1));
+  for (const name of ['position','normal']) {
+    geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(quadCapacity*12),3).setUsage(THREE.DynamicDrawUsage));
+  }
+  geometry.boundingBox = new THREE.Box3();
+  geometry.boundingSphere = new THREE.Sphere();
+  return geometry;
+}
+
+function updateJoinGeometry(geometry, edges, world, quads) {
+  const {position,normal} = geometry.attributes, bounds = geometry.boundingBox;
+  const rotation = new THREE.Matrix3(), translation = new THREE.Vector3(), point = new THREE.Vector3();
+  bounds.makeEmpty();
+  let offset = 0;
+  for (const edge of edges) {
+    const frame = frameTransform(edge.anchor,world), {positions,normals} = edge;
+    rotation.set(...frame.rotation);
+    translation.fromArray(frame.translationMeters);
+    for (let i = 0; i < positions.length; i += 3) {
+      point.fromArray(positions,i).applyMatrix3(rotation).add(translation);
+      point.toArray(position.array,offset+i);
+      bounds.expandByPoint(point);
+      point.fromArray(normals,i).applyMatrix3(rotation).toArray(normal.array,offset+i);
+    }
+    offset += positions.length;
+  }
+  bounds.getBoundingSphere(geometry.boundingSphere);
+  geometry.setDrawRange(0,quads*6);
+  for (const attribute of [position,normal]) {
+    attribute.clearUpdateRanges();
+    attribute.addUpdateRange(0,offset);
+    attribute.needsUpdate = true;
+  }
+}
+
+/** A separately owned render-only layer. None of its meshes can become colliders. */
+export class ReliefHorizon {
+  constructor(scene) {
+    this.scene = scene;
+    this.root = new THREE.Group();
+    this.root.name = 'relief-horizon';
+    this.tiles = new Map();
+    this.cells = [];
+    this.detailedPackets = [];
+    this.coverageKey = '';
+    this.reliefCoverage = [];
+    this.reliefCoverageKey = '';
+    this.world = null;
+    this.emptyMask = null;
+    this.join = null;
+    this.joinAnchor = null;
+    this.joinEdges = [];
+    this.joinEdgesByPacket = new WeakMap();
+    this.sceneryRoot = new THREE.Group();
+    this.sceneryRoot.name = 'scenery-horizon';
+    this.root.add(this.sceneryRoot);
+    this.scenery = new Map();
+    this.sceneryBytes = 0;
+    this.sceneryCoverage = new Map();
+    this.sceneryLayers = {roads:true,water:true};
+    this.sceneryLighting = null;
+  }
+
+  elevationAt(u,v) {
+    if(!this.world)return;
+    for(const tile of this.tiles.values()){
+      const scale=2**tile.id.level;
+      if(Math.floor(u*scale)!==tile.id.x||Math.floor(v*scale)!==tile.id.y)continue;
+      const position=sampleRelief(tile,u,v);
+      if(position)return ecefToGeodetic(threeLocalToEcef(position,tile.anchor)).ellipsoidHeightMeters;
+    }
+  }
+
+  install(packets, world) {
+    if (!world || !packets.length) return;
+    this.sync(world, this.cells, this.detailedPackets);
+    if (!this.emptyMask) this.emptyMask = maskTexture(new Uint8Array(1), 1);
+    if (!this.root.parent) this.scene.add(this.root);
+    let changed = false;
+    for (const packet of packets.slice(0, MAX_RELIEF_TILES)) {
+      const key = tileKey(packet.id), old = this.tiles.get(key);
+      if (old && old.revision === packet.revision) {
+        this.tiles.delete(key);
+        this.tiles.set(key, old);
+        continue;
+      }
+      if (old) this.remove(key);
+      while (this.tiles.size >= MAX_RELIEF_TILES) this.remove(this.tiles.keys().next().value);
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(packet.positions, 3));
+      geometry.setAttribute('normal', new THREE.BufferAttribute(packet.normals, 3));
+      geometry.setAttribute('uv', new THREE.BufferAttribute(packet.uvs, 2));
+      geometry.setIndex(new THREE.BufferAttribute(packet.indices, 1));
+      const record = coverageRecord(packet.id, this.reliefCoverage, this.emptyMask);
+      const material = reliefMaterial(packet, record.coverage);
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.matrixAutoUpdate = false;
+      mesh.visible = !record.fullyCovered;
+      place(mesh, packet.anchor, world);
+      this.root.add(mesh);
+      this.tiles.set(key, {...record, revision:packet.revision, anchor:packet.anchor, subdivisions:packet.subdivisions,
+        valid:packet.valid, mesh});
+      changed = true;
+    }
+    if (changed) this.joinDetail();
+  }
+
+  syncReliefCoverage() {
+    const cells = this.cells.slice();
+    if (this.sceneryRoot.visible && this.sceneryLayers.cover !== false) for (const sector of this.scenery.values()) {
+      if (sector.layers.some(layer => layer.complete)) cells.push(sector.id);
+    }
+    const key = coverageKey(cells);
+    if (key === this.reliefCoverageKey) return;
+    this.reliefCoverageKey = key;
+    this.reliefCoverage = cells;
+    for (const record of this.tiles.values()) {
+      syncCoverageMask(record,cells,this.emptyMask);
+      record.mesh.visible = !record.fullyCovered;
+    }
+  }
+
+  sceneryEvictions(packet, bytes, old, world, focus) {
+    let count = this.scenery.size + (old ? 0 : 1);
+    let total = this.sceneryBytes + bytes - (old?.bytes ?? 0);
+    if (count <= MAX_SCENERY_SECTORS && total <= MAX_SCENERY_BYTES) return [];
+    const priority = sector => {
+      const [x,,z] = sector.group ? sector.group.matrix.elements.slice(12,15) : frameTransform(sector.anchor, world).translationMeters;
+      return {protected:this.cells.some(cell => containsCell(sector.id,cell)), distance:(x-focus[0])**2+(z-focus[2])**2};
+    };
+    const compare = (a,b) => Number(b.protected)-Number(a.protected) || a.distance-b.distance;
+    const next = priority(packet), victims = [];
+    const residents = [...this.scenery].filter(([,sector]) => sector !== old)
+      .map(([key,sector]) => ({key,bytes:sector.bytes,...priority(sector)})).sort((a,b) => compare(b,a));
+    for (const resident of residents) {
+      if (compare(next,resident) >= 0) break;
+      victims.push(resident.key);
+      count--;
+      total -= resident.bytes;
+      if (count <= MAX_SCENERY_SECTORS && total <= MAX_SCENERY_BYTES) return victims;
+    }
+    return null;
+  }
+
+  installScenery(packets, world, focus = [0,0,0]) {
+    if (!world || !Array.isArray(packets) || !packets.length) return;
+    this.sync(world, this.cells, this.detailedPackets);
+    if (!this.emptyMask) this.emptyMask = maskTexture(new Uint8Array(1), 1);
+    if (!this.root.parent) this.scene.add(this.root);
+    let changed = false;
+    for (const packet of packets.slice(0, MAX_SCENERY_SECTORS)) {
+      if (!packet?.id || !packet.anchor || typeof packet.revision !== 'string' || !Array.isArray(packet.layers) ||
+        !packet.layers.length || packet.layers.length > 5 || packet.layers.some(layer => !layer)) continue;
+      const key = tileKey(packet.id), old = this.scenery.get(key);
+      if (old?.revision === packet.revision) continue;
+      const bytes = packet.layers.reduce((sum, layer) => sum + (layer.positions?.byteLength ?? 0) +
+        (layer.normals?.byteLength ?? 0) + (layer.indices?.byteLength ?? 0) + (layer.colors?.byteLength ?? 0) +
+        (layer.uvs?.byteLength ?? 0) + (layer.map?.rgba?.byteLength ?? 0), 0);
+      if (bytes <= 0 || bytes > MAX_SCENERY_BYTES || new Set(packet.layers.map(layer => layer.kind)).size !== packet.layers.length) continue;
+      const victims = this.sceneryEvictions(packet,bytes,old,world,focus);
+      if (!victims) continue;
+      const group = new THREE.Group(), layers = [];
+      group.name = `scenery-sector-${key}`;
+      group.matrixAutoUpdate = false;
+      place(group, packet.anchor, world);
+      for (const layer of packet.layers) {
+        const cells = this.sceneryCoverage.get(SCENERY_COVERAGE[layer.kind])?.cells ?? [];
+        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask);
+        if (!record) break;
+        if (record.kind === 'water') updateWaterLighting(record.mesh.material,this.sceneryLighting);
+        record.mesh.visible = !record.fullyCovered && this.sceneryLayers[SCENERY_COVERAGE[layer.kind]] !== false;
+        group.add(record.mesh);
+        layers.push(record);
+      }
+      if (layers.length !== packet.layers.length) {
+        layers.forEach(removeSceneryLayer);
+        continue;
+      }
+      if (old) this.removeScenery(key);
+      for (const victim of victims) this.removeScenery(victim);
+      this.sceneryRoot.add(group);
+      this.scenery.set(key, {id:packet.id, revision:packet.revision, anchor:packet.anchor, group, layers, bytes});
+      this.sceneryBytes += bytes;
+      changed = true;
+    }
+    if (changed) this.syncReliefCoverage();
+  }
+
+  sync(world, visibleCells, detailedPackets = [], detailCoverage) {
+    if (!world) return;
+    const cells = visibleCells ?? [], key = cells === this.cells ? this.coverageKey : coverageKey(cells);
+    const moved = this.world !== world, coverageChanged = key !== this.coverageKey;
+    const newDetail = detailedPackets !== this.detailedPackets && (detailedPackets.length !== this.detailedPackets.length ||
+      detailedPackets.some((packet,i) => packet !== this.detailedPackets[i]));
+    if (moved) {
+      this.world = world;
+      for (const record of this.tiles.values()) place(record.mesh, record.anchor, world);
+      for (const record of this.scenery.values()) place(record.group, record.anchor, world);
+      if (this.join) place(this.join,this.joinAnchor,world);
+    }
+    if (coverageChanged) {
+      this.coverageKey = key;
+      this.cells = cells.slice();
+      this.syncReliefCoverage();
+    }
+    if (newDetail) this.detailedPackets = detailedPackets.slice();
+    if (coverageChanged || newDetail) this.joinDetail();
+    if (detailCoverage !== undefined) this.syncSceneryCoverage(detailCoverage);
+  }
+
+  syncSceneryCoverage(detailCoverage) {
+    for (const name of Object.values(SCENERY_COVERAGE)) {
+      const cells = detailCoverage[name] ?? [], key = coverageKey(cells);
+      if ((this.sceneryCoverage.get(name)?.key ?? '') === key) continue;
+      this.sceneryCoverage.set(name, {key, cells: cells.slice()});
+      for (const sector of this.scenery.values()) {
+        const layer = sector.layers.find(record => SCENERY_COVERAGE[record.kind] === name);
+        if (!layer) continue;
+        syncCoverageMask(layer,cells,this.emptyMask);
+        layer.mesh.visible = !layer.fullyCovered && this.sceneryLayers[name] !== false;
+      }
+    }
+  }
+
+  detailEdges() {
+    if (!this.tiles.size || !this.detailedPackets.length || !this.cells.length) return [];
+    const active = new Set(this.cells.map(tileKey));
+    const level = this.tiles.values().next().value.id.level;
+    const edges = [];
+    for (const packet of this.detailedPackets.slice(0,MAX_DETAILED_CELLS)) {
+      const {id} = packet;
+      if (!active.has(tileKey(id)) || id.level < level || packet.subdivisions > MAX_JOIN_SUBDIVISIONS) continue;
+      let byTile = this.joinEdgesByPacket.get(packet);
+      if (!byTile) this.joinEdgesByPacket.set(packet,byTile = new WeakMap());
+      const wrap = 2 ** id.level, scale = 2 ** (id.level - level);
+      for (const side of SIDES) {
+        const x = (id.x + side.dx + wrap) % wrap, y = id.y + side.dy;
+        if (y < 0 || y >= wrap || active.has(tileKey({level:id.level,x,y}))) continue;
+        const tile = this.tiles.get(tileKey({level,x:Math.floor(x / scale),y:Math.floor(y / scale)}));
+        if (!tile?.valid) continue;
+        let bySide = byTile.get(tile);
+        if (!bySide) byTile.set(tile,bySide = new Map());
+        if (!bySide.has(side)) bySide.set(side,joinedEdge(packet,side,tile));
+        const edge = bySide.get(side);
+        if (edge) edges.push(edge);
+      }
+    }
+    return edges;
+  }
+
+  joinDetail() {
+    const edges = this.detailEdges();
+    const unchanged = edges.length === this.joinEdges.length && edges.every((edge,i) => edge === this.joinEdges[i]);
+    if (!edges.length) {
+      this.joinEdges = edges;
+      this.join?.removeFromParent();
+      return;
+    }
+    const color = reliefGroundColor(this.detailedPackets[0].anchor);
+    if (unchanged) {
+      this.join.material.color.setHex(color);
+      return;
+    }
+    this.joinEdges = edges;
+    const quads = edges.reduce((sum,edge) => sum+edge.positions.length/12,0);
+    // The bounded detail window fits in a Uint16 index. Grow buffers only when the perimeter needs more space.
+    const capacity = Math.max(256,2 ** Math.ceil(Math.log2(quads)));
+    if (!this.join) {
+      this.join = new THREE.Mesh(joinGeometry(capacity),new THREE.MeshStandardMaterial({color,roughness:1,side:THREE.DoubleSide}));
+      this.join.matrixAutoUpdate = false;
+    } else if (this.join.geometry.index.count < quads*6) {
+      this.join.geometry.dispose();
+      this.join.geometry = joinGeometry(capacity);
+    }
+    this.join.material.color.setHex(color);
+    this.joinAnchor = this.world;
+    place(this.join,this.joinAnchor,this.world);
+    updateJoinGeometry(this.join.geometry,edges,this.joinAnchor,quads);
+    if (!this.join.parent) this.root.add(this.join);
+  }
+
+  setVisible(visible) { this.root.visible = visible; }
+
+  setPhotoReference(enabled) {
+    if (this.sceneryRoot.visible === !enabled) return;
+    this.sceneryRoot.visible = !enabled;
+    this.syncReliefCoverage();
+  }
+
+  setSceneryLayers(options) {
+    if (Object.entries(options).every(([name,enabled]) => this.sceneryLayers[name] === enabled)) return;
+    Object.assign(this.sceneryLayers, options);
+    for (const sector of this.scenery.values()) for (const layer of sector.layers) {
+      layer.mesh.visible = !layer.fullyCovered && this.sceneryLayers[SCENERY_COVERAGE[layer.kind]] !== false;
+    }
+    this.syncReliefCoverage();
+  }
+
+  setSceneryLighting(lighting) {
+    if (this.sceneryLighting === lighting) return;
+    this.sceneryLighting = lighting;
+    for (const sector of this.scenery.values()) for (const layer of sector.layers) {
+      if (layer.kind === 'water') updateWaterLighting(layer.mesh.material,lighting);
+    }
+  }
+
+  scenerySnapshot() {
+    const layers = {}, visible = {};
+    let triangles = 0;
+    const active = this.root.visible && this.sceneryRoot.visible;
+    for (const sector of this.scenery.values()) for (const layer of sector.layers) {
+      layers[layer.kind] = (layers[layer.kind] ?? 0) + 1;
+      if (active && layer.mesh.visible) visible[layer.kind] = (visible[layer.kind] ?? 0) + 1;
+      triangles += layer.triangles;
+    }
+    return {sectors: this.scenery.size, loadedKeys:[...this.scenery.keys()], layers, visible, triangles,
+      bytes: this.sceneryBytes, maxSectors: MAX_SCENERY_SECTORS, maxBytes: MAX_SCENERY_BYTES};
+  }
+
+  bounds() { return new THREE.Box3().setFromObject(this.root); }
+
+  remove(key) {
+    const record = this.tiles.get(key);
+    this.tiles.delete(key);
+    record.mesh.removeFromParent();
+    record.mesh.geometry.dispose();
+    record.mesh.material.dispose();
+    record.mask?.dispose();
+  }
+
+  removeScenery(key) {
+    const record = this.scenery.get(key);
+    if (!record) return;
+    this.scenery.delete(key);
+    this.sceneryBytes -= record.bytes;
+    record.group.removeFromParent();
+    for (const layer of record.layers) removeSceneryLayer(layer);
+  }
+
+  clear() {
+    for (const key of this.tiles.keys()) this.remove(key);
+    for (const key of this.scenery.keys()) this.removeScenery(key);
+    this.detailedPackets = [];
+    if (this.join) {
+      this.join.removeFromParent();
+      this.join.geometry.dispose();
+      this.join.material.dispose();
+      this.join = null;
+    }
+    this.joinAnchor = null;
+    this.joinEdges = [];
+    this.joinEdgesByPacket = new WeakMap();
+    this.emptyMask?.dispose();
+    this.emptyMask = null;
+    this.root.removeFromParent();
+    this.cells = [];
+    this.coverageKey = '';
+    this.reliefCoverage = [];
+    this.reliefCoverageKey = '';
+    this.sceneryCoverage.clear();
+    this.world = null;
+  }
+}

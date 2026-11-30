@@ -179,6 +179,17 @@ test('worker pool enforces concurrency and rejects wrong revisions without freei
   workers[0].respond({kind:'result',ticket:{key:'a',revision:0}});assert.equal(pool.available,0);assert.equal(pool.lateResults,1);
   workers[0].respond({kind:'result',ticket:{key:'a',revision:1},bundle:{}});await pending;assert.equal(pool.available,1);pool.dispose();assert(workers[0].killed);
 });
+test('an early relief preview leaves the worker slot occupied until the playable result',async()=>{
+  const worker=new FakeWorker(),pool=new StreamWorkerPool(1,()=>worker),previews=[];
+  const ticket={key:'a',revision:1};
+  const pending=pool.run(ticket,{},new AbortController().signal,preview=>previews.push(preview.tiles.length));
+  worker.respond({kind:'relief',ticket:{key:'a',revision:0},tiles:[{}]});
+  worker.respond({kind:'relief',ticket,tiles:[{}]});
+  worker.respond({kind:'relief',ticket,tiles:[{},{},{}]});
+  assert.deepEqual(previews,[1,3]);assert.equal(pool.available,0);
+  worker.respond({kind:'result',ticket,bundle:{}});await pending;
+  assert.equal(pool.available,1);pool.dispose();
+});
 test('worker errors free the slot and a subsequent task uses a fresh worker',async()=>{
   const workers=[],pool=new StreamWorkerPool(1,()=>{const w=new FakeWorker();workers.push(w);return w;});
   const pending=pool.run({key:'a',revision:1},{},new AbortController().signal);workers[0].onerror();await assert.rejects(pending,/STREAM_WORKER_ERROR/);

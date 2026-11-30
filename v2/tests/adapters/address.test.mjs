@@ -133,3 +133,34 @@ test('typing does not search, stale responses are canceled and results can be ch
   search.dispose();
   assert.equal(input.value,'');
 });
+
+test('the named Eiffel visit is available from search without a provider and street addresses keep their own destination',async()=>{
+  const controls=searchControls(),chosen=[],requests=[];
+  const search=new AddressSearch({...controls,getToken:()=>{requests.push('token');return token;},
+    geocode:async q=>{requests.push(q);return [];},onSelect:r=>chosen.push(r)});
+  for(const q of ['Paris · tour Eiffel','tour eiffeil','Eiffel Tower, Paris']){
+    controls.input.value=q;await search.search();
+    assert.equal(search.candidates.length,1);
+    await search.choose(search.candidates[0]);
+    assert.equal(chosen.at(-1).preset,'eiffel');
+  }
+  assert.deepEqual(requests,[]);
+  controls.input.value='12 rue de la Tour Eiffel';
+  await search.search();
+  assert.deepEqual(requests,['token',controls.input.value]);
+  search.dispose();
+});
+
+test('the Eiffel Tower postal address opens the monument at its Mapbox coordinates',async()=>{
+  const controls=searchControls(),chosen=[];
+  const search=new AddressSearch({...controls,getToken:()=>assert.fail('unexpected geocoder token'),
+    geocode:async()=>assert.fail('unexpected geocoding'),onSelect:r=>chosen.push(r)});
+  for(const address of ['5 avenue Anatole France, Champ de Mars, 75007 Paris','5 avenue Anatole France, 75007 Paris, France']){
+    controls.input.value=address;
+    await search.search();
+    assert.equal(search.candidates.length,1);
+    await search.choose(search.candidates[0]);
+    assert.deepEqual(chosen.at(-1),{label:'Paris · Tour Eiffel',longitude:2.2945,latitude:48.8585});
+  }
+  search.dispose();
+});

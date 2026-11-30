@@ -65,19 +65,57 @@ test('environment shared source: batch pressure drops optional environmental vie
 // This adapter contract needs no browser/GPU, and catches the first CI failure.
 import * as THREE from 'three';
 import {TerrainView} from '../../demo/render/terrain-view.mjs';
+import {createGeoAnchor} from '../../src/geo/enu.ts';
+import {geodeticDegrees} from '../../src/geo/geodetic.ts';
 test('environment warm-up computes missing bounds and preserves line primitives',()=>{
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,10,2,0],3));
  const material=new THREE.LineBasicMaterial(),line=new THREE.LineSegments(geometry,material),parent=new THREE.Group();parent.add(line);
+ line.receiveShadow=true;
+ geometry.setDrawRange(1,1);
  const originalTarget={},warmTarget={},targetCalls=[];let draws=0;
- const view={warmTarget,warmScene:new THREE.Scene(),warmCamera:new THREE.PerspectiveCamera(),renderer:{
-  getRenderTarget:()=>originalTarget,setRenderTarget:t=>targetCalls.push(t),render:scene=>{
-   draws++;const mesh=scene.children[0];assert.equal(mesh.isLineSegments,true);assert.strictEqual(mesh.geometry,geometry);assert.strictEqual(mesh.material,material);
+ const shadowMap={enabled:true,autoUpdate:true,needsUpdate:true};
+ const scene=new THREE.Scene(),sun=new THREE.DirectionalLight();scene.fog=new THREE.Fog(0x0f0f0f,10,200);sun.castShadow=true;scene.add(sun);
+ const lightCopy=sun.clone(),warmScene=new THREE.Scene();lightCopy.castShadow=false;warmScene.add(lightCopy);
+ const view={scene,warmTarget,warmScene,warmLights:[[sun,lightCopy]],warmCamera:new THREE.PerspectiveCamera(),renderer:{
+  shadowMap,getRenderTarget:()=>originalTarget,setRenderTarget:t=>targetCalls.push(t),render:scene=>{
+   draws++;const mesh=scene.children[1];assert.equal(mesh.isLineSegments,true);assert.strictEqual(mesh.geometry,geometry);assert.strictEqual(mesh.material,material);
+   assert.deepEqual(geometry.drawRange,{start:1,count:0});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:false,needsUpdate:false});
+   assert.equal(mesh.receiveShadow,true);assert.equal(lightCopy.castShadow,true);assert.equal(scene.fog,view.scene.fog);
   }
  }};
  assert.equal(geometry.boundingSphere,null);TerrainView.prototype.warmMesh.call(view,line);
  assert.ok(geometry.boundingSphere.radius>0);assert.equal(draws,1);assert.deepEqual(targetCalls,[warmTarget,originalTarget]);
- assert.equal(view.warmScene.children.length,0);assert.strictEqual(line.parent,parent);
+ assert.deepEqual(geometry.drawRange,{start:1,count:1});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:true,needsUpdate:true});
+ assert.deepEqual(warmScene.children,[lightCopy]);assert.strictEqual(line.parent,parent);
  view.renderer.render=()=>{throw Error('draw failure');};assert.throws(()=>TerrainView.prototype.warmMesh.call(view,line),/draw failure/);
- assert.strictEqual(targetCalls.at(-1),originalTarget);assert.equal(view.warmScene.children.length,0);
+ assert.strictEqual(targetCalls.at(-1),originalTarget);assert.deepEqual(warmScene.children,[lightCopy]);
+ assert.deepEqual(geometry.drawRange,{start:1,count:1});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:true,needsUpdate:true});
  geometry.dispose();material.dispose();
+});
+
+test('court-mask texture follows its ground finish through imagery toggles and replacement',()=>{
+ const resources=new Set(), id=cell, view=Object.assign(Object.create(TerrainView.prototype),{
+  resources,renderer:{initTexture(){}},surfaceDetail:null,scans:null,cellViews:[],
+ });
+ const entry={packet:{id,anchor:createGeoAnchor(geodeticDegrees(2.3,48.8,0))},mesh:{},resources:new Set()};
+ view.cellViews.push(entry);
+ const own=resource=>{view.own(resource);entry.resources.add(resource);return resource;};
+ const cover={size:64,rgba:new Uint8Array(64**2*4).fill(255),materialIds:new Uint8Array(64**2).fill(11),
+  sportCourts:{mask:new Uint8Array(64**2).fill(1),layouts:new Float32Array(12)}};
+ entry.groundMaterial=view.makeGroundMaterial(entry.packet,cover,own);
+ const first=entry.groundMaterial, mask=[...resources].find(resource=>resource.name==='terrain-sport-court-ownership');
+ let released=0;mask.addEventListener('dispose',()=>released++);
+ const photo={rgba:new Uint8Array(16),width:2,uvScale:1,uvOffset:0};
+ view.applyTexture(id, photo);
+ assert.equal(entry.mesh.material,entry.photoMaterial);
+ assert.ok(resources.has(mask));
+ view.applyLandCover(id,cover);
+ assert.notEqual(entry.groundMaterial,first);
+ assert.equal(released,1);
+ assert.ok(!resources.has(mask));
+ assert.equal(entry.mesh.material,entry.photoMaterial);
+ view.clearTexture(id);
+ assert.equal(entry.mesh.material,entry.groundMaterial);
+ view.releaseMaterial(entry,entry.groundMaterial);
+ assert.equal(resources.size,0);
 });

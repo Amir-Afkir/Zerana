@@ -23,7 +23,8 @@ test('Semoy mapped public surfaces paint the parvis and preserve its smaller gre
   const surfaceAt = (lon,lat) => {
     const [u,v]=regionalMercator([lon,lat]);
     const id={level,x:Math.floor(u*scale),y:Math.floor(v*scale)};
-    const {coverAreas,attributions}=catalogLandCover(id);
+    const {coverAreas,attributions,pedestrianAreas}=catalogLandCover(id);
+    assert.ok(pedestrianAreas?.length);
     assert.match(attributions[0],/openstreetmap\.org\/copyright/);
     const cover=buildLandCover({cellKey:'semoy',fragments:[]},id,coverAreas);
     const col=Math.floor((u*scale-id.x)*cover.size),row=Math.floor((v*scale-id.y)*cover.size);

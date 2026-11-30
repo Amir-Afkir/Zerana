@@ -16,11 +16,21 @@ const clamp = (v: number): number => Math.max(0,Math.min(1,v));
 export interface Triangle { readonly a: Vec3; readonly b: Vec3; readonly c: Vec3; }
 export interface Box { readonly min: Vec3; readonly max: Vec3; }
 export function bounds(points: readonly Vec3[], margin=0): Box {
-  return {min:[0,1,2].map(i=>Math.min(...points.map(p=>p[i]!))-margin) as unknown as Vec3,
-    max:[0,1,2].map(i=>Math.max(...points.map(p=>p[i]!))+margin) as unknown as Vec3};
+  let minX=Infinity,minY=Infinity,minZ=Infinity,maxX=-Infinity,maxY=-Infinity,maxZ=-Infinity;
+  for(const [x,y,z] of points){
+    minX=Math.min(minX,x);minY=Math.min(minY,y);minZ=Math.min(minZ,z);
+    maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);maxZ=Math.max(maxZ,z);
+  }
+  return {min:[minX-margin,minY-margin,minZ-margin],max:[maxX+margin,maxY+margin,maxZ+margin]};
 }
 export function overlaps(a: Box,b: Box): boolean {
-  return [0,1,2].every(i=>a.min[i]!<=b.max[i]! && a.max[i]!>=b.min[i]!);
+  return a.min[0]<=b.max[0]&&a.max[0]>=b.min[0]&&a.min[1]<=b.max[1]&&a.max[1]>=b.min[1]&&
+    a.min[2]<=b.max[2]&&a.max[2]>=b.min[2];
+}
+function overlapsPacked(box: Box, boxes: Float32Array, offset: number): boolean {
+  return !(boxes[offset]!>box.max[0]||boxes[offset+3]!<box.min[0]||
+    boxes[offset+1]!>box.max[1]||boxes[offset+4]!<box.min[1]||
+    boxes[offset+2]!>box.max[2]||boxes[offset+5]!<box.min[2]);
 }
 export function closestPoint(p: Vec3,t: Triangle): Vec3 {
   const {a,b,c}=t, ab=sub(b,a), ac=sub(c,a), ap=sub(p,a);
@@ -206,14 +216,15 @@ export class TriangleIndex {
     Object.defineProperties(index, { root: { value: null }, prepared: { value: snapshot }, triangleCount: { value: n } });
     return index;
   }
+  intersectsBox(box: Box): boolean {
+    return this.prepared ? overlapsPacked(box,this.prepared.boxes,0) : !!this.root && overlaps(box,this.root.box);
+  }
   query(box: Box): readonly Triangle[]{
     if (this.prepared) {
       const { boxes, links, triangles } = this.prepared, stack = [0], found: Triangle[] = [];
       while (stack.length) {
         const id = stack.pop()!, b = id*6, o = id*4;
-        let intersects = true;
-        for (let j = 0; j < 3; j++) if (boxes[b+j]! > box.max[j]! || boxes[b+j+3]! < box.min[j]!) intersects = false;
-        if (!intersects) continue;
+        if (!overlapsPacked(box,boxes,b)) continue;
         if (links[o] !== -1) { stack.push(links[o+1]!, links[o]!); continue; }
         for (let t = links[o+2]!; t < links[o+2]! + links[o+3]!; t++) {
           const p = t*9;

@@ -1,4 +1,6 @@
 import { HydroSource } from '../hydro/source.mjs';
+import { buildReliefPreview, reliefTransfer } from '../hydro/relief-preview.mjs';
+import { buildSceneryPreview, sceneryTransfer } from '../hydro/scenery-preview.mjs';
 import { RealRoadSource } from '../roads/real-road-source.mjs';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { COLLISION } from '../../src/physics/terrain-physics.ts';
@@ -13,9 +15,19 @@ import { STREAM_LIMITS } from '../../src/streaming/selection.ts';
 import { buildingPacketBytes, fitBuildingPacket } from '../../src/generation/buildings/model.ts';
 
 const byteCache = new WeightedLru(16 * 1024 * 1024,128);
+const imageryBytes = new WeightedLru(4 * 1024 * 1024,32);
 let current = null, disk = null, realRoads = null, hydroSource = null;
+let imageryToken=null;
+let reliefToken=null;
+const publishedRelief=new Set();
+const publishedScenery=new Map();
+const SCENERY_IDLE_MS=72;
+const SCENERY_YIELD_MS=20;
+const REMEMBERED_SCENERY_SECTORS=48;
+const SCENERY_COOLDOWN_JOBS=3;
+let sceneryJob=0,sceneryTask=null,sceneryTimer=null;
 function prepareColliders(bundle) {
-  bundle.collider=new TriangleIndex(bundle.packet.positions,bundle.packet.indices).snapshot();
+  bundle.collider??=new TriangleIndex(bundle.packet.positions,bundle.packet.indices).snapshot();
   const road=bundle.roadSurface;
   if(road?.walkableIndices?.length){
     if(road.walkableIndices.length>COLLISION.maxWalkableTrianglesPerCell*3)throw new Error('ROAD_STREET_COLLISION_BUDGET');
@@ -23,8 +35,7 @@ function prepareColliders(bundle) {
     catch{throw new Error('ROAD_STREET_COLLIDER_INVALID');}
   }
 }
-async function prepareHydroBundle(job,signal,onHttpAttempt){
-  const bundle=await hydroSource.build(job,signal,onHttpAttempt);
+function fitHydroBundle(bundle){
   prepareColliders(bundle);
   if(bundle.landCover&&packetBytes(bundle)>STREAM_LIMITS.reservedCellBytes)bundle.landCover=null;
   if(bundle.dressing&&packetBytes(bundle)>STREAM_LIMITS.reservedCellBytes)bundle.dressing=null;
@@ -34,12 +45,105 @@ async function prepareHydroBundle(job,signal,onHttpAttempt){
   }
   return bundle;
 }
+function reliefPublisher(job,ticket,signal) {
+  if(job.source!=='mapbox'||!job.reliefPreview)return;
+  if(reliefToken!==job.token){reliefToken=job.token;publishedRelief.clear();publishedScenery.clear();sceneryJob=0;sceneryTask=null;}
+  let sentPartial=false;
+  return ({source,evidence,attributions,key=source?.id,partial=false})=>{
+    if(signal.aborted||!key||publishedRelief.has(key)||(partial&&sentPartial))return;
+    try{
+      const tiles=buildReliefPreview(source,evidence);
+      if(!tiles.length)return;
+      self.postMessage({kind:'relief',ticket,tiles,attributions},reliefTransfer(tiles));
+      if(partial)sentPartial=true;
+      else{
+        publishedRelief.add(key);
+        if(publishedRelief.size>4)publishedRelief.delete(publishedRelief.values().next().value);
+      }
+    }catch{/* Distant visual relief is optional. Keep building the playable terrain. */}
+  };
+}
+function scheduleScenery(delay=SCENERY_IDLE_MS){
+  if(sceneryTask&&sceneryTimer===null&&!current?.terrain)sceneryTimer=setTimeout(publishScenerySlice,delay);
+}
+function publishScenerySlice(){
+  sceneryTimer=null;
+  const task=sceneryTask;
+  if(!task||current?.terrain)return;
+  let packets=[],completed;
+  let done=true;
+  try{
+    if(task.context===undefined)task.context=hydroSource.sceneryContext(task.job);
+    const context=task.context;
+    if(context){
+      const {source,profile,bridges,sectors}=context;
+      while(task.index<sectors.length){
+        const {key,revision,elevation,tile}=sectors[task.index++];
+        const previous=publishedScenery.get(key);
+        if(previous?.revision===revision&&(!task.resident||task.cycle-previous.cycle<SCENERY_COOLDOWN_JOBS))continue;
+        if(task.resident?.has(key)&&(!previous||previous.revision===revision))continue;
+        const decoded=tile();
+        if(!decoded)continue;
+        done=task.index===sectors.length;
+        try{
+          task.bridgeProfiles??=bridges();
+          if(!task.parentRelief.has(elevation.tile))task.parentRelief.set(elevation.tile,buildReliefPreview(source,[elevation]));
+          packets=buildSceneryPreview({tiles:[decoded],source,revision,profile,bridgeProfiles:task.bridgeProfiles,
+            relief:task.parentRelief.get(elevation.tile)});
+        }catch{/* The base relief stays visible if this sector cannot be built. */}
+        completed={key,revision};
+        break;
+      }
+    }
+  }catch{/* Borrowed optional data may have been evicted independently. */}
+  try{
+    if(packets.length||done)self.postMessage({kind:'scenery',ticket:task.ticket,tiles:[],scenery:packets,
+      attributions:task.context?.attributions||[],sceneryDone:done},sceneryTransfer(packets));
+    if(completed){
+      const {key,revision}=completed;
+      publishedScenery.delete(key);publishedScenery.set(key,{revision,cycle:task.cycle});
+      if(publishedScenery.size>REMEMBERED_SCENERY_SECTORS)publishedScenery.delete(publishedScenery.keys().next().value);
+    }
+  }catch{/* The playable result was already delivered and owns its own buffers. */}
+  if(done)sceneryTask=null;
+  else scheduleScenery(SCENERY_YIELD_MS);
+}
+function failureCode(error,fallback) {
+  // Worker errors reach the UI. Forward known codes only, never a URL, token or response body.
+  if(error?.name==='AbortError')return 'ABORTED';
+  const message=String(error?.message||'');
+  const http=/^(PROVIDER_[A-Z_]+) \(HTTP ([1-5]\d{2})\)$/.exec(message);
+  if(http){
+    switch(http[2]){
+      case '401':case '403':return 'PROVIDER_AUTH';
+      case '404':return 'PROVIDER_NOT_FOUND';
+      case '429':return 'PROVIDER_RATE_LIMIT';
+      default:return http[1];
+    }
+  }
+  if(message==='ROAD_TIMEOUT')return 'PROVIDER_TIMEOUT';
+  if(/^Missing raster coverage(?:: \d+\/\d+\/\d+| for elevation bounds)$/.test(message))return 'RASTER_COVERAGE_MISSING';
+  if(/^(Elevation nodata in (active interpolation|bounds) footprint|Imagery nodata)$/.test(message))return 'PROVIDER_NODATA';
+  if(message.length<=80&&/^(ROAD|BRIDGE|HYDRO|WATER|ENV|DRESSING|BUILDING|LAND_COVER|STREAM|PROVIDER|RASTER|ELEVATION|INVALID_STREAM|INVALID_PREPARED)_[A-Z_]+$/.test(message))return message;
+  return fallback;
+}
 self.onmessage = async ({data}) => {
   if(data.kind==='cancel') { if(current?.revision===data.revision) current.controller.abort(); return; }
   if(data.kind!=='build' || current) return;
   const {ticket,job}=data,controller=new AbortController();
-  current={revision:ticket.revision,controller};let attempts=0;
+  const terrain=job.layer!=='imagery';
+  if(terrain){clearTimeout(sceneryTimer);sceneryTimer=null;}
+  current={revision:ticket.revision,controller,terrain};let attempts=0,fallback='STREAM_JOB_ERROR';
   const started=performance.now();
+  const publishBundle=(bundle,cacheHit,sourceCacheBytes,sceneryPending=false)=>{
+    fallback='STREAM_PACKET_PREPARATION_ERROR';
+    validatePacket(bundle,job);
+    if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
+    if(!bundle.collider)throw new Error('INVALID_PREPARED_COLLIDER');
+    fallback='STREAM_RESULT_TRANSFER_ERROR';
+    self.postMessage({kind:'result',ticket,bundle,attempts,cacheHit,...(sceneryPending?{sceneryPending:true}:{}),
+      generationMs:performance.now()-started,sourceCacheBytes:sourceCacheBytes+imageryBytes.bytes},transferBuffers(bundle));
+  };
   try {
     if(!['synthetic','mapbox'].includes(job.source) || !['flat','waves','district','engineering','engineering-raw'].includes(job.profile) ||
       ![16,32].includes(job.subdivisions)) throw new Error('INVALID_STREAM_JOB');
@@ -47,70 +151,74 @@ self.onmessage = async ({data}) => {
       throw new Error('STREAM_HTTP_BUDGET');
     if (job.layer === 'imagery') {
       if (job.source !== 'mapbox' || job.imagery !== true) throw new Error('INVALID_STREAM_JOB');
+      if(imageryToken!==job.token){imageryBytes.clear();imageryToken=job.token;}
+      fallback='STREAM_IMAGERY_LOAD_ERROR';
       const result = await loadMapboxPatch({cells:[job.id],subdivisions:job.subdivisions,token:job.token,
-        allowPreview:job.allowPreview,signal:controller.signal,byteCache,layers:'imagery',
+        allowPreview:job.allowPreview,signal:controller.signal,byteCache:imageryBytes,layers:'imagery',
         onHttpAttempt:()=>{if(attempts>=job.httpGrant)throw new Error('STREAM_HTTP_BUDGET');attempts++;}});
       const texture = result.textures.get(`${job.id.level}/${job.id.x}/${job.id.y}`);
       if (controller.signal.aborted) throw new DOMException('Cancelled','AbortError');
+      fallback='STREAM_RESULT_TRANSFER_ERROR';
       self.postMessage({kind:'result',ticket,texture,attributions:result.attributions,evidence:result.evidence,
-        attempts,sourceCacheBytes:byteCache.bytes},[texture.rgba.buffer]);
+        attempts,sourceCacheBytes:(hydroSource?.accountedBytes??realRoads?.accountedBytes??byteCache.bytes)+imageryBytes.bytes},[texture.rgba.buffer]);
       return;
     }
+    const onRelief=reliefPublisher(job,ticket,controller.signal);
     if (job.hydro === true) {
-      hydroSource ||= new HydroSource(byteCache,{regionalBase:import.meta.env.ZERANA_DEMO_REGIONAL_URL});
+      fallback='STREAM_HYDRO_BUILD_ERROR';
+      hydroSource ||= new HydroSource(byteCache,{regionalBase:import.meta.env?.ZERANA_DEMO_REGIONAL_URL});
       const onHttpAttempt=()=>{
         if(attempts>=job.httpGrant)throw new Error('STREAM_HTTP_BUDGET');attempts++;
       };
-      let bundle=await prepareHydroBundle(job,controller.signal,onHttpAttempt);
-      if(job.streetDetails&&packetBytes(bundle)>STREAM_LIMITS.reservedCellBytes){
-        // Simplify dense streets around the bridge before admitting the paired mesh and colliders.
-        bundle=await prepareHydroBundle({...job,streetDetails:false},controller.signal,onHttpAttempt);
+      let bundle=await hydroSource.build(job,controller.signal,onHttpAttempt,onRelief,(original,simplify)=>{
+        const fitted=fitHydroBundle({...original});
+        if(!simplify||packetBytes(fitted)<=STREAM_LIMITS.reservedCellBytes)return fitted;
+        return fitHydroBundle({...simplify(),collider:fitted.collider});
+      });
+      if(job.streetDetails&&!job.visuals&&packetBytes(bundle)>STREAM_LIMITS.reservedCellBytes){
+        bundle=await hydroSource.build({...job,streetDetails:false},controller.signal,onHttpAttempt,undefined,fitHydroBundle);
       }
-      validatePacket(bundle,job);
-      if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
-      self.postMessage({kind:'result',ticket,bundle,attempts,cacheHit:false,
-        generationMs:performance.now()-started,sourceCacheBytes:hydroSource.accountedBytes},transferBuffers(bundle));
+      // Negative revisions belong to spawn preparation. Publish a street cell
+      // before expanding the decorative sectors during the live stream.
+      const sceneryPending=job.reliefPreview===true&&job.visuals===true&&job.sceneryPreview!==false&&ticket.revision>0;
+      publishBundle(bundle,false,hydroSource.accountedBytes,sceneryPending);
+      if(sceneryPending)sceneryTask={job,ticket,cycle:++sceneryJob,index:0,parentRelief:new Map(),
+        resident:Array.isArray(job.sceneryResident)?new Set(job.sceneryResident):null};
       return;
     }
     if (job.engineering === true && job.source === 'mapbox') {
+      fallback='STREAM_ROAD_BUILD_ERROR';
       realRoads ||= new RealRoadSource(byteCache);
       const bundle = await realRoads.build(job,controller.signal,()=>{
         if(attempts>=job.httpGrant)throw new Error('STREAM_HTTP_BUDGET');attempts++;
       });
       prepareColliders(bundle);
-      validatePacket(bundle,job);
-      if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
-      self.postMessage({kind:'result',ticket,bundle,attempts,cacheHit:false,
-        generationMs:performance.now()-started,sourceCacheBytes:realRoads.accountedBytes},transferBuffers(bundle));
+      publishBundle(bundle,false,realRoads.accountedBytes);
       return;
     }
+    fallback='STREAM_TERRAIN_BUILD_ERROR';
     disk ||= new IndexedPacketCache(job.persistent===true);
     let bundle=await disk.get(job),cacheHit=!!bundle;
     if(!bundle) {
+      if(job.source==='mapbox')fallback='STREAM_RASTER_LOAD_ERROR';
       const result=job.source==='mapbox' ? await loadMapboxPatch({cells:[job.id],subdivisions:job.subdivisions,
         token:job.token,allowPreview:job.allowPreview,signal:controller.signal,byteCache,layers:'terrain',
+        onFirstRelief:job.earlyRelief&&onRelief?preview=>onRelief({...preview,partial:true}):undefined,
         onHttpAttempt:()=>{if(attempts>=job.httpGrant)throw new Error('STREAM_HTTP_BUDGET');attempts++;}}) : null;
+      if(result)onRelief?.(result);
+      fallback='STREAM_TERRAIN_BUILD_ERROR';
       const source=result?.source||syntheticElevation(job.profile);
       const sampler=new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:job.allowPreview===true});
       const packet=buildTerrainCell(job.id,sampler,job.subdivisions);sampler.clear();
       bundle={packet,texture:null,
+        ...(job.probe?{probeHeight:Number(source.heightAt(job.probe))}:{}),
         evidence:result?.evidence||[],attributions:result?.attributions||[],snapshotId:result?.snapshotId||source.id};
       bundle.collider = new TriangleIndex(packet.positions,packet.indices).snapshot();
       validatePacket(bundle,job);
       if(!controller.signal.aborted) await disk.put(job,bundle);
     }
-    if(controller.signal.aborted) throw new DOMException('Cancelled','AbortError');
-    validatePacket(bundle,job);
-    if (!bundle.collider) throw new Error('INVALID_PREPARED_COLLIDER');
-    self.postMessage({kind:'result',ticket,bundle,attempts,cacheHit,
-      generationMs:performance.now()-started,sourceCacheBytes:byteCache.bytes},transferBuffers(bundle));
+    publishBundle(bundle,cacheHit,byteCache.bytes);
   } catch(error) {
-    // Whitelisted diagnostics only: no URL, token or provider response text.
-    const message=String(error?.message||'');
-    const code=error?.name==='AbortError'?'ABORTED':message.includes('401')||message.includes('403')?'PROVIDER_AUTH':
-      message.includes('STREAM_HTTP_BUDGET')?'STREAM_HTTP_BUDGET':message.includes('TIMEOUT')?'PROVIDER_TIMEOUT':
-      message.includes('429')?'PROVIDER_RATE_LIMIT':message.includes('nodata')?'PROVIDER_NODATA':
-      message.includes('404')?'PROVIDER_NOT_FOUND':/^(ROAD|HYDRO|WATER|ENV|DRESSING|STREAM|INVALID_STREAM)_[A-Z_]+$/.test(message)?message:'STREAM_GENERATION_ERROR';
-    self.postMessage({kind:'error',ticket,code,attempts});
-  } finally {current=null;}
+    self.postMessage({kind:'error',ticket,code:failureCode(error,fallback),attempts});
+  } finally {current=null;scheduleScenery();}
 };

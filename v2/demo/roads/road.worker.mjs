@@ -7,6 +7,7 @@ import { buildRoadDebugPackets } from '../../src/generation/roads/debug-packet.t
 
 import { buildRoadSurface } from '../../src/generation/roads/surface.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { catalogLandCover } from '../regional/assembly.mjs';
 import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 
 let current=null;const source=new RoadSource(),waterSource=new WaterSource();
@@ -45,7 +46,8 @@ self.onmessage=async({data})=>{
       if(job.visuals)try{
         const terrain=job.terrains[0];
         const footprints=job.profile==='district'?syntheticBuildingFootprints(terrain.id):result.tiles.flatMap(t=>t.buildings||[]);
-        buildings=buildBuildingPacket(terrain,footprints,undefined,{roadGraph:graph});
+        const pedestrianAreas=job.source==='mapbox' ? catalogLandCover(terrain.id).pedestrianAreas : [];
+        buildings=buildBuildingPacket(terrain,footprints,undefined,{roadGraph:graph,pedestrianAreas});
       }catch(e){if(job.profile==='district')throw e;}
       if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
       self.postMessage({kind:'result',ticket,surface,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,

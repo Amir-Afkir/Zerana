@@ -15,6 +15,7 @@ import { projectMercator } from '../../geo/mercator.js';
 import { WGS84 } from '../../geo/wgs84.js';
 import { meters } from '../../geo/units.js';
 import type { TerrainHeightSource } from '../terrain/elevation-source.js';
+import { makkahGroundWeight } from '../landmarks/makkah-ground.js';
 import type { RoadGraph, RoadEdge } from './model.js';
 import { attributesKey } from './model.js';
 import { roadPointGeodetic } from './kernel.js';
@@ -261,7 +262,7 @@ export function buildRealEngineeringRegion(id: WorldCellId,graph: RoadGraph,raw:
       const east=2*Math.PI*WGS84.semiMajorMeters*cos/Math.sqrt(1-e2*sin*sin);
       const north=2*Math.PI*WGS84.semiMajorMeters*(1-e2)*cos/(1-e2*sin*sin)**1.5;
       const border=Math.min((m.u-id.x/n)*east,((id.x+1)/n-m.u)*east,(m.v-id.y/n)*north,((id.y+1)/n-m.v)*north);
-      delta*=permitted*transitionWeight(border/REAL_ENGINEERING_LIMITS.collarMeters);
+      delta*=permitted*transitionWeight(border/REAL_ENGINEERING_LIMITS.collarMeters)*(1-makkahGroundWeight(m.u,m.v));
       if(!Number.isFinite(delta)||Math.abs(delta)>REAL_ENGINEERING_LIMITS.maxCutFillMeters+1e-9)throw new Error('ROAD_ENGINEERING_CUT_FILL_REJECTED');
       return {heightMeters:rawHeightMeters+delta,rawHeightMeters,deltaMeters:delta};
     }});

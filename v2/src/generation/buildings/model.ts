@@ -3,7 +3,8 @@ import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 export type BuildingPoint = readonly [u: number, v: number];
 export type BuildingVertex = readonly [x: number, groundY: number, z: number];
 export type BuildingKind = 'residential' | 'commercial' | 'industrial' | 'civic';
-export type BuildingProfile = 'masonry' | 'coastal' | 'temperate' | 'modern';
+const buildingProfiles = ['masonry', 'coastal', 'temperate', 'modern', 'loire', 'maghreb', 'japanese', 'alpine', 'makkah'] as const;
+export type BuildingProfile = typeof buildingProfiles[number];
 export type BuildingUse = 'residential' | 'commercial' | 'industrial' | 'religious' | 'education' |
   'healthcare' | 'civic' | 'transport' | 'recreation' | 'agricultural' | 'cultural' | 'utility' | 'mixed' | 'unknown';
 export type BuildingTypology = 'house' | 'terraced' | 'apartment' | 'shop' | 'office' | 'hotel' | 'warehouse' |
@@ -28,6 +29,7 @@ export const BUILDING_USE_COLORS: Readonly<Record<BuildingUse, number>> = Object
 });
 
 export interface BuildingSemantics {
+  readonly venue?: 'town-hall' | 'hospital';
   readonly typology?: BuildingTypology;
   readonly use?: BuildingUse;
   readonly groundFloorUse?: GroundFloorUse;
@@ -43,6 +45,8 @@ interface RoofAxis {
 export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly id: string;
   readonly featureId?: string;
+  readonly countryCode?: string;
+  readonly regionCode?: string;
   readonly sourceKey: string;
   readonly outer: readonly BuildingPoint[];
   readonly holes: readonly (readonly BuildingPoint[])[];
@@ -60,6 +64,8 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly sourceKey: string;
   readonly outer: readonly BuildingVertex[];
   readonly holes: readonly (readonly BuildingVertex[])[];
+  /** Lower support elevations on edges with a depression inside the span. */
+  readonly foundationFloors?: readonly (readonly (number | null)[])[];
   readonly baseY: number;
   readonly height: number;
   readonly roofHeight: number;
@@ -72,6 +78,10 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly roofColor: number;
   readonly trimColor: number;
   readonly entryEdge: number;
+  readonly entryFraction?: number;
+  readonly shopFrontEdges?: readonly number[];
+  readonly wallMaterialAuthority?: 'tagged' | 'estimated';
+  readonly roofMaterialAuthority?: 'tagged' | 'estimated';
   readonly heightAuthority: 'mapped' | 'levels' | 'estimated';
 }
 
@@ -89,8 +99,15 @@ export function buildingSeed(value: string): number {
 }
 
 function buildingBytes(b: GeneratedBuilding): number {
-  return 512 + (b.id.length + b.sourceKey.length) * 2
+  return 512 + (b.shopFrontEdges?.length ?? 0) * 8 + (b.id.length + b.sourceKey.length) * 2
+    + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
+}
+
+export function buildingFoundationBottom(building: GeneratedBuilding, ring: number, edge: number,
+  ground: number, overlap: number): number {
+  const floor = building.foundationFloors?.[ring]?.[edge] ?? ground;
+  return Math.min(building.baseY, Math.min(ground, floor) - overlap);
 }
 
 const packetHeaderBytes = 256;
@@ -121,11 +138,17 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       !b.sourceKey||b.sourceKey.length>320||!Array.isArray(b.outer)||!Array.isArray(b.holes)||
       b.outer.length<3||b.outer.length>BUILDING_LIMITS.maxOuterPoints||
       !Number.isInteger(b.entryEdge)||b.entryEdge<0||b.entryEdge>=b.outer.length||
+      (b.entryFraction!==undefined&&(!Number.isFinite(b.entryFraction)||b.entryFraction<0||b.entryFraction>1))||
+      (b.shopFrontEdges!==undefined && (!Array.isArray(b.shopFrontEdges)||b.shopFrontEdges.length>2||
+        b.groundFloorUse!=='retail'||new Set(b.shopFrontEdges).size!==b.shopFrontEdges.length||
+        b.shopFrontEdges.some((edge:number)=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length||
+          ![1,b.outer.length-1].includes(Math.abs(edge-b.entryEdge)))))||
+      (b.venue!==undefined&&!['town-hall','hospital'].includes(b.venue))||
       !Number.isInteger(b.floors)||b.floors<1||b.floors>30||
       !Number.isFinite(b.baseY)||!Number.isFinite(b.height)||b.height<1.8||b.height>350||
       !Number.isFinite(b.roofHeight)||b.roofHeight<0||b.roofHeight>30||b.height+b.roofHeight>350+1e-8||
       !['residential','commercial','industrial','civic'].includes(b.kind)||
-      !['masonry','coastal','temperate','modern'].includes(b.profile)||
+      !buildingProfiles.includes(b.profile)||
       !['gable','hip','flat','terrace','shed','pyramid','mansard'].includes(b.roofStyle)||
       !['mapped','levels','estimated'].includes(b.heightAuthority)||
       (b.roofAuthority!==undefined&&!['tagged','estimated','simplified'].includes(b.roofAuthority))||
@@ -134,15 +157,24 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       (b.use!==undefined&&!Object.hasOwn(BUILDING_USE_COLORS,b.use))||
       (b.typology!==undefined&&!['house','terraced','apartment','shop','office','hotel','warehouse','workshop','institutional','place-of-worship','station','recreation-hall','farm-building','garage','shed','unknown'].includes(b.typology))||
       (b.groundFloorUse!==undefined&&!['residential','retail','office','lobby','loading','public','service','unknown'].includes(b.groundFloorUse))||
+      (b.wallMaterialAuthority!==undefined&&!['tagged','estimated'].includes(b.wallMaterialAuthority))||
+      (b.roofMaterialAuthority!==undefined&&!['tagged','estimated'].includes(b.roofMaterialAuthority))||
       (b.wallMaterial!==undefined&&!['stone','plaster','brick','concrete','wood','metal','glass'].includes(b.wallMaterial))||
       (b.roofMaterial!==undefined&&!['tile','slate','metal','concrete','gravel'].includes(b.roofMaterial))||
       ![b.wallColor,b.roofColor,b.trimColor].every(c=>Number.isInteger(c)&&c>=0&&c<=0xffffff)) fail();
     ids.add(b.id);
     let buildingPoints=0;
-    for (const ring of [b.outer,...b.holes]) {
+    const rings = [b.outer, ...b.holes];
+    if (b.foundationFloors !== undefined &&
+        (!Array.isArray(b.foundationFloors) || b.foundationFloors.length !== rings.length)) fail();
+    for (const [index, ring] of rings.entries()) {
       if (!Array.isArray(ring)||ring.length<3) fail();
       buildingPoints+=ring.length;
       if (buildingPoints>BUILDING_LIMITS.maxFootprintPoints) fail();
+      const edgeFloors = b.foundationFloors?.[index];
+      if (b.foundationFloors && (!Array.isArray(edgeFloors) || edgeFloors.length !== ring.length ||
+        edgeFloors.some((y: unknown) => y !== null && (typeof y !== 'number' || !Number.isFinite(y) ||
+          y > b.baseY || b.baseY-y > BUILDING_LIMITS.maxFoundationDropMeters+.1)))) fail();
       for (const point of ring) {
         if (!Array.isArray(point)||point.length!==3||!point.every(Number.isFinite)||
           point[0]<min[0]-radius||point[0]>max[0]+radius||point[2]<min[2]-radius||point[2]>max[2]+radius||

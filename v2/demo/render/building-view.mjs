@@ -1,13 +1,23 @@
+import { skySampling } from './day-sky.mjs';
+import { SCAN, scanUniforms, sampleScan, scanNormal } from './scanned-materials.mjs';
 import * as THREE from 'three';
 import earcut from 'earcut';
-import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingSeed } from '../../src/generation/buildings/model.ts';
+import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame, roofDownhill } from '../../src/generation/buildings/roof.ts';
 
 const MAX_DETAILED_BAYS = 120;
 const MAX_BAYS_PER_EDGE = 10;
 const MIN_EDGE_METERS = 0.15;
+const URBAN_WINDOW_GRID_OFFSET = 2;
+const WINDOW_RHYTHM_GRID_STRIDE = 4;
+const ATLAS_SLOT = { window: 1, door: 2, surround: 3, cornice: 4 };
 const FINISH = { smooth: 0, plaster: 1, stone: 2, tile: 3, gravel: 4, glass: 5, brick: 6,
-  wood: 7, metal: 8, slate: 9, concrete: 10, shutter: 11 };
+  wood: 7, metal: 8, slate: 9, concrete: 10, shutter: 11, curtainedGlass: 12, aluminium: 13 };
+const REGIONAL_SHOP_ACCENTS={
+  maghreb:[0x367675,0x426b94,0x805a39,0x994e39],
+  japanese:[0x334862,0x594137,0x823e38,0x5e6552],
+  loire:[0x435e4e,0x753e43,0x43556d,0x636354],
+};
 const SHOP_ACCENTS = [0x355754,0x783f3f,0x3d4d64,0x66634b,0x4f453d];
 
 const ENTRANCE_DETAILS = {
@@ -31,8 +41,31 @@ const FACADE_STYLES = {
   recreation: { bay: 4.8, width: 0.64, sill: 0.43, lintel: 0.76, entrance: ENTRANCE_DETAILS.canopy },
 };
 
+// Reuse the same rhythm for modeled windows and the simplified upper floors.
+const WINDOW_RHYTHMS = [[0], [.10, -.10], [-.08, .08], [.08, 0, -.08]];
+const FACADE_COMPOSITIONS = {
+  masonryApartments: [
+    { bay: .89, width: .84, sill: .20, lintel: .82, rhythm: 0 },
+    { bay: 1.06, width: .92, sill: .23, lintel: .81, rhythm: 1 },
+    { bay: .97, width: .92, sill: .20, lintel: .81, rhythm: 0, balconette: true },
+    { bay: 1.13, width: 1.12, sill: .24, lintel: .76, rhythm: 3 },
+  ],
+  contemporary: [
+    { bay: .94, width: .91, rhythm: 0 },
+    { bay: 1.12, width: .97, rhythm: 1 },
+    { bay: 1.03, width: 1.13, rhythm: 2 },
+  ],
+  loireHouses: [
+    { bay: 1.12, width: .91, sill: .26, lintel: .76, rhythm: 0, shutters: true },
+    { bay: .96, width: .86, sill: .24, lintel: .79, rhythm: 1, shutters: true },
+    { bay: 1.24, width: 1.15, sill: .31, lintel: .73, rhythm: 2, shutters: false },
+  ],
+};
+
 function facadeStyle(building) {
   const { typology, use, kind } = building;
+  if (building.venue==='town-hall') return FACADE_STYLES.civic;
+  if (building.venue==='hospital') return FACADE_STYLES.healthcare;
   if (typology === 'garage' || typology === 'shed') return FACADE_STYLES.service;
   if (typology === 'office') return FACADE_STYLES.office;
   if (typology === 'place-of-worship') return FACADE_STYLES.religious;
@@ -43,6 +76,30 @@ function facadeStyle(building) {
   return apartment ? FACADE_STYLES.apartments : FACADE_STYLES.house;
 }
 
+function facadeComposition(building, style, seed, showUses) {
+  if (showUses) return null;
+  let options;
+  if (style === FACADE_STYLES.house && building.kind === 'residential' && building.profile === 'loire') {
+    options = FACADE_COMPOSITIONS.loireHouses;
+  } else if (style === FACADE_STYLES.apartments && building.profile === 'masonry'
+    && !['concrete','glass','metal'].includes(building.wallMaterial)) {
+    options = FACADE_COMPOSITIONS.masonryApartments;
+  } else if (style === FACADE_STYLES.office || (style === FACADE_STYLES.apartments
+    && ['modern','masonry','temperate','loire'].includes(building.profile))) {
+    options = FACADE_COMPOSITIONS.contemporary;
+  }
+  return options ? options[(seed >>> 8) % options.length] : null;
+}
+
+function usesUrbanModules(building) {
+  if (facadeStyle(building) !== FACADE_STYLES.apartments || building.kind !== 'residential' ||
+    !['flat', 'terrace'].includes(building.roofStyle) || building.floors < 3) return false;
+  if (!['modern', 'masonry', 'temperate', 'loire'].includes(building.profile)) return false;
+  if (building.wallMaterialAuthority === 'tagged') return ['concrete', 'glass', 'metal'].includes(building.wallMaterial);
+  return building.profile === 'modern' ||
+    (building.typology === 'apartment' && building.roofAuthority === 'tagged' && building.floors >= 4);
+}
+
 function area(ring) {
   return ring.reduce((sum, p, i) => {
     const next = ring[(i + 1) % ring.length];
@@ -50,15 +107,16 @@ function area(ring) {
   }, 0) / 2;
 }
 
-function perimeterEdges(ring, exterior, entryEdge) {
+function perimeterEdges(ring, exterior, entryEdge, entryFraction, shopFrontEdges, ringIndex = 0) {
   const reverse = (area(ring) > 0) !== exterior;
   return ring.map((point, index) => {
     const next = ring[(index + 1) % ring.length];
     const [a, b] = reverse ? [next, point] : [point, next];
     const dx = b[0] - a[0], dz = b[2] - a[2];
     const length = Math.hypot(dx, dz);
-    return { a, b, length, dx: dx / length, dz: dz / length,
-      isEntrance: exterior && index === entryEdge, exterior };
+    return { a, b, index, ringIndex, length, dx: dx / length, dz: dz / length,
+      entryFraction: entryFraction === undefined ? undefined : reverse ? 1-entryFraction : entryFraction,
+      shopFront: exterior && !!shopFrontEdges?.includes(index), isEntrance: exterior && index === entryEdge, exterior };
   }).filter(edge => edge.length >= MIN_EDGE_METERS);
 }
 
@@ -67,11 +125,11 @@ function fadedColor(hex, intensity = 1) {
 }
 
 function meshData() {
-  const positions = [], normals = [], colors = [], indices = [], metricUvs = [], finishes = [];
+  const positions = [], normals = [], colors = [], indices = [], metricUvs = [], finishes = [], windowGrid = [];
   let roofX = 1, roofZ = 0;
   // A facade panel shares a hard normal across its four vertices. Adjacent
   // panels can also change material tint independently within the same draw.
-  function polygon(points, color, finish = FINISH.smooth, isRoof = false) {
+  function polygon(points, color, finish = FINISH.smooth, isRoof = false, grid, moduleUv) {
     const [a, b, c] = points;
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
@@ -83,8 +141,19 @@ function meshData() {
     const uX = isRoof ? roofX : -nz / horizontal;
     const uZ = isRoof ? roofZ : nx / horizontal;
     const normalX = nx / length, normalY = ny / length, normalZ = nz / length;
-    for (const point of points) {
+    for (const [i, point] of points.entries()) {
       const [x, y, z] = point;
+      if (moduleUv) {
+        // The negative slot uses the same attribute as distant procedural windows.
+        const { edge, left, low, width, height, slot } = moduleUv;
+        const along = (x - edge.a[0]) * edge.dx + (z - edge.a[2]) * edge.dz;
+        windowGrid.push(Math.round(256 * (along - left) / width), Math.round(256 * (y - low) / height), -256 * slot);
+      } else {
+        windowGrid.push(grid ? (grid.first + (i >= 2 ? grid.columns : 0)) * 256 : 0,
+          grid && (i === 1 || i === 2) ? grid.rows * 256 : 0,
+          grid ? Math.round((grid.width + WINDOW_RHYTHM_GRID_STRIDE * grid.rhythm
+            + (grid.urban ? URBAN_WINDOW_GRID_OFFSET : 0)) * 256) : 0);
+      }
       positions.push(x, y, z);
       normals.push(normalX, normalY, normalZ);
       colors.push(color.r, color.g, color.b);
@@ -105,7 +174,7 @@ function meshData() {
     roofX = dx / length;
     roofZ = dz / length;
   }
-  return { positions, normals, colors, indices, metricUvs, finishes, polygon, top, setRoofAxis };
+  return { positions, normals, colors, indices, metricUvs, finishes, windowGrid, polygon, top, setRoofAxis, facadeModules: 0 };
 }
 
 function wallPoint(edge, distance, height, offset = 0) {
@@ -113,15 +182,16 @@ function wallPoint(edge, distance, height, offset = 0) {
     height, edge.a[2] + distance * edge.dz - offset * edge.dx];
 }
 
-function wall(data, edge, start, end, low, high, color, offset = 0, finish = FINISH.smooth) {
+function wall(data, edge, start, end, low, high, color, offset = 0, finish = FINISH.smooth, moduleUv) {
   if (end - start < 0.001 || high - low < 0.001) return;
   data.polygon([wallPoint(edge, start, low, offset), wallPoint(edge, start, high, offset),
-    wallPoint(edge, end, high, offset), wallPoint(edge, end, low, offset)], color, finish);
+    wallPoint(edge, end, high, offset), wallPoint(edge, end, low, offset)], color, finish, false, undefined, moduleUv);
 }
 
-function buildFoundation(data, edge, baseY, color) {
-  const bottomA = Math.min(baseY, edge.a[1] - 0.12);
-  const bottomB = Math.min(baseY, edge.b[1] - 0.12);
+function buildFoundation(data, edge, building, color) {
+  const {baseY} = building;
+  const bottomA = buildingFoundationBottom(building, edge.ringIndex, edge.index, edge.a[1], .12);
+  const bottomB = buildingFoundationBottom(building, edge.ringIndex, edge.index, edge.b[1], .12);
   const a = wallPoint(edge, 0, bottomA), b = wallPoint(edge, edge.length, bottomB);
   const topA = wallPoint(edge, 0, baseY), topB = wallPoint(edge, edge.length, baseY);
   // Triangles keep the foundation attached when only one end of this edge is downhill.
@@ -129,9 +199,7 @@ function buildFoundation(data, edge, baseY, color) {
   data.polygon([a, topB, b], color, FINISH.stone);
 }
 
-function opening(data, edge, left, right, low, high, palette, type, variant) {
-  const glazedEntry = type === 'shop' || type === 'public';
-  const depth = glazedEntry ? 0.075 : 0.13;
+function openingReveal(data, edge, left, right, low, high, palette, depth) {
   const point = (s, y, offset = 0) => wallPoint(edge, s, y, offset);
   const a = point(left, low), b = point(left, high), c = point(right, high), d = point(right, low);
   const e = point(left, low, -depth), f = point(left, high, -depth);
@@ -140,6 +208,13 @@ function opening(data, edge, left, right, low, high, palette, type, variant) {
   data.polygon([d, h, g, c], palette.reveal);
   data.polygon([a, e, h, d], palette.trim);
   data.polygon([b, c, g, f], palette.reveal);
+}
+
+function opening(data, edge, left, right, low, high, palette, type, variant) {
+  const glazedEntry = type === 'shop' || type === 'public';
+  const depth = glazedEntry ? 0.075 : 0.13;
+  openingReveal(data, edge, left, right, low, high, palette, depth);
+  const point = (s, y, offset = 0) => wallPoint(edge, s, y, offset);
 
   if (type === 'loading') {
     wall(data, edge, left, right, low, high, palette.frame, -depth);
@@ -153,12 +228,31 @@ function opening(data, edge, left, right, low, high, palette, type, variant) {
   const divider = low + glazing * (type === 'door' ? 0.50 : 0.62);
   const frameColor = type === 'door' ? palette.door : palette.frame;
   wall(data, edge, left, right, low, high, frameColor, -depth);
-  wall(data, edge, left + frame, right - frame, low + frame, divider,
-    type === 'door' ? palette.door : tint, -depth + 0.008, type === 'door' ? FINISH.smooth : FINISH.glass);
-  wall(data, edge, left + frame, right - frame, divider + frame * 0.72, high - frame, topTint, -depth + 0.008, FINISH.glass);
+  // Split the panes so the curtains sit behind the reflection in the same draw.
+  const curtained=type==='window' && palette.domestic && variant>.28;
+  const pane=(bottom,top,color)=>{
+    const x0=left+frame,x1=right-frame, inset=-depth+.008;
+    const hem=curtained?(x1-x0)*(.10+.16*variant):0;
+    if(curtained){
+      wall(data,edge,x0,x0+hem,bottom,top,palette.linen,inset,FINISH.curtainedGlass);
+      wall(data,edge,x1-hem,x1,bottom,top,palette.linen,inset,FINISH.curtainedGlass);
+    }
+    wall(data,edge,x0+hem,x1-hem,bottom,top,color,inset,FINISH.glass);
+  };
+  if (type === 'door') {
+    wall(data,edge,left+frame,right-frame,low+frame,divider,palette.door,-depth+.008,FINISH.wood);
+    const handle = right - frame - .12;
+    wall(data,edge,handle-.012,handle+.09,low+.95,low+.976,palette.trim,-depth+.04,FINISH.metal);
+  } else pane(low+frame,divider,tint);
+  pane(divider+frame*.72,high-frame,topTint);
   if (type !== 'door' && right - left >= 0.9) {
     const mid = (left + right) / 2;
     wall(data, edge, mid - frame * 0.33, mid + frame * 0.33, low + frame, high - frame, frameColor, -depth + 0.013);
+    if (type==='public') {
+      for (const offset of [-.095,.095])
+        wall(data,edge,mid+offset-.015,mid+offset+.015,low+.82,Math.min(high-frame,low+1.22),palette.trim,-depth+.036,FINISH.metal);
+      wall(data,edge,left+frame,right-frame,low+1.32,Math.min(high-frame,low+1.365),palette.trim,-depth+.02);
+    }
   }
   if (type === 'window') {
     const ledgeStart = Math.max(0, left - 0.05), ledgeEnd = Math.min(edge.length, right + 0.05);
@@ -184,14 +278,55 @@ function storeThreshold(data, edge, left, right, low, color) {
   data.polygon([rightBottom,c,d,rightBack],color,FINISH.stone);
 }
 
-function facadeBlock(data, edge, left, right, low, high, depth, color, finish) {
+function facadeBlock(data, edge, left, right, low, high, depth, color, finish, slot) {
   const a = wallPoint(edge,left,low), b = wallPoint(edge,left,high);
   const c = wallPoint(edge,right,high), d = wallPoint(edge,right,low);
   const e = wallPoint(edge,left,low,depth), f = wallPoint(edge,left,high,depth);
   const g = wallPoint(edge,right,high,depth), h = wallPoint(edge,right,low,depth);
-  for (const points of [[e,f,g,h],[a,b,f,e],[d,h,g,c],[b,c,g,f],[a,e,h,d]]) {
+  data.polygon([e,f,g,h], color, finish, false, undefined,
+    slot ? { edge, left, low, width: right-left, height: high-low, slot } : undefined);
+  for (const points of [[a,b,f,e],[d,h,g,c],[b,c,g,f],[a,e,h,d]]) {
     data.polygon(points,color,finish);
   }
+}
+
+function urbanOpening(data, edge, left, right, bottom, top, palette, entrance, shop, variant) {
+  const depth = shop ? 0.08 : 0.15;
+  const frame = Math.min(0.064, (right-left)*0.12, (top-bottom)*0.12);
+  const frameTint = variant < 0.34 ? palette.aluminiumLight : palette.aluminiumDark;
+  const lowerRail = bottom + (entrance ? 0.17 : frame);
+  const glassTop = top - frame, glassLeft = left + frame, glassRight = right - frame;
+  const moduleUv = shop && !entrance ? undefined : { edge, left, low: bottom, width: right-left,
+    height: top-bottom, slot: entrance ? ATLAS_SLOT.door : ATLAS_SLOT.window };
+  openingReveal(data, edge, left, right, bottom, top, palette, depth);
+  wall(data, edge, left, right, bottom, top, frameTint, -depth, FINISH.aluminium, moduleUv);
+  if (entrance) {
+    wall(data, edge, glassLeft, glassRight, lowerRail, glassTop, palette.urbanGlass, -depth + 0.012, FINISH.glass, moduleUv);
+    const handle = glassRight - 0.07;
+    wall(data, edge, handle, handle + 0.024, bottom + 0.88, Math.min(top - 0.14, bottom + 1.22),
+      palette.aluminiumLight, -depth + 0.052, FINISH.aluminium);
+  } else {
+    const mullion = glassLeft + (glassRight - glassLeft) * (variant < 0.5 ? 0.5 : 0.69);
+    wall(data, edge, glassLeft, mullion - 0.023, lowerRail, glassTop, palette.urbanGlass, -depth + 0.012, FINISH.glass, moduleUv);
+    wall(data, edge, mullion + 0.023, glassRight, lowerRail, glassTop, palette.urbanGlassLight, -depth + 0.012, FINISH.glass, moduleUv);
+  }
+  data.facadeModules++;
+}
+
+function urbanSurround(data, edge, start, end, left, right, bottom, top, ceiling, palette, entrance) {
+  const leftEdge = Math.max(start + 0.03, left - 0.095), rightEdge = Math.min(end - 0.03, right + 0.095);
+  const y = entrance ? top : bottom - 0.072, yTop = entrance ? Math.min(top + 0.097, ceiling - 0.025) : bottom;
+  if (yTop - y < 0.045) return;
+  facadeBlock(data, edge, leftEdge, rightEdge, y, yTop, entrance ? 0.18 : 0.12,
+    palette.urbanStone, FINISH.concrete, ATLAS_SLOT.surround);
+  data.facadeModules++;
+}
+
+function urbanCornice(data, edge, top, thickness, palette) {
+  const low = top-thickness;
+  wall(data, edge, 0, edge.length, low, top, palette.urbanStone, 0.046, FINISH.concrete,
+    { edge, left: 0, low, width: 2.6, height: thickness, slot: ATLAS_SLOT.cornice });
+  data.facadeModules++;
 }
 
 function entranceDetail(data, edge, left, right, bottom, top, maxHead, sideRoom, trim, detail) {
@@ -209,70 +344,195 @@ function entranceDetail(data, edge, left, right, bottom, top, maxHead, sideRoom,
   }
 }
 
-function rowFacade(data, edge, low, high, bays, palette, building, floor, style) {
+// A recessed civic clock and pediment, or a hospital's blue H. Both are part
+// of the cell mesh, so repeating an entrance adds no material or draw call.
+function venueEntrance(data, edge, left, right, top, ceiling, palette, venue) {
+  const centre=(left+right)/2, span=right-left;
+  if (venue === 'hospital') {
+    const size=Math.min(.48,ceiling-top-.06,span*.45);
+    if (size<.18) return;
+    const x=centre-size/2, y=top+.025;
+    const blue=fadedColor(0x28698a), white=fadedColor(0xf1f2ea);
+    facadeBlock(data,edge,x,x+size,y,y+size,.67,blue,FINISH.metal);
+    for (const t of [.22,.63]) wall(data,edge,x+size*t,x+size*(t+.14),y+size*.16,y+size*.84,white,.676);
+    wall(data,edge,x+size*.32,x+size*.68,y+size*.43,y+size*.56,white,.676);
+  } else if (venue === 'town-hall') {
+    const high=Math.min(.76,ceiling-top-.09), half=Math.min(span*.61,centre,edge.length-centre);
+    if (high<.22) return;
+    const pt=(x,y,d)=>wallPoint(edge,x,y,d);
+    data.polygon([pt(centre-half,top,.19),pt(centre,top+high,.19),pt(centre+half,top,.19)],palette.cornice,FINISH.stone);
+    const y=top+.34*high, radius=high*.265, dial=fadedColor(0xf1e5c9);
+    for (let i=0;i<16;i++) {
+      const a=i*Math.PI/8, b=(i+1)*Math.PI/8;
+      data.polygon([pt(centre,y,.197),pt(centre+radius*Math.sin(a),y+radius*Math.cos(a),.197),
+        pt(centre+radius*Math.sin(b),y+radius*Math.cos(b),.197)],dial);
+    }
+    const stroke=Math.max(.011,radius*.11);
+    wall(data,edge,centre-stroke,centre+stroke,y,y+radius*.76,palette.door,.202);
+    wall(data,edge,centre,centre+radius*.50,y-stroke,y+stroke,palette.door,.202);
+  }
+}
+
+function groundFloorUse(building) {
+  return building.groundFloorUse ?? (building.kind === 'commercial' ? 'retail' : 'unknown');
+}
+
+function entranceBay(edge, bays, palette, building, style) {
+  if (edge.entryFraction !== undefined) return Math.min(bays-1,Math.floor(edge.entryFraction*bays));
+  const use = groundFloorUse(building);
+  if (building.venue === 'town-hall' || use === 'public') return Math.floor(bays/2);
+  if (use === 'retail' || style === FACADE_STYLES.house) return palette.seed%2 ? 0 : bays-1;
+  return Math.floor(bays/2);
+}
+
+function balconette(data, edge, start, end, left, right, bottom, palette) {
+  const a = Math.max(start + .035, left - .11), b = Math.min(end - .035, right + .11);
+  if (b - a < .6) return;
+  const low = bottom - .08, high = low + .64, depth = .17;
+  wall(data, edge, a, b, low - .085, low, palette.trim, depth, FINISH.stone);
+  for (const y of [low + .06, high]) {
+    wall(data, edge, a, b, y - .027, y, palette.frame, depth, FINISH.metal);
+  }
+  for (const position of [.045, .35, .65, .955]) {
+    const bar = a + (b-a)*position;
+    wall(data, edge, bar-.016, bar+.016, low+.06, high, palette.frame, depth, FINISH.metal);
+  }
+}
+
+function rowFacade(data, edge, low, high, bays, palette, building, floor, style, first = 0, last = bays) {
   const storey = high - low;
   const width = edge.length / bays;
-  const groundFloor = building.groundFloorUse ?? (building.kind === 'commercial' ? 'retail' : 'unknown');
+  const groundFloor = groundFloorUse(building);
   const front = floor === 0 && edge.isEntrance;
-  const seed = palette.seed;
-  for (let bay = 0; bay < bays; bay++) {
+  const { seed, composition } = palette;
+  const rhythm = WINDOW_RHYTHMS[composition?.rhythm ?? 0];
+  const domestic = style === FACADE_STYLES.house;
+  const entryBay = entranceBay(edge, bays, palette, building, style);
+  const windowWidth = style.width * (composition?.width ?? 1);
+  for (let bay = first; bay < last; bay++) {
     const start = bay * width, end = start + width;
-    const entrance = front && bay === Math.floor(bays / 2);
-    const shop = front && groundFloor === 'retail';
+    const entrance = front && bay === entryBay;
+    const shop = floor === 0 && (edge.isEntrance || edge.shopFront) && groundFloor === 'retail';
     const loading = entrance && ['loading','service'].includes(groundFloor) && width >= 2.1;
     const publicDoor = entrance && ['retail','office','lobby','public'].includes(groundFloor);
-    const openingWidth = Math.min(width * (loading ? .84 : shop ? .85 : publicDoor ? .72 : entrance ? .59 : style.width),
-      loading ? 5.2 : entrance && !shop ? 2.25 : 3.5);
-    const left = start + (width - openingWidth) / 2;
+    const modularRow = palette.urbanModules && !loading;
+    const openingWidth = Math.min(width * (loading ? .84 : shop ? .85 : publicDoor ? .72 : entrance ? .59 : windowWidth),
+      loading ? 5.2 : entrance ? (publicDoor ? 2.15 : modularRow ? 1.46 : 1.08) : domestic ? 1.55 : 3.5);
+    const margin = Math.min(.18,(width-openingWidth)*.5);
+    const shift = !shop && !entrance ? rhythm[bay % rhythm.length] : 0;
+    const target = entrance && edge.entryFraction !== undefined ? edge.entryFraction*edge.length : start+width*(.5+shift);
+    const left = Math.min(end-margin-openingWidth,Math.max(start+margin,target-openingWidth*.5));
     const right = left + openingWidth;
-    const bottom = low + (entrance ? 0.035 : storey * (shop ? .10 : style.sill));
+    const sill = composition?.sill ?? style.sill;
+    const lintel = composition?.lintel ?? style.lintel;
+    const bottom = low + (entrance ? .035 : shop ? Math.min(.40,storey*.11) : Math.min(storey*sill,style===FACADE_STYLES.industrial ? 3 : 1.12));
     const openingHeight = loading ? Math.min(5.2,storey * .86) : shop ? Math.min(3.5,storey * .72)
-      : entrance ? Math.min(publicDoor ? 3.2 : 2.6,storey * .82) : storey * style.lintel;
+      : entrance ? Math.min(publicDoor ? 2.48 : 2.16,storey * .84) : Math.min(storey * lintel, bottom-low+(domestic ? 1.4 : 2.05));
     const top = low + openingHeight;
     const wallTint = floor === 0 ? palette.groundFloor : palette.wall;
     const finish = floor === 0 ? palette.groundFinish : palette.wallFinish;
+    const variant = ((seed + bay * 7 + floor * 11 + Math.floor(edge.length * 13)) % 17) / 17;
 
     wall(data, edge, start, left, low, high, wallTint, 0, finish);
     wall(data, edge, right, end, low, high, wallTint, 0, finish);
     wall(data, edge, left, right, low, bottom, wallTint, 0, finish);
     wall(data, edge, left, right, top, high, wallTint, 0, finish);
-    opening(data, edge, left, right, bottom, top, palette,
-      loading ? 'loading' : publicDoor ? 'public' : entrance ? 'door' : shop ? 'shop' : 'window',
-      ((seed + bay * 7 + floor * 11 + Math.floor(edge.length * 13)) % 17) / 17);
+    if (modularRow) {
+      urbanOpening(data, edge, left, right, bottom, top, palette, entrance, shop, variant);
+      if (!shop || entrance) urbanSurround(data, edge, start, end, left, right, bottom, top, high, palette, entrance);
+    } else {
+      opening(data, edge, left, right, bottom, top, palette,
+        loading ? 'loading' : publicDoor ? 'public' : entrance ? 'door' : shop ? 'shop' : 'window', variant);
+    }
+    if (!entrance && !shop && palette.swingShutters && style===FACADE_STYLES.house) {
+      const leaf=Math.min(openingWidth*.49,left-start-.07,end-right-.07);
+      if(leaf>.23){
+        facadeBlock(data,edge,left-leaf-.025,left-.025,bottom,top,.052,palette.swingShutters,FINISH.wood);
+        facadeBlock(data,edge,right+.025,right+leaf+.025,bottom,top,.052,palette.swingShutters,FINISH.wood);
+      }
+    }
+    if (floor === 1 && edge.isEntrance && composition?.balconette) balconette(data, edge, start, end, left, right, bottom, palette);
+    if (domestic && !entrance && !shop && building.profile==='japanese' && openingWidth>.8) {
+      for(const fraction of [.3,.7]){
+        const x=left+openingWidth*fraction;
+        wall(data,edge,x-.025,x+.025,bottom,top,palette.trim,.047,FINISH.wood);
+      }
+    }
+    if (domestic && !shop && building.profile==='maghreb') {
+      facadeBlock(data,edge,left-.08,right+.08,top,Math.min(high,top+.10),.085,palette.trim,finish);
+    }
     if (shop) {
       const signTop = Math.min(high - .1,top + .38);
+      if(palette.seed%3===0 && signTop-building.baseY>2.55){
+        const x0=start+.02,x1=end-.02, lip=signTop-.26;
+        data.polygon([wallPoint(edge,x0,lip,.85),wallPoint(edge,x0,signTop,.04),
+          wallPoint(edge,x1,signTop,.04),wallPoint(edge,x1,lip,.85)],palette.accent);
+        wall(data,edge,x0,x1,lip-.09,lip,palette.accent,.85);
+      }
       wall(data,edge,start + .055,end - .055,top + .025,signTop,palette.accent,.055);
       wall(data,edge,start + .055,end - .055,signTop - .04,signTop,palette.trim,.061);
     }
     if (publicDoor && !shop && style.entrance) {
       entranceDetail(data,edge,left,right,bottom,top,high,left - start - .04,palette.trim,style.entrance);
     }
+    if (entrance && building.venue && publicDoor) venueEntrance(data,edge,left,right,top,high,palette,building.venue);
     if (entrance && !loading) storeThreshold(data,edge,left,right,bottom,palette.trim);
   }
 }
 
-function buildFacade(data, building, edge, top, palette, remainingBays) {
+function buildFacade(data, building, edge, top, palette, style, remainingBays) {
   const { baseY, floors, profile } = building;
-  const style = facadeStyle(building);
-  const rows = Math.min(12, Math.max(1, floors));
+  const { composition } = palette;
+  const rows = Math.max(1, Math.min(30, floors, Math.floor((top-baseY)/2.25)));
   const storey = (top - baseY) / rows;
-  const wantedBays = Math.max(1, Math.min(MAX_BAYS_PER_EDGE, Math.round(edge.length / style.bay)));
-  const bays = Math.min(wantedBays, Math.max(1, remainingBays));
-  const detailRows = edge.exterior && storey > 1.55 && edge.length / bays > 1.08
-    ? Math.min(rows, Math.floor(remainingBays / bays)) : 0;
-  buildFoundation(data, edge, baseY, palette.foundation);
+  const regionalSpacing = style !== FACADE_STYLES.house ? 1 : profile === 'japanese' ? .82 : profile === 'maghreb' ? 1.14 : 1;
+  const spacing = style.bay * regionalSpacing * (composition?.bay ?? 1);
+  let bays = Math.max(1, Math.min(MAX_BAYS_PER_EDGE, Math.round(edge.length / spacing)));
+  if (edge.isEntrance && building.venue === 'town-hall' && bays%2 === 0) bays--;
+  const bayWidth = edge.length / bays;
+  const canDetail = edge.exterior && storey > 1.55 && bayWidth > 1.08;
+  const detailRows = canDetail ? Math.min(rows, Math.floor(remainingBays / bays)) : 0;
+  buildFoundation(data, edge, building, palette.foundation);
   for (let floor = 0; floor < detailRows; floor++) {
     const low = baseY + floor * storey, high = low + storey;
     rowFacade(data, edge, low, high, bays, palette, building, floor, style);
   }
   const groundFloorTop = baseY + storey;
-  if (!detailRows) wall(data, edge, 0, edge.length, baseY, groundFloorTop, palette.groundFloor, 0, palette.groundFinish);
-  wall(data, edge, 0, edge.length, baseY + Math.max(1, detailRows) * storey, top, palette.wall, 0, palette.wallFinish);
-  if (rows > 1 && profile !== 'modern') {
+  const panel = (bottom, ceiling, count, color, finish, first = 0, last = bays) => {
+    if (count <= 0 || first >= last) return;
+    const grid = (edge.exterior || palette.urbanModules) && storey > 1.8 && bayWidth > 1.4 && style !== FACADE_STYLES.service
+      ? { first, columns: last-first, rows: count, width: Math.min(style.width * (composition?.width ?? 1), 3.5/bayWidth),
+        urban: palette.urbanModules, rhythm: composition?.rhythm ?? 0 } : undefined;
+    const start = first * bayWidth, end = last * bayWidth;
+    data.polygon([wallPoint(edge,start,bottom),wallPoint(edge,start,ceiling),wallPoint(edge,end,ceiling),
+      wallPoint(edge,end,bottom)],color,finish,false,grid);
+  };
+  let partialBays = 0;
+  if (!detailRows) {
+    // A dense cell can still model its mapped entrance without stretching the
+    // ground-floor windows or changing their rhythm on the floor above.
+    if (canDetail && (edge.isEntrance || edge.shopFront)) partialBays = Math.min(bays, remainingBays);
+    const entry = entranceBay(edge, bays, palette, building, style);
+    const start = Math.max(0, Math.min(bays-partialBays, entry-Math.floor(partialBays/2)));
+    const end = start + partialBays;
+    if (partialBays) {
+      panel(baseY,groundFloorTop,1,palette.groundFloor,palette.groundFinish,0,start);
+      rowFacade(data, edge, baseY, groundFloorTop, bays, palette, building, 0, style, start, end);
+      panel(baseY,groundFloorTop,1,palette.groundFloor,palette.groundFinish,end,bays);
+    } else panel(baseY,groundFloorTop,1,palette.groundFloor,palette.groundFinish);
+  }
+  const first=Math.max(1,detailRows);
+  panel(baseY+first*storey,top,rows-first,palette.wall,palette.wallFinish);
+  if (rows > 1 && profile !== 'modern' && !palette.urbanModules) {
     wall(data, edge, 0, edge.length, groundFloorTop - Math.min(0.10, storey * 0.06), groundFloorTop, palette.trim, 0.028);
   }
-  wall(data, edge, 0, edge.length, top - Math.min(0.15, storey * 0.11), top, palette.cornice, 0.046);
-  return detailRows * bays;
+  const bandHeight = Math.min(0.15, storey * 0.11);
+  if (palette.urbanModules) {
+    if (building.roofStyle !== 'terrace' || !building.roofHeight) urbanCornice(data, edge, top, bandHeight, palette);
+  } else {
+    wall(data, edge, 0, edge.length, top - bandHeight, top, palette.cornice, 0.046);
+  }
+  return detailRows * bays + partialBays;
 }
 
 function elevated(point, y) { return [point[0], y, point[2]]; }
@@ -314,6 +574,27 @@ function buildPitchedRoof(data, building, y, palette) {
   data.top(a,q,p,palette.roof,finish);
   data.top(c,d,p,palette.roofSide,finish);
   data.top(c,p,q,palette.roofSide,finish);
+  if (['gable','hip'].includes(roofStyle) && palette.domestic && facadeStyle(building)===FACADE_STYLES.house &&
+      frame.span>4 && frame.ridgeLength>5 && roofHeight>1 && palette.seed%3!==1) {
+    // A chimney on the long roof slope, partially embedded under its flashing.
+    const eave=mixPoint(a,b,.46), ridge=mixPoint(p,q,.46);
+    const centre=mixPoint(eave,ridge,.66);
+    const stackTop=Math.min(y+roofHeight,centre[1]+1.15);
+    const stackBase=centre[1]-.32;
+    const stack=(width,depth,bottom,top,color,finish)=>{
+      const ring=[[1,1],[-1,1],[-1,-1],[1,-1]].map(([sx,sz])=>
+        [centre[0]+sx*width/2,bottom,centre[2]+sz*depth/2]);
+      const upper=ring.map(point=>elevated(point,top));
+      for(let i=0;i<4;i++){
+        const j=(i+1)%4;
+        data.polygon([ring[i],upper[i],upper[j],ring[j]],color,finish);
+      }
+      data.top(upper[0],upper[1],upper[2],color,finish);
+      data.top(upper[2],upper[3],upper[0],color,finish);
+    };
+    stack(.48,.36,stackBase,stackTop,palette.roofSide,FINISH.brick);
+    stack(.56,.44,stackTop,stackTop+.07,palette.cornice,FINISH.concrete);
+  }
   if (roofStyle !== 'gable') {
     data.top(b,c,q,palette.roofSide,finish);
     data.top(d,a,p,palette.roofSide,finish);
@@ -363,7 +644,12 @@ function buildRoof(data, building, top, palette) {
         continue;
       }
       const band = roofHeight;
-      wall(data, edge, 0, edge.length, top, top + band, palette.cornice);
+      if (palette.urbanModules && roofStyle === 'terrace') {
+        wall(data, edge, 0, edge.length, top, top+band, palette.urbanStone, 0, FINISH.concrete);
+        urbanCornice(data, edge, top+band, Math.min(.15, band), palette);
+      } else {
+        wall(data, edge, 0, edge.length, top, top+band, palette.cornice);
+      }
       if (roofStyle === 'terrace') {
         const low = top, high = low + band;
         const a = wallPoint(edge, 0, low, -0.15), b = wallPoint(edge, 0, high, -0.15);
@@ -385,7 +671,7 @@ function validBuilding(building) {
     ring.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)) && Math.abs(area(ring)) > 0.15);
 }
 
-function buildGeometry(packet, showUses) {
+function buildGeometry(packet, showUses, useModules) {
   const data = meshData();
   const buildings = packet.buildings.slice(0, BUILDING_LIMITS.maxBuildingsPerCell).filter(validBuilding);
   const detailedBaysPerBuilding = Math.floor(MAX_DETAILED_BAYS / Math.max(1, buildings.length));
@@ -398,34 +684,50 @@ function buildGeometry(packet, showUses) {
     const indicesBefore = data.indices.length;
     const top = building.baseY + building.height;
     const seed = buildingSeed(building.id);
+    const style = facadeStyle(building);
+    const composition = facadeComposition(building, style, seed, showUses);
     const wallTint = showUses ? BUILDING_USE_COLORS[building.use ?? building.kind] : building.wallColor;
     const wallFinish = FINISH[building.wallMaterial] ?? (building.profile === 'masonry' ? FINISH.stone : FINISH.plaster);
     const roofFinish = FINISH[building.roofMaterial] ??
       (['flat','terrace'].includes(building.roofStyle) ? FINISH.gravel : FINISH.tile);
+    const shopColors=REGIONAL_SHOP_ACCENTS[building.profile]??SHOP_ACCENTS;
     const palette = {
-      seed, wall: fadedColor(wallTint), groundFloor: fadedColor(wallTint,0.83),
+      seed, composition, wall: fadedColor(wallTint), groundFloor: fadedColor(wallTint,composition?.balconette ? .76 : .83),
       wallFinish, roofFinish, groundFinish: wallFinish === FINISH.glass ? FINISH.concrete : wallFinish,
       foundation: fadedColor(wallTint,0.52),
       trim: fadedColor(building.trimColor, 0.89), cornice: fadedColor(building.trimColor, 0.76),
       reveal: fadedColor(wallTint,0.66),
       frame: fadedColor(building.trimColor, building.profile === 'coastal' ? 0.7 : 0.54),
-      door: fadedColor(building.profile === 'coastal' ? 0x336b6d : 0x5b4540),
-      glass: fadedColor(building.profile === 'modern' ? 0x475d6a : 0x364d59),
+      door: fadedColor(['coastal','maghreb'].includes(building.profile) ? 0x336b6d : 0x5b4540),
+      glass: fadedColor(building.profile === 'makkah' ? 0x3e5d54 : building.profile === 'modern' ? 0x475d6a : 0x364d59),
       roof: fadedColor(building.roofColor), roofSide: fadedColor(building.roofColor, 0.87),
-      accent: fadedColor(SHOP_ACCENTS[seed % SHOP_ACCENTS.length]),
-      shutter: fadedColor(0x818780),
+      accent: fadedColor(shopColors[seed % shopColors.length]),
+      shutter: fadedColor(building.profile==='loire' ? [0x7e958d,0x758795,0x998578][seed%3] : 0x818780),
+      domestic: !showUses && building.kind==='residential',
+      linen: fadedColor([0xc1b9a4,0xa6a79b,0xc5bab1][seed%3]),
+      swingShutters: !showUses && building.kind==='residential' && (composition?.shutters ?? seed%3!==0) && !['modern','japanese','maghreb','makkah'].includes(building.profile)
+        ? fadedColor([0x74867a,0x688090,0x80584c,0xb3ac97][(seed>>>4)%4]) : null,
     };
+    if (useModules && usesUrbanModules(building)) Object.assign(palette, {
+      urbanModules: true,
+      aluminiumDark: fadedColor(0x3b454d), aluminiumLight: fadedColor(0x858582),
+      urbanGlass: fadedColor(0x344958), urbanGlassLight: fadedColor(0x435965),
+      urbanStone: fadedColor(0x7c6e61),
+    });
     let remainingBays = detailedBaysPerBuilding;
-    const facadeEdges = perimeterEdges(building.outer, true, building.entryEdge);
-    facadeEdges.sort((a, b) => Number(b.isEntrance) - Number(a.isEntrance));
+    const facadeEdges = perimeterEdges(building.outer, true, building.entryEdge, building.entryFraction, building.shopFrontEdges);
+    facadeEdges.sort((a, b) => Number(b.isEntrance) - Number(a.isEntrance) || Number(b.shopFront)-Number(a.shopFront) || b.length-a.length);
     for (const edge of facadeEdges) {
-      const edgeBudget = Math.min(remainingBays, Math.ceil(detailedBaysPerBuilding * (edge.isEntrance ? 0.65 : 0.35)));
-      const used = buildFacade(data, building, edge, top, palette, edgeBudget);
+      const reserve = edge.isEntrance ? Math.min(Math.max(0,remainingBays-1),building.shopFrontEdges?.length ?? 0) : 0;
+      const edgeBudget = Math.min(remainingBays-reserve, Math.ceil(detailedBaysPerBuilding * (edge.isEntrance ? 0.65 : 0.35)));
+      const used = buildFacade(data, building, edge, top, palette, style, edgeBudget);
       remainingBays -= used;
       detailedBays += used;
     }
-    for (const hole of building.holes) {
-      for (const edge of perimeterEdges(hole, false, -1)) buildFacade(data, building, edge, top, palette, 0);
+    for (const [holeIndex, hole] of building.holes.entries()) {
+      for (const edge of perimeterEdges(hole, false, -1, undefined, undefined, holeIndex+1)) {
+        buildFacade(data, building, edge, top, palette, style, 0);
+      }
     }
     buildRoof(data, building, top, palette);
     if (data.indices.length > indicesBefore) renderedBuildings.push(building);
@@ -436,39 +738,62 @@ function buildGeometry(packet, showUses) {
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(data.colors, 3));
   geometry.setAttribute('buildingMetricUv', new THREE.Float32BufferAttribute(data.metricUvs, 2));
+  geometry.setAttribute('buildingGrid', new THREE.Int16BufferAttribute(data.windowGrid, 3));
   geometry.setAttribute('buildingFinish', new THREE.Uint8BufferAttribute(data.finishes, 1));
   geometry.setIndex(data.indices);
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   const bytes = geometry.index.array.byteLength + Object.values(geometry.attributes).reduce((sum, attr) => sum + attr.array.byteLength, 0);
   return { geometry, renderedBuildings,
-    stats: { buildingCount: renderedBuildings.length, detailedBays, triangles: data.indices.length / 3, bytes } };
+    stats: { buildingCount: renderedBuildings.length, detailedBays, facadeModules: data.facadeModules,
+      triangles: data.indices.length / 3, bytes } };
 }
 
-function buildingMaterial(detailTexture) {
+function buildingMaterial(detailTexture, scans, sky, facadeAtlas) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 });
   if (!detailTexture) return material;
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => 'zerana-building-finish-v2';
+  material.customProgramCacheKey = () => `zerana-building-finish-v6/${!!scans}/${!!sky}/${!!facadeAtlas}`;
   material.onBeforeCompile = shader => {
+    if(scans)Object.assign(shader.uniforms,scans.uniforms);
+    if(sky)Object.assign(shader.uniforms,sky.uniforms);
+    if (facadeAtlas) Object.assign(shader.uniforms, facadeAtlas);
     shader.uniforms.zeranaBuildingGrain = { value: detailTexture };
     shader.vertexShader = /* glsl */`
       attribute vec2 buildingMetricUv;
       attribute float buildingFinish;
+      attribute vec3 buildingGrid;
       varying vec2 vBuildingMetricUv;
       varying float vBuildingFinish;
+      varying vec3 vBuildingGrid;
       ${shader.vertexShader}
     `.replace('#include <begin_vertex>', /* glsl */`
       #include <begin_vertex>
       vBuildingMetricUv = buildingMetricUv;
       vBuildingFinish = buildingFinish;
+      vBuildingGrid = buildingGrid / 256.;
     `);
     shader.fragmentShader = /* glsl */`
+      ${scans ? scanUniforms : ''}
+      ${sky ? skySampling : ''}
+      ${facadeAtlas ? `
+      uniform sampler2D zeranaFacadeAtlas;
+      uniform float zeranaFacadeReady;
+      vec4 sampleFacade(float slot, vec2 localUv) {
+        vec2 gradientScale = vec2(247.0/768.0, 247.0/256.0);
+        vec2 dx = dFdx(localUv)*gradientScale, dy = dFdy(localUv)*gradientScale;
+        bool cornice = slot > 3.5;
+        if(cornice) localUv.x = fract(localUv.x);
+        vec2 uv = mix(vec2(4.5/256.), vec2(251.5/256.), clamp(localUv, 0., 1.));
+        return textureGrad(zeranaFacadeAtlas, vec2((uv.x + min(slot,3.) - 1.)/3., uv.y), dx, dy);
+      }
+      ` : ''}
       uniform sampler2D zeranaBuildingGrain;
       varying vec2 vBuildingMetricUv;
       varying float vBuildingFinish;
+      varying vec3 vBuildingGrid;
       ${shader.fragmentShader}
     `.replace('#include <color_fragment>', /* glsl */`
       #include <color_fragment>
@@ -476,9 +801,24 @@ function buildingMaterial(detailTexture) {
       vec2 meters = vBuildingMetricUv;
       vec2 pixelWidth = max(fwidth(meters), vec2(.001));
       float closeDetail = 1.0 - smoothstep(18.0, 75.0, length(vViewPosition));
+      ${scans ? `
+      float scanLayer=-1., period=1.;
+      if (finish==1.) scanLayer=${SCAN.plaster}.;
+      if (finish==2.) {scanLayer=${SCAN.stone}.; period=2.;}
+      if (finish==3.) {scanLayer=${SCAN.tile}.; period=2.;}
+      if (finish==4.) {scanLayer=${SCAN.gravel}.; period=2.;}
+      if (finish==6.) scanLayer=${SCAN.brick}.;
+      if (finish==9.) {scanLayer=${SCAN.slate}.; period=3.;}
+      if (finish==10.) {scanLayer=${SCAN.concrete}.; period=2.;}
+      vec2 scanUv=meters/period;
+      ${sampleScan}` : ''}
       float materialRoughness = roughness;
-      if (finish == 5.0) {
+      float glazing = (finish == 5.0 || finish == 12.0) ? 1. : 0.;
+      if (finish == 5.0 || finish == 12.0) {
         materialRoughness = .27;
+        if(finish==12.)diffuseColor.rgb*=.81+.19*cos(meters.x*75.)*(1.-smoothstep(.015,.075,pixelWidth.x));
+      } else if (finish == 13.0) {
+        materialRoughness = 0.4;
       } else if (finish > .5 && closeDetail > .001) {
         vec2 grain = texture2D(zeranaBuildingGrain, meters * vec2(.54, .41)).rg - .5;
         float contrast = .22 * grain.r + .13 * grain.g;
@@ -510,12 +850,67 @@ function buildingMaterial(detailTexture) {
           contrast += .16 * grain.g;
           materialRoughness = .90 + .08 * grain.g;
         }
-        diffuseColor.rgb *= 1.0 + closeDetail * contrast;
+        diffuseColor.rgb *= 1.0 + closeDetail * contrast ${scans ? '* (1. - scanWeight)' : ''};
       }
+      vec2 gridAA=clamp(fwidth(vBuildingGrid.xy),vec2(.001),vec2(.25));
+      if(vBuildingGrid.z>0.){
+        float profile = mod(vBuildingGrid.z, ${WINDOW_RHYTHM_GRID_STRIDE}.);
+        float rhythm = floor(vBuildingGrid.z / ${WINDOW_RHYTHM_GRID_STRIDE}.);
+        bool urban = profile > ${URBAN_WINDOW_GRID_OFFSET}.;
+        float width = profile - (urban ? ${URBAN_WINDOW_GRID_OFFSET}. : 0.);
+        float bay = floor(vBuildingGrid.x);
+        float parity = 1. - 2.*mod(bay, 2.);
+        float shift = rhythm < .5 ? 0. : rhythm < 1.5 ? .10*parity
+          : rhythm < 2.5 ? -.08*parity : .08*(1.-mod(bay,3.));
+        vec2 p=fract(vBuildingGrid.xy)-vec2(.5+shift,.51);
+        vec2 halfWindow = vec2(width*.5, urban ? .28 : .25);
+        vec2 edge=halfWindow-abs(p);
+        vec2 coverage=smoothstep(-gridAA,gridAA,edge);
+        float mask=coverage.x*coverage.y;
+        vec2 inset=smoothstep(vec2(.022)-gridAA,vec2(.022)+gridAA,edge);
+        float mullion=smoothstep(.007-gridAA.x,.007+gridAA.x,abs(p.x));
+        float glass=inset.x*inset.y*mullion;
+        vec3 pane=mix(vec3(.046,.066,.077),vec3(.13,.17,.19),p.y+.5);
+        vec3 frame = vec3(.41,.38,.31);
+        if (urban) {
+          frame = vec3(.046,.057,.068);
+          pane = mix(vec3(.032,.053,.069),vec3(.058,.089,.11),p.y+.5);
+          glazing = mask*glass;
+        }
+        vec3 windowColor = mix(frame,pane,glass);
+        ${facadeAtlas ? `
+        if (urban && zeranaFacadeReady > .5 && closeDetail > .001 && mask > .001) {
+          vec4 surface = sampleFacade(${ATLAS_SLOT.window}., p / (2.*halfWindow) + .5);
+          windowColor = mix(windowColor, surface.rgb, .9 * surface.a * closeDetail);
+        }
+        ` : ''}
+        diffuseColor.rgb=mix(diffuseColor.rgb,windowColor,mask);
+        materialRoughness=mix(materialRoughness,.29,mask*glass);
+        ${scans ? 'scanWeight *= 1.-mask;' : ''}
+      }
+      ${facadeAtlas ? `
+      if (vBuildingGrid.z < -0.5 && zeranaFacadeReady > .5 && closeDetail > .001) {
+        vec4 surface = sampleFacade(-vBuildingGrid.z, vBuildingGrid.xy);
+        float coverage = .9 * surface.a * closeDetail;
+        diffuseColor.rgb = mix(diffuseColor.rgb, surface.rgb, coverage);
+        ${scans ? 'scanWeight *= 1. - coverage;' : ''}
+      }
+      ` : ''}
     `).replace('#include <roughnessmap_fragment>', /* glsl */`
       #include <roughnessmap_fragment>
-      roughnessFactor = materialRoughness;
+      roughnessFactor = ${scans ? 'mix(materialRoughness,max(.35,scanSurface.b),scanWeight)' : 'materialRoughness'};
     `);
+    if(scans)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
+      '#include <normal_fragment_maps>\n'+scanNormal);
+    if(sky)shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
+      if(glazing>.001 && dayPanoramaWeight>.5){
+        vec3 eye=normalize(vViewPosition);
+        vec3 ray=inverseTransformDirection(reflect(-eye,normal),viewMatrix);
+        float fresnel=pow(1.-clamp(dot(eye,normal),0.,1.),3.);
+        vec3 reflection=mix(vec3(.07,.09,.085),scannedSky(ray),smoothstep(-.12,.10,ray.y));
+        outgoingLight=mix(outgoingLight,reflection,glazing*(.24+.48*fresnel));
+      }
+      #include <opaque_fragment>`);
   };
   return material;
 }
@@ -523,18 +918,44 @@ function buildingMaterial(detailTexture) {
 /** One batched opaque draw per visible cell. Meshes follow the terrain root's
  * rebase, admission and disposal. The building layer leaves physics unchanged. */
 export class BuildingView {
-  constructor(view, showUses = new URLSearchParams(globalThis.location?.search).get('building-colors') === 'use') {
+  constructor(view, showUses, useModules) {
+    const params = new URLSearchParams(globalThis.location?.search);
     this.view = view;
-    this.showUses = showUses;
+    this.showUses = showUses ?? (params.get('building-colors') === 'use');
+    this.useModules = !this.showUses && (useModules ?? (params.get('facades') !== '0'));
+  }
+
+  loadFacadeAtlas() {
+    if (!this.view.renderer || !this.view.surfaceDetail) return undefined;
+    if (!this.facadeAtlas) {
+      const uniforms = { zeranaFacadeAtlas: { value: null }, zeranaFacadeReady: { value: 0 } };
+      this.facadeAtlas = uniforms;
+      new THREE.TextureLoader().loadAsync(new URL('../assets/streets/urban-facade.webp', import.meta.url).href).then(texture => {
+        if (this.facadeAtlas !== uniforms) { texture.dispose(); return; }
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = Math.min(4, this.view.renderer.capabilities.getMaxAnisotropy());
+        uniforms.zeranaFacadeAtlas.value = texture;
+        uniforms.zeranaFacadeReady.value = 1;
+        this.onFacadeAtlasReady?.();
+      }, () => { /* The geometric details retain their procedural finish if the atlas is unavailable. */ });
+    }
+    return this.facadeAtlas;
+  }
+
+  dispose() {
+    this.facadeAtlas?.zeranaFacadeAtlas.value?.dispose();
+    this.facadeAtlas = null;
   }
 
   stage(cell, packet) {
     if (!packet?.buildings?.length) return null;
     if (!cell || packet.terrainSourceId !== cell.packet.sourceId) throw new Error('BUILDING_RENDER_SOURCE_MISMATCH');
-    const result = buildGeometry(packet,this.showUses);
+    const result = buildGeometry(packet, this.showUses, this.useModules);
     if (!result) return null;
     const { geometry, renderedBuildings, stats } = result;
-    const material = buildingMaterial(this.view.surfaceDetail);
+    const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
+    const material = buildingMaterial(this.view.surfaceDetail,
+      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas);
     try {
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = 'procedural-buildings';

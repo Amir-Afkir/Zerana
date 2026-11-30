@@ -16,6 +16,14 @@ export class CellAdmission {
       ?TriangleIndex.adopt(this.bundle.streetCollider,road.positions,road.walkableIndices):null;
   }
   advance(deadline) {
+    do {
+      const stage = this.stage;
+      if (this.advanceStage(deadline)) return true;
+      if (this.stage === stage || this.stage.startsWith('waiting') || stage.endsWith('upload')) return false;
+    } while (performance.now() < deadline);
+    return false;
+  }
+  advanceStage(deadline) {
     const start = performance.now(), stage = this.stage;
     try {
       if (this.cancelled) return false;
@@ -45,7 +53,7 @@ export class CellAdmission {
           if (!this.cancelled) this.stage = 'upload';
         }).catch(() => { if (!this.cancelled) this.error = new Error('STREAM_SHADER_ERROR'); });
       } else if (stage === 'upload') {
-        this.view.warmCell(this.bundle.packet.id); this.stage = this.bundle.roadSurface?'road-mesh':this.bundle.water?'water-mesh':'commit';
+        this.view.warmCell(this.bundle.packet.id); this.stage = this.bundle.roadSurface?'road-mesh':this.bundle.water?.triangleCount?'water-mesh':'commit';
       } else if(stage==='road-mesh'){
         this.roadHandle=this.roads.stage(this.view.findCell(this.bundle.packet.id),this.bundle.roadSurface);this.stage='road-shader';
       } else if(stage==='road-shader'){
@@ -53,7 +61,7 @@ export class CellAdmission {
         Promise.resolve(this.roads.compile(this.roadHandle)).then(()=>{if(!this.cancelled)this.stage='road-upload';})
           .catch(()=>{if(!this.cancelled)this.error=new Error('ROAD_SURFACE_SHADER');});
       } else if(stage==='road-upload'){
-        this.roads.warm(this.roadHandle);this.roads.commit(this.roadHandle);this.stage=this.bundle.water?'water-mesh':'commit';
+        this.roads.warm(this.roadHandle);this.roads.commit(this.roadHandle);this.stage=this.bundle.water?.triangleCount?'water-mesh':'commit';
       } else if(stage==='water-mesh'){
         this.waterHandle=this.waterView.stage(this.view.findCell(this.bundle.packet.id),this.bundle.water);this.stage='water-shader';
       } else if(stage==='water-shader'){

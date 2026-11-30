@@ -128,7 +128,8 @@ Les ponts levants et basculants sont fermés par défaut. Le réglage de prévis
 ouvre le tablier et bloque ses accès au prochain chargement.
 
 Les altitudes Mapbox et les niveaux d’eau restent des estimations. Le streaming
-dispose d’un budget Mapbox de 256 tentatives par activation. La fluidité sur GPU
-matériel reste à mesurer.
+commence avec un budget Mapbox de 256 tentatives. Lorsque ce budget bloque le
+chargement, le bouton de reprise autorise un nouveau lot sur place. La fluidité
+sur GPU matériel reste à mesurer.
 
 Décision et formules : `../../docs/adr/ADR-002-synthetic-terrain-patches.md`.

@@ -1,6 +1,6 @@
 import { geodeticToEcef } from '../../src/geo/ecef.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
-import { RoadSource } from '../roads/road-source.mjs';
+import { RoadSource, planRoadTiles } from '../roads/road-source.mjs';
 import { loadMapboxPatch } from '../providers/mapbox-raster.mjs';
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
@@ -28,9 +28,10 @@ import { geodeticRadians } from '../../src/geo/geodetic.ts';
 import { meters } from '../../src/geo/units.ts';
 import { value } from '../../src/generation/roads/exact.ts';
 import { collectRoadCrossings, metricAt } from '../../src/generation/roads/footprint.ts';
-import { DEFAULT_ROAD_WIDTHS, MAX_ROAD_WIDTH_METERS } from '../../src/generation/roads/surface-style.ts';
+import { DEFAULT_ROAD_WIDTHS, MAX_ROAD_WIDTH_METERS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { cutShore, mappedBanks, shoreFace } from './shore-mesh.mjs';
+import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
 import { buildBridgeProfiles } from '../../src/generation/bridges/profiles.ts';
@@ -56,6 +57,13 @@ export function retainHydroRoadContext(graph,id,extraMeters=0){
 }
 
 const abort = signal => { if (signal.aborted) throw new DOMException('Cancelled','AbortError'); };
+const sourceTileKey = ({z,x,y}) => `${z}/${x}/${y}`;
+const SOURCE_REGION_LEVEL = 16;
+function regionAddress(id,includeBuildings,engineering){
+  const level=SOURCE_REGION_LEVEL,scale=2**(id.level-level);
+  const x=Math.floor(id.x/scale),y=Math.floor(id.y/scale),key=`${level}/${x}/${y}`;
+  return {id:cellId(level,x,y),key,cacheKey:`${key}:${Number(includeBuildings)}:${Number(engineering)}`};
+}
 const BRIDGE_VERSION='procedural-bridges-v11';
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(v=>v.toString(16).padStart(2,'0')).join('');
 const readset = rows => {
@@ -63,19 +71,31 @@ const readset = rows => {
   return [...new Map(rows.map(r=>[`${r.layer}/${r.tile}`,r])).values()].sort((a,b)=>`${a.layer}/${a.tile}`.localeCompare(`${b.layer}/${b.tile}`));
 };
 const QUAY_ROADS=new Set(['FOOTWAY','CYCLEWAY','PEDESTRIAN','STREET','SERVICE','TERTIARY','SECONDARY','PRIMARY']);
-function shoreRoads(graph,id){
+const roadBank = kind => kind==='FLOWING_WATER'||kind==='COASTAL_OPEN_WATER'||kind==='CLOSED_STANDING_WATER';
+function shoreRoads(graph,id,standing){
   const near=retainHydroRoadContext(graph,id,22);
-  return near.edges.filter(e=>e.attributes.structure==='ground'&&QUAY_ROADS.has(e.attributes.category)&&
-    e.attributes.surface!=='unpaved').map(e=>[value(e.a.u),value(e.a.v),value(e.b.u),value(e.b.v)]);
+  return near.edges.flatMap(e=>{
+    if(e.attributes.structure!=='ground')return [];
+    const quay=QUAY_ROADS.has(e.attributes.category);
+    const style=resolveRoadSurfaceStyle(e.attributes);
+    if(!style||style.material==='earth'||!quay&&!standing)return [];
+    return [[value(e.a.u),value(e.a.v),value(e.b.u),value(e.b.v),style.widthMeters/2,quay]];
+  });
 }
-function roadInfluence(u,v,roads,m){
-  let nearest=Infinity;
-  for(const [a,b,c,d] of roads){
+function roadInfluence(u,v,roads,m,standing){
+  let influence=0;
+  for(const [a,b,c,d,halfWidth,quay] of roads){
+    if(!standing&&!quay)continue;
     const x=(u-a)*m[0],y=(v-b)*m[1],dx=(c-a)*m[0],dy=(d-b)*m[1];
     const t=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy||1)));
-    nearest=Math.min(nearest,Math.hypot(x-t*dx,y-t*dy));
+    const distance=Math.hypot(x-t*dx,y-t*dy);
+    // Leave enough support for the adjacent terrain triangles without
+    // restoring the full quay-width band around a quiet standing basin.
+    const start=standing?halfWidth+2.5:13, falloff=standing?2.5:6;
+    influence=Math.max(influence,1-smoothQuintic((distance-start)/falloff));
+    if(influence===1)return influence;
   }
-  return 1-smoothQuintic((nearest-13)/6);
+  return influence;
 }
 function photographCrossings(graph,id){
   const n=2**id.level,c=[(id.x+.5)/n,(id.y+.5)/n];
@@ -110,33 +130,61 @@ export class HydroSource {
   constructor(byteCache, {roads=new RoadSource(), raster=loadMapboxPatch,regionalBase}={}) {
     this.bytes=byteCache;this.roads=roads;this.raster=raster;
     this.regions=new WeightedLru(WATER_LIMITS.regionBytes,WATER_LIMITS.regionEntries);
+    this.sceneryBridges=new WeightedLru(1_048_576,4);
     try{this.regional=new RegionalSource({baseUrl:regionalBase});}
     catch{this.regional=new RegionalSource();}
     this.token=null;this.built=0;
   }
-  async region(id,token,signal,consume,includeBuildings=false,engineering=false) {
+  async region(id,token,signal,consume,includeBuildings=false,engineering=false,onRelief,earlyRelief=false) {
     abort(signal);
-    const z=16,x=Math.floor(id.x/2**(id.level-z)),y=Math.floor(id.y/2**(id.level-z)),key=`${z}/${x}/${y}`;
-    const cacheKey=`${key}:${Number(includeBuildings)}:${Number(engineering)}`;
-    const hit=this.regions.get(cacheKey);if(hit)return hit;
-    const data=await this.roads.load([cellId(z,x,y)],token,signal,32,consume,includeBuildings);
-    if(data.sourceZoom!==z||data.tiles.some(t=>!t.environment||t.environmentError))throw new Error('HYDRO_VECTOR_CONTEXT_INVALID');
-    const completeTiles=data.tiles.map(t=>t.environment).sort((a,b)=>a.sourceKey.localeCompare(b.sourceKey));
+    const {id:regionId,key,cacheKey}=regionAddress(id,includeBuildings,engineering);
+    const {level:z,x,y}=regionId;
+    const hit=this.regions.get(cacheKey);
+    if(hit){onRelief?.(hit.relief);return hit;}
+    const context=planRoadTiles([regionId],z);
+    const controller=new AbortController(),providerSignal=AbortSignal.any([signal,controller.signal]);
+    const vectors=(async()=>{
+      const data=await this.roads.load([regionId],token,providerSignal,32,consume,includeBuildings);
+      if(data.sourceZoom!==z||data.tiles.some(t=>!t.environment||t.environmentError))throw new Error('HYDRO_VECTOR_CONTEXT_INVALID');
+      const completeTiles=data.tiles.map(t=>t.environment).sort((a,b)=>a.sourceKey.localeCompare(b.sourceKey));
+      const expected=new Set(context.map(sourceTileKey));
+      if(completeTiles.some(t=>!expected.delete(sourceTileKey(t)))||expected.size)throw new Error('HYDRO_CONTEXT_INCOMPLETE');
+      return {data,completeTiles};
+    })();
+    // The hydro source level and its canonical context are fixed. Start the
+    // DEM independently, then verify the vectors cover that same context.
+    const elevations=(async()=>{
+      const raw=await this.raster({cells:context.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
+        allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,
+        onFirstRelief:earlyRelief&&onRelief?preview=>onRelief({...preview,key,partial:true}):undefined});
+      abort(providerSignal);
+      const relief={key,source:raw.source,evidence:raw.evidence,attributions:raw.attributions,elevationZoom:raw.elevationZoom};
+      onRelief?.(relief);
+      return {raw,relief};
+    })();
+    let vectorResult,elevationResult;
+    try{[vectorResult,elevationResult]=await Promise.all([vectors,elevations]);}
+    catch(error){
+      controller.abort();
+      // Final request accounting happens after both downloaders have stopped.
+      await Promise.allSettled([vectors,elevations]);
+      throw error;
+    }
+    abort(signal);
+    const {data,completeTiles}=vectorResult,{raw,relief}=elevationResult;
     // Keep only hydro features in the large profile context. Landcover/use of
     // neighbouring source tiles remains in the shared LRU, not in every recipe.
     const tiles=completeTiles.map(t=>{const features=t.features.filter(f=>['water','waterway'].includes(f.attributes.layer));return {...t,features,pointCount:features.reduce((s,f)=>s+f.paths.reduce((n,p)=>n+p.length,0),0)};});
-    const geometry=prepareHydroWaterGeometries(tiles);
+    const graphContext=buildRoadGraph(data.tiles);
+    const geometry=reconcilePondRoadEdges(graphContext,prepareHydroWaterGeometries(tiles));
     const ownerIndex=tiles.findIndex(t=>t.x===x&&t.y===y);
     if(ownerIndex<0)throw new Error('HYDRO_CONTEXT_INCOMPLETE');
-    const raw=await this.raster({cells:tiles.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
-      allowPreview:true,signal,byteCache:this.bytes,layers:'terrain',onHttpAttempt:consume});
     const reads=readset([...tiles.map(t=>({layer:'vector',tile:`${t.z}/${t.x}/${t.y}`,sha256:t.digest})),
       ...raw.evidence.filter(e=>e.layer==='elevation').map(e=>({layer:'elevation',tile:e.tile,sha256:e.sha256}))]);
     const revision=await digest(engineering?[HYDRO_POLICY,key,reads,REAL_ENGINEERING_VERSION]:[HYDRO_POLICY,key,reads]);abort(signal);
     const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision);
     let source=new HydroConditionedElevationSource(raw.source,profile);
     const region=regionFromProfile(geometry[ownerIndex],profile,tiles.map(t=>t.sourceKey));
-    const graphContext=buildRoadGraph(data.tiles), regionId=cellId(z,x,y);
     const localGraph=retainHydroRoadContext(graphContext,regionId,22);
     const crossings=deferHydroCrossings(localGraph,geometry),graph=crossings.graph;
     const field=engineering?buildRealEngineeringRegion(regionId,graph,raw.source,revision):null;
@@ -186,18 +234,69 @@ export class HydroSource {
       ring.every(([u,v])=>u*scale>=x&&u*scale<=x+1&&v*scale>=y&&v*scale<=y+1))):[];
     const inferredBytes=inferred.reduce((sum,area)=>sum+128+area.rings.reduce((bytes,ring)=>bytes+ring.length*48,0),0);
     const keepInferred=estimate+buildingsBytes+inferredBytes<=WATER_LIMITS.regionBytes;
-    const result={key,revision,reads,source,raw:raw.source,roadCut,region,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
+    const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,inferredGround:keepInferred?inferred:[],
       attributions:[...raw.attributions,data.attribution,...bridgeAttributions],estimatedBytes:estimate+buildingsBytes+(keepInferred?inferredBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
   }
-  async build(job,signal,consume) {
+  /** Borrow the snapshots already resident in the worker. A missed cache entry
+   * leaves the sector's relief visible until another terrain job reads it. */
+  sceneryContext(job) {
+    const {id,cacheKey}=regionAddress(job.id,job.visuals===true,job.engineering===true);
+    const region=this.regions.get(cacheKey), cache=this.roads.cache;
+    if(!region||!cache)return null;
+    const dem=region.relief.evidence.filter(entry=>entry.layer==='elevation');
+    const vectors=new Map(region.reads.filter(entry=>entry.layer==='vector').map(entry=>[entry.tile,entry.sha256]));
+    const sourceScale=2**(job.id.level-id.level),period=2**id.level;
+    const centerX=(job.id.x+.5)/sourceScale,centerY=(job.id.y+.5)/sourceScale;
+    const distance=({x,y})=>{
+      const dx=x+.5-centerX;
+      return Math.hypot(dx-Math.round(dx/period)*period,y+.5-centerY);
+    };
+    const readTile=key=>{
+      const decoded=cache.peek(`${key}:${Number(job.visuals===true)}`);
+      return decoded?.digest===vectors.get(key)?decoded:null;
+    };
+    const tiles=planRoadTiles([id],id.level).sort((a,b)=>distance(a)-distance(b));
+    const sectors=tiles.flatMap(tile=>{
+      const key=sourceTileKey(tile), vector=vectors.get(key);
+      const elevation=dem.find(entry=>{
+        const [level,x,y]=entry.tile.split('/').map(Number),scale=2**(id.level-level);
+        return Math.floor(tile.x/scale)===x&&Math.floor(tile.y/scale)===y;
+      });
+      if(!vector||!elevation)return [];
+      const revision=`${vector}/${elevation.sha256}`;
+      return [{key,revision,elevation,tile:()=>readTile(key)}];
+    });
+    return {source:region.raw,attributions:region.attributions,profile:region.profile,
+      bridges:()=>this.previewBridges(region,()=>tiles.map(tile=>readTile(sourceTileKey(tile)))),sectors};
+  }
+  previewBridges(region,readTiles){
+    const hit=this.sceneryBridges.get(region.revision);
+    if(hit)return hit;
+    try{
+      const tiles=readTiles();
+      if(tiles.some(tile=>!tile))return region.bridgeProfiles;
+      // Borrow the whole warm context so that a bridge in an adjacent sector
+      // does not depend on the player crossing into that sector first.
+      const available=tiles.some(tile=>tile.features.some(feature=>feature.attributes.structure==='bridge'));
+      const profiles=available?buildBridgeProfiles(buildRoadGraph(tiles),region.source,region.profile):[];
+      const merged=new Map([...profiles,...region.bridgeProfiles].map(bridge=>[bridge.key,bridge]));
+      const preview=[...merged.values()].map(({widthMeters,thicknessMeters,stations})=>({
+        widthMeters,thicknessMeters,stations:stations.map(({u,v,heightMeters})=>({u,v,heightMeters})),
+      }));
+      const bytes=512+preview.reduce((sum,bridge)=>sum+128+bridge.stations.length*80,0);
+      this.sceneryBridges.set(region.revision,preview,bytes);
+      return preview;
+    }catch{return region.bridgeProfiles;}
+  }
+  async build(job,signal,consume,onRelief,fitBundle) {
     abort(signal);
     if(job.source!=='mapbox'||job.allowPreview!==true||job.hydro!==true)throw new Error('HYDRO_PREVIEW_CONTRACT');
     if(![19,21].includes(job.id.level)||job.subdivisions!==32)throw new Error('HYDRO_RESOLUTION_REQUIRED');
-    if(this.token!==job.token){this.regions.clear();this.bytes.clear();this.token=job.token;this.built=0;}
-    const start=performance.now(),r=await this.region(job.id,job.token,signal,consume,job.visuals===true,job.engineering===true);
+    if(this.token!==job.token){this.regions.clear();this.sceneryBridges.clear();this.bytes.clear();this.token=job.token;this.built=0;}
+    const start=performance.now(),r=await this.region(job.id,job.token,signal,consume,job.visuals===true,job.engineering===true,onRelief,job.earlyRelief===true);
     let maxDeltaMeters=0,engineeredSamples=0;
     const source=r.field?{...r.source,heightAt:position=>{
       const hydro=r.source.sample(position),owner=engineeringRegionAt(position);
@@ -213,7 +312,8 @@ export class HydroSource {
     let packet;try{packet=buildTerrainCell(job.id,sampler,32);}finally{sampler.clear();}
     abort(signal);
     const openWaterTriangles=r.region.geometry.basins.length?[]:null;
-    const roads=r.profile.footprints.some(f=>f.kind==='FLOWING_WATER'||f.kind==='COASTAL_OPEN_WATER')?shoreRoads(r.graph,job.id):[];
+    const standing=r.profile.footprints.some(f=>f.kind==='CLOSED_STANDING_WATER');
+    const roads=r.profile.footprints.some(f=>roadBank(f.kind))?shoreRoads(r.graph,job.id,standing):[];
     const compactBasins=r.profile.footprints.some(f=>f.kind==='COMPACT_STANDING_WATER');
     const rawPositions=new Float32Array(packet.positions.length),rawHeightsMeters=new Float64Array(packet.heightsMeters.length);
     const dryPositions=roads.length||compactBasins?packet.positions.slice():null;
@@ -230,16 +330,15 @@ export class HydroSource {
       const d=cutHeight-(sample?.heightMeters??packet.heightsMeters[i]);maxLoweringMeters=Math.max(maxLoweringMeters,d);if(d>1e-7)modifiedSamples++;
       if(dryPositions&&sample&&d>1e-7){
         const compact=sample.kind==='COMPACT_STANDING_WATER';
-        const influence=compact?1:sample.kind==='FLOWING_WATER'||sample.kind==='COASTAL_OPEN_WATER'
-          ?roadInfluence(u,v,roads,metricAt([u,v])):0;
+        const influence=compact?1:roadBank(sample.kind)?roadInfluence(u,v,roads,metricAt([u,v]),sample.kind==='CLOSED_STANDING_WATER'):0;
         if(influence>0){
-          // The lowered grid supports the certified bed. The dry side of a
-          // compact basin is reconstructed at its undisturbed elevation.
-          const compactTop=compact&&r.field?ecefToThreeLocal(geodeticToEcef(
+          // The lowered grid supports the certified bed. Restore the dry side
+          // at road grade, including any existing engineered excavation.
+          const dryTop=cutHeight<rawHeightsMeters[i]||compact&&r.field?ecefToThreeLocal(geodeticToEcef(
             geodeticRadians(g.longitudeRad,g.latitudeRad,meters(packet.heightsMeters[i]+d))),packet.anchor):null;
           for(let axis=0;axis<3;axis++){
             const k=i*3+axis;
-            dryPositions[k]+=influence*((compactTop?.[axis]??rawPositions[k])-dryPositions[k]);
+            dryPositions[k]+=influence*((dryTop?.[axis]??rawPositions[k])-dryPositions[k]);
           }
           restoredSamples++;
         }
@@ -293,7 +392,8 @@ export class HydroSource {
       // Keep enough headroom for the paired collider and the hydro cohort.
       if(roadSurfaceBytes(detailed)+detailed.walkableIndices.length*20<550000)roadSurface=detailed;
     }catch(error){if(!/^(ROAD|BRIDGE)_[A-Z_]+_BUDGET$/.test(error.message))throw error;}
-    roadSurface??=buildRoads(crossings.length?{streetDetails:true,paintOnly:true,crossings}:undefined);
+    const buildPaintedRoads=()=>buildRoads(crossings.length?{streetDetails:true,paintOnly:true,crossings}:undefined);
+    roadSurface??=buildPaintedRoads();
     const owner=r.tiles.find(t=>t.x===r.region.x&&t.y===r.region.y);
     const environmentCell=clipEnvironmentCell([owner],job.id);
     const environment=buildEnvironmentPacket([owner],packet,environmentCell);
@@ -303,33 +403,41 @@ export class HydroSource {
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){
       const sample=r.source.sample(job.probe);
-      if(sample.distanceToShoreMeters<0&&sample.kind==='COMPACT_STANDING_WATER'){
+      const {longitudeRad,latitudeRad}=job.probe;
+      const u=(longitudeRad/Math.PI+1)/2,v=(1-Math.asinh(Math.tan(latitudeRad))/Math.PI)/2;
+      const basin=sample.kind==='COMPACT_STANDING_WATER'||sample.kind==='CLOSED_STANDING_WATER';
+      const dry=sample.distanceToShoreMeters<0||basin&&!isOnWaterGeometry(r.region.geometry,u,v);
+      if(dry&&sample.kind==='COMPACT_STANDING_WATER'){
         probeHeight+=sample.rawHeightMeters-sample.heightMeters;
-      }else if(sample.distanceToShoreMeters<0&&(sample.kind==='FLOWING_WATER'||sample.kind==='COASTAL_OPEN_WATER')){
-        const {longitudeRad,latitudeRad}=job.probe;
-        const u=(longitudeRad/Math.PI+1)/2,v=(1-Math.asinh(Math.tan(latitudeRad))/Math.PI)/2;
-        probeHeight+=roadInfluence(u,v,roads,metricAt([u,v]))*(sample.rawHeightMeters-probeHeight);
+      }else if(dry&&roadBank(sample.kind)){
+        const grade=sample.rawHeightMeters-(r.roadCut?.loweringAt(job.probe)??0);
+        probeHeight+=roadInfluence(u,v,roads,metricAt([u,v]),sample.kind==='CLOSED_STANDING_WATER')*(grade-probeHeight);
       }
     }
-    let buildings=null,dressing=null,regional=null;
+    let buildings=null,regional=null;
     if(job.visuals&&this.regional.base)try{
       const data=await this.regional.load(job.id,AbortSignal.any([signal,AbortSignal.timeout(5000)]));
       if(data)regional=regionalAssembly(data,job.id);
     }catch{abort(signal);}
+    const catalog=catalogLandCover(job.id);
     const footprints=regional?.mergeBuildings(r.buildingFootprints)??r.buildingFootprints;
     if(footprints.length)try{
-      buildings=buildBuildingPacket(packet,footprints,source,{roadGraph:r.graph,waterFootprints:r.profile.footprints});
+      buildings=buildBuildingPacket(packet,footprints,source,{roadGraph:r.graph,waterFootprints:r.profile.footprints,
+        pedestrianAreas:[...(catalog.pedestrianAreas??[]),...(regional?.pedestrianAreas??[])]});
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
-    const catalog=catalogLandCover(job.id);
     const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[])];
-    const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints);
-    if(job.visuals)try{
-      dressing=realStreetDressing(ground,buildings,{environment:environmentCell,landCover,coverAreas,
+    const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,
+      r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'));
+    const buildDressing=roads=>{
+      if(job.visuals)try{
+        return realStreetDressing(ground,buildings,{environment:environmentCell,landCover,coverAreas,
         features:[...r.dressingFeatures,...(regional?.features||[])],roadGraph:r.graph,
-        exclusions:[roadSurface,water]});
-    }catch{/* An optional dressing budget must not replace valid ground. */}
+        exclusions:[roads,water]});
+      }catch{/* An optional dressing budget must not replace valid ground. */}
+      return null;
+    };
     const waterPhotograph=water.triangleCount?photographCrossings(r.graph,job.id):undefined;
-    return {packet:waterPhotograph?{...ground,waterPhotograph}:ground,roadSurface,water,environment,buildings,dressing,landCover,rawHeightsMeters,texture:null,snapshotId,probeHeight,
+    const bundle={packet:waterPhotograph?{...ground,waterPhotograph}:ground,roadSurface,water,environment,buildings,dressing:buildDressing(roadSurface),landCover,rawHeightsMeters,texture:null,snapshotId,probeHeight,
       evidence:r.reads,attributions:[...new Set([...r.attributions,...catalog.attributions,...(regional?.attributions||[])])],
       ...(r.field?{engineering:{version:REAL_ENGINEERING_VERSION,
         readSet:canonicalReadSet(r.reads.map(row=>({...row,layer:row.layer==='vector'?'road':row.layer}))),
@@ -342,6 +450,13 @@ export class HydroSource {
         structureStatus:deferredStructures?'STRUCTURE_REQUIRED':'none',
         kinds:[...new Set(r.profile.footprints.map(f=>f.kind))].sort(),
         depthAuthority:'preview-artificial-hydro-clearance',generationMs:performance.now()-start}};
+    if(!fitBundle)return bundle;
+    // With visuals enabled both variants use the same crossings for bridge contacts.
+    const simplify=job.streetDetails&&job.visuals?()=>{
+      const roads=buildPaintedRoads();
+      return {...bundle,roadSurface:roads,dressing:buildDressing(roads)};
+    }:undefined;
+    return fitBundle(bundle,simplify);
   }
-  get accountedBytes(){return this.regions.bytes+this.roads.cache.bytes+this.bytes.bytes+this.regional.accountedBytes;}
+  get accountedBytes(){return this.regions.bytes+this.sceneryBridges.bytes+(this.roads.accountedBytes??this.roads.cache?.bytes??0)+this.bytes.bytes+this.regional.accountedBytes;}
 }

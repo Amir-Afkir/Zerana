@@ -72,6 +72,16 @@ test('a shifting source halo reuses all warm tiles under cache pressure',async()
  assert.equal(next.tiles.filter(tile=>first.tiles.includes(tile)).length,6);
  assert.equal(source.cache.size,9);
 });
+test('an evicted decoded tile can be rebuilt without HTTP and retains its original evidence',async()=>{
+ const source=new RoadSource(async url=>url.includes('.json?')?new Response(JSON.stringify(json)):new Response(encode()));
+ const signal=new AbortController().signal;
+ const first=await source.load(cells,'pk.fixture',signal,32);
+ source.cache.clear();
+ const rebuilt=await source.load(cells,'pk.fixture',signal,0,()=>assert.fail('unexpected HTTP'),true);
+ assert.equal(rebuilt.attempts,0);
+ assert.equal(rebuilt.decodedSnapshots,18);
+ assert.deepEqual(rebuilt.tiles.map(tile=>tile.digest),first.tiles.map(tile=>tile.digest));
+});
 test('requested building tiles have priority over the halo under vector and building budgets',async()=>{
  const source=new RoadSource(()=>{throw Error('unexpected HTTP');});
  source.token='pk.fixture';source.metadata=parseRoadMetadata(json);

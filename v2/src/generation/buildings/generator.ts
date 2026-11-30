@@ -1,16 +1,17 @@
+import { EIFFEL_FIRST_DECK, EIFFEL_FOOTING, LANDMARKS, MAKKAH_CLOCK_TOWERS, MAKKAH_HARAM, nearMakkah, siteLocal } from '../landmarks/catalog.js';
 import { geodeticToEcef } from '../../geo/ecef.js';
 import { geodeticRadians } from '../../geo/geodetic.js';
 import { unprojectMercator } from '../../geo/mercator.js';
 import { ecefToThreeLocal } from '../../geo/three-frame.js';
 import { meters } from '../../geo/units.js';
-import { fraction, value } from '../roads/exact.js';
+import { fraction, pointKey, value } from '../roads/exact.js';
 import { metricAt } from '../roads/footprint.js';
 import type { RoadCategory, RoadGraph } from '../roads/model.js';
 import { resolveRoadSurfaceStyle } from '../roads/surface-style.js';
 import { inRing } from '../hydro/conditioned-elevation.js';
 import type { HydroFootprint } from '../hydro/conditioned-elevation.js';
 import type { TerrainHeightSource } from '../terrain/elevation-source.js';
-import { sampleTerrainPoint } from '../terrain/surface-query.js';
+import { sampleTerrainPoint, terrainSegmentParameters } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import { BUILDING_LIMITS as L, BUILDING_VERSION, buildingPacketBytes, buildingSeed } from './model.js';
 import type { BuildingFootprint, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
@@ -20,7 +21,10 @@ import { pitchedRoofFrame } from './roof.js';
 export { syntheticBuildingFootprints } from './synthetic.js';
 export { buildingPacketBytes, validateBuildingPacket } from './model.js';
 
+type PedestrianArea = readonly (readonly BuildingPoint[])[];
+
 interface BuildingContext {
+  readonly pedestrianAreas?: readonly PedestrianArea[];
   readonly roadGraph?: RoadGraph;
   readonly waterFootprints?: readonly HydroFootprint[];
 }
@@ -28,6 +32,10 @@ interface RoadLine {
   readonly a: BuildingPoint;
   readonly b: BuildingPoint;
   readonly vehicleRoute: boolean;
+  readonly frontage: boolean;
+  readonly street: boolean;
+  readonly service: boolean;
+  readonly approachEnds: readonly BuildingPoint[];
 }
 interface Bounds {
   readonly west: number;
@@ -37,10 +45,15 @@ interface Bounds {
 }
 
 const palette = {
+  loire: { walls:[0xe2d5bd,0xe9dcc8,0xd5c0a4,0xd9c6ac], roofs:[0x535663,0x60606a,0x9a6051], trim:0xefe5d5 },
+  maghreb: { walls:[0xf0e7d4,0xf1eadf,0xe2cead,0xe6c8ac], roofs:[0xd5c2ac,0xcfb081,0xba977f], trim:0xe5ece7 },
+  japanese: { walls:[0xe3decb,0xd3cbc0,0xc4c7be,0xb7987a], roofs:[0x484e58,0x62686a,0x545e66], trim:0x5c5146 },
+  alpine: { walls:[0xceaa84,0xe6dac8,0xdcc7a9], roofs:[0x626775,0x89675b,0x605e65], trim:0x876b53 },
   masonry: { walls: [0xc6ac86, 0xd3bf9f, 0xb3a193, 0xc79a7d, 0xe2cfac], roofs: [0x434651, 0x67645d, 0x925b4d], trim: 0xefe3cf },
   coastal: { walls: [0xe9d9bd, 0xd6bea3, 0xe2bea7, 0xf1e0c6, 0xc48f76], roofs: [0xab745a, 0xa99177, 0xb08672], trim: 0xf3e6d0 },
   temperate: { walls: [0xb28e77, 0xd4c6aa, 0xaba89a, 0xd8ae87, 0xc29576], roofs: [0x655556, 0x74747b, 0x895749], trim: 0xe5dfce },
   modern: { walls: [0xb0a9a0, 0xb7bcb8, 0xcccbc3, 0x8e9a9e], roofs: [0x70706c, 0x797c7b, 0x626669], trim: 0xcac9c0 },
+  makkah: { walls: [0xd9c9ae,0xb6a18b,0xe7dac4,0xc6ad8d,0xaaa697], roofs: [0xada28f,0xcdbfa6,0x918576], trim: 0xe9d8bd },
 } as const;
 const wallsByMaterial: Readonly<Partial<Record<BuildingWallMaterial, readonly number[]>>> = {
   brick: [0x9e6653, 0xbc8367, 0xa87c6b, 0xc29679], concrete: [0xb8b4a7, 0xaaa9a1, 0xc8c3b8],
@@ -53,6 +66,14 @@ const roofsByMaterial: Readonly<Partial<Record<BuildingRoofMaterial, readonly nu
 const wrap = (value: number): number => ((value % 1) + 1) % 1;
 const unwrap = (value: number, near: number): number => value + Math.round(near - value);
 const vehicleRoutes = new Set<RoadCategory>(['MOTORWAY','TRUNK','PRIMARY','SECONDARY','TERTIARY','STREET','SERVICE','TRACK']);
+const UV_DENOMINATOR = 2 ** 49;
+const FOUNDATION_GAP_METERS = .08;
+const FOUNDATION_SAMPLE_SPACING_METERS = 2.5;
+const MAX_FOUNDATION_SAMPLES_PER_EDGE = 80;
+const terrainPoint = ([u, v]: BuildingPoint) => ({
+  u: fraction(Math.round(u*UV_DENOMINATOR), UV_DENOMINATOR),
+  v: fraction(Math.round(v*UV_DENOMINATOR), UV_DENOMINATOR),
+});
 
 function bounds(points: readonly BuildingPoint[]): Bounds {
   let west=Infinity, east=-Infinity, north=Infinity, south=-Infinity;
@@ -87,8 +108,7 @@ function localGround(point: BuildingPoint, terrain: TerrainCellPacket, elevation
   }
   // The raw preview can only sample the resident cell. Extend its edge
   // height to the rest of the footprint until a regional sampler is supplied.
-  const d=2 ** 49;
-  const ground=sampleTerrainPoint({u:fraction(Math.round(u*d),d),v:fraction(Math.round(v*d),d)},terrain);
+  const ground=sampleTerrainPoint(terrainPoint([u,v]),terrain);
   if (inside) return ground;
   const p=unprojectMercator({u:point[0],v:point[1]});
   const reference=geodeticRadians(p.longitudeRad,p.latitudeRad,terrain.anchor.geodetic.ellipsoidHeightMeters);
@@ -96,11 +116,48 @@ function localGround(point: BuildingPoint, terrain: TerrainCellPacket, elevation
   return [x,ground[1],z];
 }
 
-function distanceToLine(p: BuildingPoint, line: RoadLine, m: BuildingPoint): number {
-  const x=(p[0]-line.a[0])*m[0], y=(p[1]-line.a[1])*m[1];
-  const dx=(line.b[0]-line.a[0])*m[0], dy=(line.b[1]-line.a[1])*m[1];
-  const t=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy || 1)));
-  return Math.hypot(x-t*dx,y-t*dy);
+function foundationFloors(rings: readonly (readonly BuildingPoint[])[], local: readonly (readonly BuildingVertex[])[],
+  terrain: TerrainCellPacket, elevation: TerrainHeightSource | undefined): (number | null)[][] {
+  const size = 2 ** terrain.id.level;
+  const ranges = [[terrain.id.x/size,(terrain.id.x+1)/size],[terrain.id.y/size,(terrain.id.y+1)/size]] as const;
+  return rings.map((ring, index) => ring.map((a, edge) => {
+    const next = (edge+1)%ring.length, b = ring[next]!;
+    const start = local[index]![edge]!, end = local[index]![next]!;
+    const distance = Math.hypot(end[0]-start[0], end[2]-start[2]);
+    const pointAt = (t: number): BuildingPoint => [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+    let first = 0, last = 1;
+    for (const axis of [0,1] as const) {
+      const [min,max] = ranges[axis], delta = b[axis]-a[axis];
+      if (delta === 0) {
+        if (a[axis]<min || a[axis]>max) last = -1;
+        continue;
+      }
+      const near = (min-a[axis])/delta, far = (max-a[axis])/delta;
+      first = Math.max(first,Math.min(near,far));
+      last = Math.min(last,Math.max(near,far));
+    }
+    // The resident grid (including clamped samples without an elevation
+    // source) cannot fall below its minimum vertex height.
+    if ((first===0&&last===1 || !elevation) &&
+        Math.max(start[1],end[1])-terrain.bounds.min[1]<=FOUNDATION_GAP_METERS) return null;
+    // Exact crossings of the local triangle edges catch dips even between
+    // the regular samples used for ground outside the resident cell.
+    const parameters = first<last ? terrainSegmentParameters(terrainPoint(pointAt(first)),terrainPoint(pointAt(last)),terrain)
+      .map(t=>first+(last-first)*value(t)) : [];
+    const intervals = Math.min(MAX_FOUNDATION_SAMPLES_PER_EDGE, Math.max(2, Math.ceil(distance/FOUNDATION_SAMPLE_SPACING_METERS)));
+    for (let i=1;i<intervals;i++) {
+      const t = i/intervals;
+      if (t<first || t>last) parameters.push(t);
+    }
+    let bottom = Math.min(start[1],end[1]), depression = false;
+    for (const t of parameters) {
+      if (t<=0 || t>=1) continue;
+      const y = localGround(pointAt(t),terrain,elevation)[1];
+      bottom = Math.min(bottom,y);
+      if (y < start[1]+(end[1]-start[1])*t-FOUNDATION_GAP_METERS) depression = true;
+    }
+    return depression ? bottom : null;
+  }));
 }
 
 function crosses(a: BuildingPoint,b: BuildingPoint,c: BuildingPoint,d: BuildingPoint): boolean {
@@ -108,6 +165,70 @@ function crosses(a: BuildingPoint,b: BuildingPoint,c: BuildingPoint,d: BuildingP
     (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
   const ca=turn(a,b,c),da=turn(a,b,d),ac=turn(c,d,a),bc=turn(c,d,b);
   return (ca<=0&&da>=0||ca>=0&&da<=0)&&(ac<=0&&bc>=0||ac>=0&&bc<=0)&&overlaps(bounds([a,b]),bounds([c,d]));
+}
+
+function containsBuildingPoint(point: BuildingPoint, outer: readonly BuildingPoint[], holes: BuildingFootprint['holes']): boolean {
+  return inRing(point,outer) && !holes.some(hole=>inRing(point,hole));
+}
+
+function meetsLandmark(outer: readonly BuildingPoint[], holes: BuildingFootprint['holes'], box: Bounds,
+  perimeter: readonly BuildingPoint[], siteBounds: Bounds): boolean {
+  return overlaps(box,siteBounds) && (perimeter.some(point=>containsBuildingPoint(point,outer,holes)) ||
+    [outer,...holes].some(ring=>ring.some((a,i)=>inRing(a,perimeter)||
+      perimeter.some((c,j)=>crosses(a,ring[(i+1)%ring.length]!,c,perimeter[(j+1)%perimeter.length]!)))));
+}
+
+function meetsRectangle(outer: readonly BuildingPoint[], holes: BuildingFootprint['holes'], box: Bounds,
+  west: number,north: number,east: number,south: number):boolean {
+  return meetsLandmark(outer,holes,box,[[west,north],[east,north],[east,south],[west,south]],{west,north,east,south});
+}
+
+const haramBounds=bounds(MAKKAH_HARAM.outline);
+
+function landmarkConflict(footprint: BuildingFootprint, outer: readonly BuildingPoint[], holes: BuildingFootprint['holes'],
+  box: Bounds, owner: BuildingPoint): boolean {
+  for (const site of LANDMARKS) {
+    if (Math.abs(owner[0]-site.u)>.000012 || Math.abs(owner[1]-site.v)>.000012) continue;
+    if(site.form==='haram'||site.form==='clock-complex'){
+      const localOuter=outer.map(([u,v])=>siteLocal(site,u,v));
+      const localHoles=holes.map(ring=>ring.map(([u,v])=>siteLocal(site,u,v)));
+      const localBox=bounds(localOuter);
+      if(site.form==='haram'){
+        if(meetsLandmark(localOuter,localHoles,localBox,MAKKAH_HARAM.outline,haramBounds)||
+          meetsRectangle(localOuter,localHoles,localBox,...MAKKAH_HARAM.apron))return true;
+      }else if(MAKKAH_CLOCK_TOWERS.some(({x,z,width,depth})=>meetsRectangle(localOuter,localHoles,localBox,
+        x-width/2,z-depth/2,x+width/2,z+depth/2)))return true;
+      continue;
+    }
+    const [mx,mz]=metricAt(owner);
+    const span=Math.max((box.east-box.west)*mx,(box.south-box.north)*mz);
+    if (site.form==='tower') {
+      const localOuter=outer.map(([u,v])=>siteLocal(site,u,v));
+      const localHoles=holes.map(ring=>ring.map(([u,v])=>siteLocal(site,u,v)));
+      const localBox=bounds(localOuter);
+      // A single large shell around the centre is the mapped tower outline.
+      if (span>64 && containsBuildingPoint([0,0],localOuter,localHoles)) return true;
+      const {offset,halfSpan}=EIFFEL_FOOTING;
+      for (const x of [-offset,offset]) for (const z of [-offset,offset]) {
+        if (meetsRectangle(localOuter,localHoles,localBox,x-halfSpan,z-halfSpan,x+halfSpan,z+halfSpan)) return true;
+      }
+      // The forecourt stays open to ground-level features under the first deck.
+      const height=footprint.heightMeters ?? (footprint.levels ?? 0)*3.05;
+      const deck=EIFFEL_FIRST_DECK.halfSpan;
+      if (height>=EIFFEL_FIRST_DECK.height && meetsRectangle(localOuter,localHoles,localBox,-deck,-deck,deck,deck)) return true;
+    } else {
+      const [x,z]=siteLocal(site,...owner), w=site.width/2, d=site.depth/2;
+      if (site.form==='pyramid' ? Math.abs(x)<w*.92 && Math.abs(z)<d*.92 && span>24 : (x/w)**2+(z/d)**2<1.02 && span>35) return true;
+    }
+  }
+  return false;
+}
+
+/** The same surveyed landmark owns its footprint in the close and distant views. */
+export function previewBuildingAllowed(footprint: BuildingFootprint, outer: readonly BuildingPoint[],
+  holes: BuildingFootprint['holes'], waterFootprints: readonly HydroFootprint[] = []): boolean {
+  const box = bounds(outer);
+  return !landmarkConflict(footprint, outer, holes, box, centre(box)) && !wet(outer, box, waterFootprints);
 }
 
 function wet(outer: readonly BuildingPoint[], box: Bounds, footprints: readonly HydroFootprint[]): boolean {
@@ -136,18 +257,43 @@ function roadContext(graph: RoadGraph | undefined, terrain: TerrainCellPacket): 
   const m=metricAt([midpoint,y+.5/n]), dx=110/m[0], dy=110/m[1];
   const box={west:x-dx,east:x+1/n+dx,north:y-dy,south:y+1/n+dy};
   const roads: RoadLine[]=[];
+  const pathEnds=new Map<string,Set<string>>();
+  for (const node of graph.nodes) {
+    if (node.edges.length!==1 || node.sourceBoundary) continue;
+    const key=node.edges[0]!;
+    const ends=pathEnds.get(key) ?? new Set<string>();
+    ends.add(pointKey(node.point)); pathEnds.set(key,ends);
+  }
   for (const edge of graph.edges) {
     const style=resolveRoadSurfaceStyle(edge.attributes);
     if (!style) continue;
     const a: BuildingPoint=[unwrap(value(edge.a.u),midpoint),value(edge.a.v)];
     const b: BuildingPoint=[unwrap(value(edge.b.u),a[0]),value(edge.b.v)];
-    if (overlaps(box,bounds([a,b]))) roads.push({a,b,vehicleRoute:vehicleRoutes.has(edge.attributes.category)});
+    if (!overlaps(box,bounds([a,b]))) continue;
+    const {category,access,structure,pedestrianRole,sourceClass}=edge.attributes;
+    const frontage=structure==='ground' && access!=='restricted' && !sourceClass.endsWith('_link') &&
+      !['MOTORWAY','TRUNK','RAILWAY','CONSTRUCTION','UNKNOWN'].includes(category);
+    const street=['PRIMARY','SECONDARY','TERTIARY','STREET','PEDESTRIAN'].includes(category) || pedestrianRole==='sidewalk';
+    const approachEnds: BuildingPoint[]=[];
+    const ends=pathEnds.get(edge.key);
+    if (frontage && ends && ['FOOTWAY','PEDESTRIAN','STEPS'].includes(category) && !pedestrianRole) {
+      if (ends.has(pointKey(edge.a))) approachEnds.push(a);
+      if (ends.has(pointKey(edge.b))) approachEnds.push(b);
+    }
+    roads.push({a,b,vehicleRoute:vehicleRoutes.has(category),frontage,street,service:category==='SERVICE'||category==='TRACK',approachEnds});
   }
   return roads;
 }
 
 function skin(footprint: BuildingFootprint, owner: BuildingPoint, seed: number): BuildingProfile {
-  if (footprint.kind==='industrial'||footprint.typology==='office'||footprint.typology==='garage') return 'modern';
+  if(nearMakkah(...owner,1450)&&footprint.kind!=='industrial')return 'makkah';
+  if (footprint.kind==='industrial'||footprint.typology==='office'||footprint.typology==='garage'||footprint.venue==='hospital') return 'modern';
+  const country=footprint.countryCode ?? footprint.regionCode?.split('-')[0];
+  if (country==='JP') return 'japanese';
+  if (country==='MA' || country==='DZ' || country==='TN') return 'maghreb';
+  if (footprint.regionCode==='FR-CVL') return 'loire';
+  if ((footprint.regionCode==='FR-ARA' || country==='CH') && owner[0]>.515 && owner[0]<.531
+      && owner[1]>.353 && owner[1]<.365) return 'alpine';
   const latitude=Math.abs(unprojectMercator({u:owner[0],v:owner[1]}).latitudeRad) * 180 / Math.PI;
   if (latitude<40) return 'coastal';
   if (latitude>=53) return 'temperate';
@@ -181,7 +327,8 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
 ): { roofStyle: RoofStyle; height: number; roofHeight: number; roofAuthority: NonNullable<GeneratedBuilding['roofAuthority']> } {
   const frame = pitchedRoofFrame(local[0]!,footprint.roofOrientation,footprint.roofDirectionDegrees);
   const supportsRidges = frame && local.length === 1 && height >= 3.5;
-  const fallback = profile === 'modern' || !supportsRidges ? 'flat'
+  const fallback = profile==='maghreb'||profile==='makkah'&&height<30 ? 'terrace' : profile === 'modern' || profile==='makkah' || !supportsRidges ? 'flat'
+    : profile==='japanese' ? (seed%3===0?'gable':'hip')
     : profile === 'coastal' ? (seed % 5 ? 'terrace' : 'hip') : (seed % 4 ? 'gable' : 'hip');
   const requested = footprint.roofHint ?? fallback;
   const requiresFrame = requested === 'gable' || requested === 'hip' || requested === 'pyramid' || requested === 'mansard';
@@ -199,28 +346,85 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
   return { roofStyle: requested, height: wallHeight, roofHeight, roofAuthority: footprint.roofHint ? 'tagged' : 'estimated' };
 }
 
-function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[], m: BuildingPoint): number {
-  let best=Infinity, selected=0;
+interface NearbyBuilding { readonly id:string; readonly outer:readonly BuildingPoint[]; readonly holes:BuildingFootprint['holes']; readonly box:Bounds }
+
+function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[], m: BuildingPoint,
+  neighbours:readonly NearbyBuilding[], groundFloor:GroundFloorUse, pedestrianAreas:readonly PedestrianArea[]) {
+  const origin = outer[0]!;
+  const winding = Math.sign(outer.reduce((sum,a,i) => {
+    const b = outer[(i + 1) % outer.length]!;
+    return sum + (a[0]-origin[0])*(b[1]-origin[1]) - (a[1]-origin[1])*(b[0]-origin[0]);
+  }, 0));
+  let best = Infinity, entryEdge = 0, entryFraction: number | undefined;
   let bestMidpoint: BuildingPoint = [Infinity,Infinity];
+  const streetEdges:number[]=[];
+  const loading=groundFloor==='loading'||groundFloor==='service';
   for (let i=0;i<outer.length;i++) {
-    const a=outer[i]!,b=outer[(i+1)%outer.length]!;
-    const length=Math.hypot((a[0]-b[0])*m[0],(a[1]-b[1])*m[1]);
-    if (length<2) continue;
-    const midpoint: BuildingPoint=[(a[0]+b[0])/2,(a[1]+b[1])/2];
-    const distance=roads.reduce((best,line)=>Math.min(best,distanceToLine(midpoint,line,m)),60);
+    const a=outer[i]!, b=outer[(i+1)%outer.length]!;
+    const dx=(b[0]-a[0])*m[0], dz=(b[1]-a[1])*m[1], length=Math.hypot(dx,dz);
+    if (length<1.35) continue;
+    const mid: BuildingPoint=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+    const tx=dx/length, tz=dz/length, nx=winding*tz, nz=-winding*tx;
+    const outside: BuildingPoint=[mid[0]+nx*.27/m[0],mid[1]+nz*.27/m[1]];
+    // A wall shared with another mapped building cannot host a street entrance.
+    if (neighbours.some(n=>inRing(outside,n.outer) && !n.holes.some(hole=>inRing(outside,hole)))) continue;
+    let distance=65, access: number | undefined, alongStreet=false;
+    // Require the forecourt in front of several bays. Touching the end of a
+    // wall around a corner gives little evidence about its principal facade.
+    if (!loading && pedestrianAreas.length) {
+      const insidePlaza=(u:number,v:number) => pedestrianAreas.some(([outer,...holes])=>
+        outer && inRing([u,v],outer) && !holes.some(hole=>inRing([u,v],hole)));
+      for (const depth of [.8,3,7]) {
+        let hits=0;
+        for (const f of [.2,.5,.8]) {
+          if (insidePlaza(a[0]+(b[0]-a[0])*f+nx*depth/m[0],a[1]+(b[1]-a[1])*f+nz*depth/m[1])) hits++;
+        }
+        if (hits>=2) { distance=depth-3+(3-hits); alongStreet=true; break; }
+      }
+    }
+    for (const road of roads) {
+      if (!road.frontage) continue;
+      const ax=(road.a[0]-mid[0])*m[0], az=(road.a[1]-mid[1])*m[1];
+      const rx=(road.b[0]-road.a[0])*m[0], rz=(road.b[1]-road.a[1])*m[1], span=Math.hypot(rx,rz);
+      if (!span) continue;
+      const t=Math.max(0,Math.min(1,-(ax*rx+az*rz)/(span*span)));
+      const x=ax+t*rx, z=az+t*rz, outward=x*nx+z*nz, lateral=Math.abs(x*tx+z*tz);
+      const setback=Math.hypot(x,z);
+      const alignment=Math.abs(rx*tx+rz*tz)/span;
+      if (outward>.1 && setback<=60 && lateral<=outward+length*.35) {
+        const score=setback + lateral*.5 + (1-alignment)*3 +
+          (road.service && !loading ? 12 : road.street || road.service ? 0 : 4);
+        if (score<distance) { distance=score; access=undefined; }
+        if (road.street && alignment>.77 && setback<=20 && lateral<length*.35) alongStreet=true;
+      }
+      if (!road.approachEnds.length || alignment>.91) continue;
+      for (const end of road.approachEnds) {
+        const ex=(end[0]-a[0])*m[0], ez=(end[1]-a[1])*m[1];
+        const fraction=(ex*tx+ez*tz)/length, gap=ex*nx+ez*nz;
+        const other=end===road.a?road.b:road.a;
+        if (fraction<.04 || fraction>.96 || gap<-.4 || gap>3 ||
+            (other[0]-end[0])*m[0]*nx+(other[1]-end[1])*m[1]*nz<=0) continue;
+        const cost=Math.abs(gap)-7+.1*Math.abs(fraction-.5);
+        if (cost<distance) { distance=cost; access=fraction; }
+      }
+    }
+    if (alongStreet) streetEdges.push(i);
     const score=distance-Math.min(20,length)*.12;
-    const tieBreak=midpoint[1]<bestMidpoint[1] || (midpoint[1]===bestMidpoint[1]&&midpoint[0]<bestMidpoint[0]);
-    if (score<best-.001 || (Math.abs(score-best)<=.001&&tieBreak)) {
-      best=score; selected=i; bestMidpoint=midpoint;
+    const tie=mid[1]<bestMidpoint[1] || mid[1]===bestMidpoint[1] && mid[0]<bestMidpoint[0];
+    if (score<best-.001 || Math.abs(score-best)<=.001 && tie) {
+      best=score; entryEdge=i; entryFraction=access; bestMidpoint=mid;
     }
   }
-  return selected;
+  // A corner shop can wrap its display along a second street while keeping one door.
+  const sides=groundFloor==='retail' ? streetEdges.filter(i=>Math.abs(i-entryEdge)===1 ||
+    Math.abs(i-entryEdge)===outer.length-1) : [];
+  return {entryEdge,...(entryFraction === undefined ? {} : {entryFraction}),...(sides.length ? {shopFrontEdges:sides} : {})};
 }
 
 function makeBuilding(
   footprint: BuildingFootprint, rings: readonly (readonly BuildingPoint[])[],
   terrain: TerrainCellPacket, elevation: TerrainHeightSource | undefined,
-  owner: BuildingPoint, m: BuildingPoint, roads: readonly RoadLine[],
+  owner: BuildingPoint, m: BuildingPoint, roads: readonly RoadLine[], neighbours:readonly NearbyBuilding[], pedestrianAreas:readonly PedestrianArea[],
 ): GeneratedBuilding | null {
   const local: BuildingVertex[][] = [];
   let high=-Infinity, low=Infinity;
@@ -233,6 +437,24 @@ function makeBuilding(
     local.push(vertices);
   }
   if (high-low>L.maxFoundationDropMeters) return null;
+  const floorsByEdge=foundationFloors(rings,local,terrain,elevation);
+  const hasDepression=floorsByEdge.some(ring=>ring.some(y=>y!==null));
+  if (floorsByEdge.some(ring=>ring.some(y=>y!==null&&high-y>L.maxFoundationDropMeters))) return null;
+  const plan=bounds(rings[0]!);
+  const shortSpan=Math.min((plan.east-plan.west)*m[0],(plan.south-plan.north)*m[1]);
+  const style=buildingVisualStyle(footprint,owner,local,high,low,shortSpan);
+  return {
+    id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY:high+.03,
+    ...style,
+    ...(hasDepression ? {foundationFloors:floorsByEdge} : {}),
+    ...(footprint.entryEdge === undefined ? chooseEntry(rings[0]!,roads,m,neighbours,
+      style.groundFloorUse,pedestrianAreas) : {entryEdge:footprint.entryEdge}),
+  };
+}
+
+/** Preserve massing, palette and height authority when changing mesh detail. */
+export function buildingVisualStyle(footprint: BuildingFootprint, owner: BuildingPoint,
+  local: readonly (readonly BuildingVertex[])[], high: number, low: number, shortSpan: number) {
   const seed=buildingSeed(`${BUILDING_VERSION}/${footprint.id}`);
   const profile=skin(footprint,owner,seed), colors=palette[profile];
   const floors=floorCount(footprint,seed);
@@ -240,25 +462,25 @@ function makeBuilding(
   const height=footprint.heightMeters??(footprint.kind==='industrial'?Math.max(5,floors*3.3):floors*3.05+.5);
   // BD TOPO measures its eave height from the lowest foot of a sloped building.
   const localHeight=footprint.heightReference==='eave'&&footprint.heightMeters!==null?Math.max(1.8,height-(high-low)):height;
-  const plan=bounds(rings[0]!);
-  const shortSpan=Math.min((plan.east-plan.west)*m[0],(plan.south-plan.north)*m[1]);
   const buildingRoof=roof(footprint,local,shortSpan,profile,seed,localHeight);
   const use=footprint.use??footprint.kind;
   const typology=footprint.typology??(use==='residential'?(floors>=3?'apartment':'house'):'unknown');
-  const wallMaterial=footprint.wallMaterial??(profile==='masonry'?'stone':profile==='modern'?'concrete':'plaster');
+  const groundFloorUse=groundUse(footprint,use,typology);
+  const wallMaterial=footprint.wallMaterial??(profile==='masonry'?'stone':profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
   const roofMaterial=footprint.roofMaterial??(buildingRoof.roofStyle==='flat'||buildingRoof.roofStyle==='terrace'?'gravel':
-    buildingRoof.roofStyle==='mansard'?'slate':'tile');
+    buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0?'slate':profile==='japanese'&&seed%3===0?'metal':'tile');
   const wallColors=footprint.wallMaterial ? wallsByMaterial[wallMaterial]??colors.walls : colors.walls;
   const roofColors=footprint.roofMaterial || buildingRoof.roofStyle==='mansard' ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;
   return {
-    id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1),
-    baseY:high+.03, ...buildingRoof, floors,
-    kind:footprint.kind, use, typology, groundFloorUse:groundUse(footprint,use,typology), roofMaterial, wallMaterial, profile, heightAuthority,
+    ...buildingRoof, floors,
+    kind:footprint.kind, use, typology, groundFloorUse, roofMaterial, wallMaterial, profile, heightAuthority,
+    wallMaterialAuthority:footprint.wallMaterial ? 'tagged' : 'estimated',
+    roofMaterialAuthority:footprint.roofMaterial ? 'tagged' : 'estimated',
     ...(footprint.roofOrientation===undefined?{}:{roofOrientation:footprint.roofOrientation}),
     ...(footprint.roofDirectionDegrees===undefined?{}:{roofDirectionDegrees:footprint.roofDirectionDegrees}),
     wallColor:wallColors[seed%wallColors.length]!, roofColor:roofColors[(seed>>>8)%roofColors.length]!, trimColor:colors.trim,
-    entryEdge:footprint.entryEdge??chooseEntry(rings[0]!,roads,m),
-  };
+    ...(footprint.venue ? {venue:footprint.venue} : {}),
+  } as const;
 }
 
 /** Own exactly one building per geographic centre. A neighbouring cell never
@@ -269,23 +491,27 @@ export function buildBuildingPacket(
 ): BuildingPacket {
   const n=2 ** terrain.id.level, centreU=(terrain.id.x+.5)/n, buildings: GeneratedBuilding[]=[];
   const roads=roadContext(context.roadGraph,terrain), seen=new Set<string>();
-  const candidates: {footprint: BuildingFootprint; outer: readonly BuildingPoint[]; box: Bounds; owner: BuildingPoint}[]=[];
+  const neighbours:NearbyBuilding[]=[];
+  const candidates: {footprint: BuildingFootprint; outer: readonly BuildingPoint[]; holes: BuildingFootprint['holes']; box: Bounds; owner: BuildingPoint}[]=[];
   for (const footprint of footprints) {
     if (footprint.outer.length<3||footprint.outer.length>L.maxOuterPoints) continue;
     const outer=footprint.outer.map(([u,v]): BuildingPoint=>[unwrap(u,centreU),v]);
     const box=bounds(outer), owner=centre(box);
+    const holes=footprint.holes.map(r=>r.map(([u,v]):BuildingPoint=>[unwrap(u,centreU),v]));
+    if (!footprint.sourceKey.startsWith('zerana-synthetic') && landmarkConflict(footprint,outer,holes,box,owner)) continue;
+    neighbours.push({id:footprint.id,outer,box,holes});
     const x=Math.floor(wrap(owner[0])*n), y=Math.floor(owner[1]*n);
-    if (x===terrain.id.x&&y===terrain.id.y) candidates.push({footprint,outer,box,owner});
+    if (x===terrain.id.x&&y===terrain.id.y) candidates.push({footprint,outer,holes,box,owner});
   }
   candidates.sort((a,b)=>a.footprint.id.localeCompare(b.footprint.id)||a.footprint.sourceKey.localeCompare(b.footprint.sourceKey));
   let points=0;
-  for (const {footprint,outer,box,owner} of candidates) {
+  for (const {footprint,outer,holes,box,owner} of candidates) {
     if (buildings.length>=L.maxBuildingsPerCell) break;
     if (seen.has(footprint.id)) continue;
     seen.add(footprint.id);
     const m=metricAt(owner), width=(box.east-box.west)*m[0], depth=(box.south-box.north)*m[1];
     if (Math.min(width,depth)<L.minFootprintSpanMeters||Math.max(width,depth)>L.maxFootprintSpanMeters) continue;
-    const rings=[outer,...footprint.holes.map(r=>r.map(([u,v]): BuildingPoint=>[unwrap(u,centreU),v]))];
+    const rings=[outer,...holes];
     const total=rings.reduce((sum,r)=>sum+r.length,0);
     if (total>L.maxFootprintPoints||points+total>L.maxCellPoints) continue;
     if (context.waterFootprints && wet(outer,box,context.waterFootprints)) continue;
@@ -293,7 +519,9 @@ export function buildBuildingPacket(
     // and pedestrian paths can connect directly to an entrance.
     if (roads.some(line=>line.vehicleRoute&&(inRing(line.a,outer)||inRing(line.b,outer)||outer.some((a,i)=>
       crosses(a,outer[(i+1)%outer.length]!,line.a,line.b))))) continue;
-    const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads);
+    const touch={west:box.west-.3/m[0],east:box.east+.3/m[0],north:box.north-.3/m[1],south:box.south+.3/m[1]};
+    const adjacent=footprint.entryEdge===undefined ? neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch)) : [];
+    const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,context.pedestrianAreas??[]);
     if (!result) continue;
     buildings.push(result); points+=total;
     if (buildingPacketBytes({schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings})>L.maxCellBytes) {

@@ -63,3 +63,5 @@ input[type=password] { width: 100%; padding: 9px; margin-top: 7px; border: 1px s
   .badge { top: 62px; }
   .map-contour-panel { top: 104px; }
 }
+
+#nearby-place { position:absolute; z-index:3; bottom:3.5rem; left:50%; transform:translateX(-50%); max-width:80%; padding:.45rem .85rem; border-radius:.5rem; background:rgba(20,24,25,.86); color:#fff; font-size:.9rem; text-align:center; pointer-events:none; }

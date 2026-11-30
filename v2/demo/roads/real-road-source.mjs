@@ -70,5 +70,5 @@ export class RealRoadSource {
       engineering:{version:REAL_ENGINEERING_VERSION,readSet,regions:[...regions.values()].map(r=>r.field.diagnostics),
         maxDeltaMeters,modifiedSamples,qualifiedForDriving:false,boundaryMode:'fixed-raw-collar'}};
   }
-  get accountedBytes(){return this.regions.bytes+this.roads.cache.bytes+this.bytes.bytes;}
+  get accountedBytes(){return this.regions.bytes+this.roads.accountedBytes+this.bytes.bytes;}
 }
