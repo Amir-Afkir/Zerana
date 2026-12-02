@@ -7,6 +7,7 @@ import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { frameTransform, shouldRebase } from '../../src/geo/floating-origin.ts';
+import { defaultBindings, movementActions } from './controls.mjs';
 
 /** Browser input/render adapter. The logical player and collisions live in CPU modules. */
 export class PlayerSession {
@@ -15,6 +16,9 @@ export class PlayerSession {
     this.rebaseWorld = rebaseWorld;
     this.clock = new FixedClock();
     this.keys = new Set();
+    this.touchMove = { forward: 0, right: 0 };
+    this.touchJump = false;
+    this.setBindings(defaultBindings);
     this.active = false;
     this.loading = false;
     this.disposed = false;
@@ -43,14 +47,15 @@ export class PlayerSession {
     this.listen(this.$('player-toggle'), 'click', () => this.active ? this.pause() : this.start());
     this.listen(this.$('player-respawn'), 'click', () => this.respawn());
     this.listen(window, 'keydown', event => {
-      if (event.code === 'Escape') { this.pause(); return; }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (this.bindings.pause.includes(event.code)) { if (!event.repeat) this.pause(); return; }
       if (/^(INPUT|SELECT|TEXTAREA)$/.test(event.target?.tagName) || event.target?.isContentEditable) return;
-      const movement=['KeyW','KeyZ','KeyA','KeyQ','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'];
-      if(!this.active&&this.autoResume&&!event.repeat&&movement.includes(event.code)&&!this.runtimeError)this.start();
+      const moving = this.movementKeys.has(event.code);
+      if(!this.active&&this.autoResume&&!event.repeat&&moving&&!this.runtimeError)this.start();
       if(!this.active)return;
       if(event.code==='Space'&&/^(BUTTON|SUMMARY)$/.test(event.target?.tagName))return;
-      if(this.autoResume&&movement.includes(event.code))this.view.renderer.domElement.focus({preventScroll:true});
-      if (['KeyW', 'KeyZ', 'KeyA', 'KeyQ', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'Space'].includes(event.code)) {
+      if(this.autoResume&&moving)this.view.renderer.domElement.focus({preventScroll:true});
+      if (this.inputKeys.has(event.code)) {
         this.keys.add(event.code); event.preventDefault();
       }
     });
@@ -72,9 +77,45 @@ export class PlayerSession {
       this.drag.x = event.clientX; this.drag.y = event.clientY;
     });
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) this.listen(canvas, type, () => { this.drag = null; });
+    this.stick = document.getElementById('game-touch-stick');
+    const jump = document.getElementById('game-touch-jump');
+    if (this.stick && jump) {
+      const move = event => {
+        if (event.pointerId !== this.stickPointer) return;
+        const rect = this.stick.getBoundingClientRect();
+        const radius = rect.width * .32;
+        const x = (event.clientX - rect.left - rect.width / 2) / radius;
+        const y = (event.clientY - rect.top - rect.height / 2) / radius;
+        const length = Math.max(1, Math.hypot(x, y));
+        this.touchMove = { forward: -y / length, right: x / length };
+        this.stick.firstElementChild.style.transform = `translate(${x / length * radius}px, ${y / length * radius}px)`;
+      };
+      this.listen(this.stick, 'pointerdown', event => {
+        if (!this.active || this.stickPointer != null) return;
+        event.preventDefault();
+        this.stickPointer = event.pointerId;
+        this.stick.setPointerCapture(event.pointerId);
+        move(event);
+      });
+      this.listen(this.stick, 'pointermove', move);
+      this.listen(this.stick, 'lostpointercapture', event => {
+        if (event.pointerId === this.stickPointer) this.resetStick();
+      });
+      this.listen(jump, 'pointerdown', event => {
+        if (!this.active) return;
+        event.preventDefault();
+        this.touchJump = true;
+      });
+    }
     this.view.onFrame = dt => this.update(dt);
   }
   listen(target, type, fn) { target.addEventListener(type, fn, { signal: this.events.signal }); }
+  setBindings(bindings) {
+    this.bindings = bindings;
+    this.movementKeys = new Set(movementActions.flatMap(action => bindings[action]));
+    this.inputKeys = new Set([...this.movementKeys, ...bindings.sprint, ...bindings.jump]);
+    this.keys.clear();
+  }
   setLoading(value) { this.loading = value; if (value) this.pause(); this.buttons(); }
   buttons() {
     this.$('player-toggle').disabled = this.loading || !this.player;
@@ -84,13 +125,24 @@ export class PlayerSession {
   discardGround() {
     this.pause();this.physics?.dispose();this.physics=null;this.player=null;this.root.visible=false;this.buttons();this.report();
   }
-  install(packets, frame, origin, allowPreview, prepared, { firstPerson=false,spawnLook,walkable }={}) {
+  install(packets, frame, origin, allowPreview, prepared, { firstPerson=false,lockWalkCamera=false,spawnLook,walkable,origins=[origin] }={}) {
     this.discardGround();
-    this.root.visible = false; this.origin = origin; this.firstPerson = firstPerson; this.spawnLook=spawnLook; this.rebases = 0; this.runtimeError = null;
+    this.root.visible = false; this.origin = origin; this.firstPerson = firstPerson; this.lockWalkCamera = lockWalkCamera;
+    this.spawnLook=spawnLook; this.rebases = 0; this.runtimeError = null;
     this.clock = new FixedClock();
     try {
       this.physics = new TerrainPhysics(packets, frame, { allowPreview, prepared, walkable });
-      this.player = new MetricPlayer(origin, frame, this.physics);
+      let spawnError;
+      for (const candidate of origins) {
+        try {
+          this.player = new MetricPlayer(candidate, frame, this.physics);
+          this.origin = candidate;
+          break;
+        } catch (error) {
+          spawnError = error;
+        }
+      }
+      if (!this.player) throw spawnError ?? new Error('SPAWN_REQUIRES_DRY_GROUND');
       this.applySpawnLook();
       this.$('player-status').textContent = allowPreview
         ? 'Marche expérimentale sur le terrain affiché. Altitudes absolues non certifiées.'
@@ -106,24 +158,35 @@ export class PlayerSession {
     const {heading,pitch}=this.spawnLook??{heading:Math.PI/2,pitch:0};
     this.player.look(heading-this.player.state.headingRad,pitch-this.player.state.pitchRad,true);
   }
-  start({focus=true}={}) {
-    if (!this.player || this.loading || this.disposed) return;
-    this.keys.clear(); this.clock.reset(); this.player.freezeInterpolation();
+  prepareWalkView() {
     this.view.controls.enableDamping = false;
     this.view.controls.update(); // Drain pending orbit deltas before handing over the camera.
     this.view.controls.enabled = false;
-    this.active = true; this.root.visible = !this.firstPerson;
     if (this.view.markerRoot) this.view.markerRoot.children[0].visible = false;
     this.view.camera.near = .1; this.view.camera.far = 5000; this.view.camera.updateProjectionMatrix();
+    this.draw(1);
+  }
+  start({focus=true}={}) {
+    if (!this.player || this.loading || this.disposed) return;
+    this.keys.clear(); this.clock.reset(); this.player.freezeInterpolation();
+    this.active = true; this.root.visible = !this.firstPerson;
+    this.prepareWalkView();
     if(focus)this.view.renderer.domElement.focus({ preventScroll: true });
-    this.buttons(); this.draw(1); this.report();
+    this.buttons(); this.report();
+  }
+  resetStick() {
+    this.stickPointer = null;
+    this.touchMove = { forward: 0, right: 0 };
+    if (this.stick) this.stick.firstElementChild.style.transform = '';
   }
   pause() {
+    this.resetStick();
+    this.touchJump = false;
     if (this.disposed) return;
     if (this.active && this.player && !this.runtimeError) this.draw(1);
     this.active = false; this.keys.clear(); this.drag = null; this.clock.reset();
     this.player?.freezeInterpolation();
-    this.view.controls.enabled = true; this.view.controls.enableDamping = true;
+    this.view.controls.enabled = !this.lockWalkCamera; this.view.controls.enableDamping = !this.lockWalkCamera;
     this.buttons(); this.report();
   }
   respawn() {
@@ -145,12 +208,15 @@ export class PlayerSession {
   update(dt) {
     if (!this.active || !this.player || this.disposed) return;
     try {
-      const has = (...keys) => keys.some(key => this.keys.has(key));
-      const input = { forward: Number(has('KeyW', 'KeyZ', 'ArrowUp')) - Number(has('KeyS', 'ArrowDown')),
-        right: Number(has('KeyD', 'ArrowRight')) - Number(has('KeyA', 'KeyQ', 'ArrowLeft')),
-        sprint: has('ShiftLeft', 'ShiftRight'), jump: has('Space') };
+      const has = action => this.bindings[action].some(key => this.keys.has(key));
+      const input = { forward: Math.max(-1, Math.min(1, this.touchMove.forward + Number(has('forward')) - Number(has('back')))),
+        right: Math.max(-1, Math.min(1, this.touchMove.right + Number(has('right')) - Number(has('left')))),
+        sprint: has('sprint') || Math.hypot(this.touchMove.forward, this.touchMove.right) > .92, jump: has('jump') || this.touchJump };
       const origin=this.onFirstMove && (input.forward || input.right) ? this.player.state.ecefPosition : null;
-      this.alpha = this.clock.advance(dt, step => this.player.step(step, input));
+      this.alpha = this.clock.advance(dt, step => {
+        this.player.step(step, input);
+        this.touchJump = false;
+      });
       if(origin){
         const next=this.player.state.ecefPosition;
         if(Math.hypot(next.xMeters-origin.xMeters,next.yMeters-origin.yMeters,next.zMeters-origin.zMeters)>.005){

@@ -111,7 +111,7 @@ test('typing does not search, stale responses are canceled and results can be ch
   requests[1].resolve([{...selected,label:'Autre réponse'},selected]);
   await Promise.resolve();
 
-  assert.equal(status.textContent,'2 résultats. Choisis un lieu à explorer.');
+  assert.equal(status.textContent,'2 résultats. Sélectionnez un lieu.');
   assert.equal(results.hidden,false);
   assert.equal(submit.disabled,false);
   const buttons=results.children.map(li=>li.children[0]);

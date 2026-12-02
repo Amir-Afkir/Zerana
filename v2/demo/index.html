@@ -2,12 +2,12 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <link rel="icon" href="data:," />
-  <title>Zerana V2 — Explorer</title>
+  <title>Zerana</title>
 </head>
 <body>
-  <main class="layout">
+  <main class="layout" id="world-layout" hidden>
     <aside class="panel">
       <p class="eyebrow">ZERANA / PRÉVERSION V2</p>
       <h1>Explore le monde.</h1>
@@ -109,6 +109,135 @@
       </div>
     </section>
   </main>
-  <script type="module" src="./main.mjs"></script>
+  <section id="game" class="game" aria-label="Zerana" hidden>
+    <div id="game-cinema" class="game-cinema" aria-hidden="true" hidden>
+      <canvas id="game-art" class="game-shot"></canvas>
+      <img id="game-still" class="game-shot" alt="" decoding="async" hidden />
+    </div>
+    <div id="game-handoff" class="game-handoff" aria-hidden="true" hidden></div>
+    <section id="game-menu" class="game-menu" aria-labelledby="game-title" hidden>
+      <div class="game-menu-content">
+        <h1 id="game-title">ZERANA</h1>
+        <nav class="game-menu-actions" aria-label="Menu principal">
+          <button id="game-continue" type="button" disabled hidden>Continuer</button>
+          <button id="game-new" type="button">Nouvelle partie</button>
+          <button id="game-settings" type="button">Paramètres</button>
+          <button id="game-open-credits" type="button">Crédits</button>
+        </nav>
+      </div>
+      <div class="game-menu-keyboard" aria-hidden="true">
+        <span><kbd>↑</kbd> <kbd>↓</kbd> Naviguer</span>
+        <span><kbd>Entrée</kbd> Sélectionner</span>
+      </div>
+    </section>
+    <section id="game-dialogue" class="game-dialogue" aria-label="Introduction" hidden>
+      <p id="game-shot-description" class="game-shot-description" aria-live="polite"></p>
+      <div id="game-caption" class="game-caption">
+        <p id="game-speaker" class="game-speaker"></p>
+        <p id="game-line" class="game-line" aria-live="polite"></p>
+      </div>
+      <progress id="game-loading-progress" class="game-loading-progress" aria-label="Chargement des environs" hidden></progress>
+      <form id="game-name-form" class="game-form" hidden>
+        <label for="game-name">Prénom du personnage</label>
+        <div class="game-field"><input id="game-name" maxlength="48" required autocomplete="off" />
+        <button type="submit">Répondre</button></div>
+        <p id="game-name-error" role="status" hidden></p>
+      </form>
+      <div id="game-address-step" hidden>
+        <form id="game-address-form" class="game-form" role="search" autocomplete="off">
+          <label for="game-address">Adresse de départ</label>
+          <div class="game-field"><input id="game-address" type="search" maxlength="256" required spellcheck="false" />
+          <button id="game-address-send" type="submit">Rechercher</button></div>
+          <p class="game-privacy">La saisie est transmise à Mapbox pour la recherche d’adresse.</p>
+        </form>
+        <p id="game-address-status" role="status"></p>
+        <ul id="game-address-results" class="game-address-results" aria-label="Adresses trouvées" hidden></ul>
+        <button id="game-confirm-address" type="button" hidden>Confirmer cette adresse</button>
+        <button id="game-offline" class="game-secondary" type="button">Jouer à Semoy hors ligne</button>
+      </div>
+      <div class="game-actions">
+        <button id="game-next" type="button">Suivant</button>
+        <button id="game-intro-skip" class="game-secondary" type="button" hidden>Passer l’intro</button>
+        <button id="game-back" class="game-secondary" type="button">Menu principal</button>
+      </div>
+    </section>
+    <section id="game-hud" class="game-hud" aria-label="Interface de jeu" hidden>
+      <div id="game-touch-stick" class="game-touch-stick" role="group" aria-label="Joystick de déplacement. Poussez à fond pour courir."><span></span></div>
+      <button id="game-touch-jump" class="game-touch-jump" type="button" aria-label="Sauter">↑</button>
+      <div class="game-player-hud">
+        <div class="game-minimap">
+          <canvas id="game-minimap" width="216" height="216" role="img" aria-label="Mini-carte des environs. Le nord est en haut et la flèche indique ta direction."></canvas>
+          <span class="game-minimap-north" aria-hidden="true">N</span>
+          <span class="game-minimap-scale" aria-hidden="true">40 m</span>
+          <span id="game-minimap-status" class="game-minimap-status">Plan en attente</span>
+        </div>
+        <div id="game-health" class="game-health" role="meter" aria-label="Vie" aria-valuemin="0">
+          <span class="game-health-icon" aria-hidden="true"></span>
+          <span class="game-health-track" aria-hidden="true"><span class="game-health-fill"></span></span>
+        </div>
+      </div>
+      <div class="game-inventory-hud">
+        <div id="game-wheel" class="game-wheel" role="group" aria-label="Accès rapide" hidden>
+          <button type="button" data-slot="weapon" aria-label="Arme"><span class="game-item-icon" data-icon="weapon" aria-hidden="true"></span></button>
+          <button type="button" data-slot="aid" aria-label="Soin"><span class="game-item-icon" data-icon="aid" aria-hidden="true"></span></button>
+          <button type="button" data-slot="tool" aria-label="Outil"><span class="game-item-icon" data-icon="tool" aria-hidden="true"></span></button>
+          <button type="button" data-slot="radio" aria-label="Radio"><span class="game-item-icon" data-icon="radio" aria-hidden="true"></span></button>
+          <div class="game-wheel-hub" id="game-wheel-title">Accès rapide</div>
+        </div>
+        <div class="game-inventory-dock">
+          <div class="game-equipped">
+            <span class="game-item-icon" id="game-equipped-icon" aria-hidden="true"></span>
+            <span class="game-equipped-item">
+              <span id="game-equipped-name"></span>
+              <span id="game-equipped-detail" hidden></span>
+            </span>
+            <span id="game-equipped-count" hidden></span>
+          </div>
+          <div class="game-inventory-shortcuts">
+            <button id="game-wheel-toggle" type="button" aria-controls="game-wheel" aria-expanded="false" aria-label="Accès rapide">
+              <kbd id="game-wheel-key"></kbd><span>Accès rapide</span>
+            </button>
+            <button id="game-bag-toggle" type="button" aria-haspopup="dialog" aria-label="Sac">
+              <kbd id="game-bag-key"></kbd><span>Sac</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <button id="game-pause" class="game-pause-control" type="button" aria-label="Pause" aria-haspopup="dialog" aria-controls="game-modal" aria-keyshortcuts="Escape">
+        <span class="game-pause-icon" aria-hidden="true"></span><kbd id="game-pause-key" aria-hidden="true">Échap</kbd>
+      </button>
+      <button id="game-provider-continue" type="button" hidden>Autoriser 256 requêtes Mapbox</button>
+      <p id="game-save-status" role="status" hidden></p>
+    </section>
+    <dialog id="game-bag" class="game-modal game-bag" aria-labelledby="game-bag-title">
+      <h2 id="game-bag-title">Sac</h2>
+      <ul id="game-bag-items" class="game-bag-items"></ul>
+      <form method="dialog" class="game-actions"><button class="game-secondary" type="submit" autofocus>Fermer</button></form>
+    </dialog>
+    <p id="game-inventory-status" class="game-inventory-status" role="status"></p>
+    <dialog id="game-modal" class="game-modal" aria-labelledby="game-modal-title">
+      <h2 id="game-modal-title"></h2>
+      <p id="game-modal-description" hidden></p>
+      <section id="game-credits" class="game-credits" aria-label="Sources cartographiques" hidden>
+        <a class="mapbox-logo" href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer"><img src="./assets/mapbox-logo.svg" width="88" height="23" alt="Mapbox" /></a>
+        <div id="game-provider-credits"></div>
+      </section>
+      <label id="game-auto-label" hidden><input id="game-auto" type="checkbox" checked /> Défilement automatique de l’introduction</label>
+      <label id="game-sound-label" hidden><input id="game-sound" type="checkbox" checked /> Son d’ambiance</label>
+      <p class="game-touch-help">Déplace-toi avec le joystick. Pousse-le à fond pour courir. Glisse sur le décor pour regarder autour de toi.</p>
+      <fieldset id="game-controls-settings" class="game-controls-settings" hidden>
+        <legend>Commandes clavier</legend>
+        <div id="game-binding-list" class="game-binding-list"></div>
+        <p id="game-binding-status" role="status">Choisis une action pour modifier sa touche.</p>
+        <button id="game-bindings-reset" class="game-secondary" type="button">Touches par défaut</button>
+      </fieldset>
+      <div class="game-actions">
+        <button id="game-modal-primary" type="button" autofocus>Retour</button>
+        <button id="game-pause-settings" class="game-secondary" type="button" hidden><span class="game-settings-icon" aria-hidden="true"></span>Paramètres</button>
+        <button id="game-modal-secondary" class="game-secondary" type="button" hidden></button>
+      </div>
+    </dialog>
+  </section>
+  <script type="module" src="./game/entry.mjs"></script>
 </body>
 </html>

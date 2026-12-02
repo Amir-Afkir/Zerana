@@ -75,7 +75,7 @@ async function readJson(response,signal) {
 
 /** One temporary v6 request per submitted search. Returned coordinates and
  * labels are for use in the current Mapbox world session. */
-export async function forwardGeocode(query,token,{signal,fetchImpl=globalThis.fetch}={}) {
+export async function forwardGeocode(query,token,{signal,fetchImpl=globalThis.fetch,autocomplete=false}={}) {
   const q = typeof query === 'string' ? query.trim() : '';
   const words = q.match(/[\p{L}\p{N}\p{M}]+/gu)?.length ?? 0;
   if (!words || words>20 || q.length>ADDRESS_MAX_LENGTH || /[;\u0000-\u001f\u007f]/.test(q)) throw new Error('ADDRESS_QUERY');
@@ -84,7 +84,7 @@ export async function forwardGeocode(query,token,{signal,fetchImpl=globalThis.fe
   const requestSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
   const url = new URL(FORWARD);
   url.search = new URLSearchParams({
-    q, access_token:token.trim(), autocomplete:'false', permanent:'false', language:'fr',
+    q, access_token:token.trim(), autocomplete:String(autocomplete), permanent:'false', language:'fr',
     types:'address,street,place,locality,district,postcode,neighborhood', limit:String(MAX_RESULTS),
   }).toString();
   let response;

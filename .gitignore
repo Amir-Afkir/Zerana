@@ -11,6 +11,7 @@ yarn-error.log*
 # Build output
 dist/
 build/
+/generated_images/
 
 # Env files (variables d'environnement)
 .env

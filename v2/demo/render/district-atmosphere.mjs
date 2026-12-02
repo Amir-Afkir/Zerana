@@ -10,6 +10,12 @@ export const DAYLIGHT = Object.freeze({
 const ATMOSPHERE = Object.freeze({
   day: { ...DAYLIGHT, ambient: 0xe4efff, ground: 0x6c6355,
     ambientIntensity: 1.65, lightColor: 0xffe6c3, lightIntensity: 2.45, night: 0 },
+  arrival: {
+    sun: new THREE.Vector3(-0.78, 0.41, -0.46).normalize(),
+    horizon: new THREE.Color(0xe4bd99), zenith: new THREE.Color(0x71949d),
+    ambient: 0xcbd6d6, ground: 0x75644f,
+    ambientIntensity: 1.55, lightColor: 0xffd0a2, lightIntensity: 1.95, night: 0, panoramaBlend: 0.42,
+  },
   night: {
     sun: new THREE.Vector3(0.52, 0.51, -0.68).normalize(),
     horizon: new THREE.Color(0x374860), zenith: new THREE.Color(0x101c32),
@@ -40,11 +46,12 @@ export class DistrictAtmosphere {
     view.daySky=createDaySky();
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 16), new THREE.ShaderMaterial({
       uniforms: { ...view.daySky.uniforms, sun: { value: DAYLIGHT.sun }, haze: { value: DAYLIGHT.horizon },
-        blue: { value: DAYLIGHT.zenith }, night: { value: 0 } },
+        blue: { value: DAYLIGHT.zenith }, night: { value: 0 }, panoramaBlend: { value: 0.91 } },
       vertexShader: `varying vec3 skyDirection;
         void main(){skyDirection=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
       fragmentShader: `${skySampling}
-        uniform vec3 sun; uniform vec3 haze; uniform vec3 blue; uniform float night; varying vec3 skyDirection;
+        uniform vec3 sun; uniform vec3 haze; uniform vec3 blue; uniform float night; uniform float panoramaBlend;
+        varying vec3 skyDirection;
         void main(){
           vec3 ray = normalize(skyDirection);
           float altitude = max(ray.y,0.0);
@@ -58,7 +65,7 @@ export class DistrictAtmosphere {
           }
           if(dayPanoramaWeight>.5){
             vec3 clouds=scannedSky(ray);
-            sky=mix(sky,clouds, smoothstep(-.02,.16,ray.y)*.91);
+            sky=mix(sky,clouds, smoothstep(-.02,.16,ray.y)*panoramaBlend);
           }
           gl_FragColor=vec4(sky,1.0);
           #include <colorspace_fragment>
@@ -123,6 +130,7 @@ export class DistrictAtmosphere {
     uniforms.haze.value = preset.horizon;
     uniforms.blue.value = preset.zenith;
     uniforms.night.value = preset.night;
+    uniforms.panoramaBlend.value = preset.panoramaBlend ?? 0.91;
     this.fog.color.copy(preset.horizon);
     this.ambient.color.setHex(preset.ambient);
     this.ambient.groundColor.setHex(preset.ground);

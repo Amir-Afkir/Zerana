@@ -44,6 +44,7 @@ tests, puis vérifie le commit servi par GitHub Pages.
 
 ## Références
 
+- [Direction artistique et identité narrative](docs/ZERANA_DIRECTION_ARTISTIQUE.md)
 - [Architecture normative fournie](docs/architecture/ZERANA_WORLD_ENGINE.md)
 - [Historique des premières tranches](docs/REFONTE_STATUS.md)
 - [Étape 3 : raster et altitudes](docs/REFONTE_STAGE3.md)

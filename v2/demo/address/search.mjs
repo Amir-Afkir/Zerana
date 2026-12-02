@@ -2,16 +2,16 @@ import {findLandmarkPlace} from './landmark-places.mjs';
 import { ADDRESS_MAX_LENGTH, forwardGeocode } from './mapbox-geocoding.mjs';
 
 const errors = {
-  ADDRESS_QUERY: 'Vérifie l’adresse. Utilise 20 mots maximum, sans point-virgule.',
+  ADDRESS_QUERY: 'Vérifiez l’adresse. Limitez la saisie à 20 mots, sans point-virgule.',
   PUBLIC_MAPBOX_TOKEN_REQUIRED: 'Un token public Mapbox est nécessaire pour chercher une adresse.',
   ADDRESS_AUTH: 'Mapbox refuse le token public utilisé pour la recherche.',
-  ADDRESS_RATE_LIMIT: 'La limite de recherche Mapbox est atteinte. Réessaie dans un instant.',
-  ADDRESS_TIMEOUT: 'La recherche a pris trop de temps. Tu peux réessayer.',
+  ADDRESS_RATE_LIMIT: 'Limite de recherche Mapbox atteinte. Réessayez dans un instant.',
+  ADDRESS_TIMEOUT: 'Délai de recherche dépassé. Réessayez.',
 };
 
 /** Native form and buttons keep address selection separate from game controls. */
 export class AddressSearch {
-  constructor({form,input,submit,status,results,getToken,onSelect,geocode=forwardGeocode}) {
+  constructor({form,input,submit,status,results,getToken,onSelect,geocode=forwardGeocode,autoSuggest=false}) {
     Object.assign(this,{form,input,submit,status,results,getToken,onSelect,geocode});
     this.events = new AbortController();
     this.pending = null;
@@ -23,7 +23,12 @@ export class AddressSearch {
       event.preventDefault();
       void this.search();
     },options);
-    input.addEventListener('input',()=>this.clear(),options);
+    input.addEventListener('input',()=>{
+      this.clear();
+      if(autoSuggest&&input.value.trim().length>=4){
+        this.suggestTimer=setTimeout(()=>void this.search({suggest:true}),650);
+      }
+    },options);
     for (const container of [form,results]) {
       container.addEventListener('keydown',event=>this.onKey(event),options);
     }
@@ -45,6 +50,7 @@ export class AddressSearch {
   }
 
   clear({resetInput=false}={}) {
+    clearTimeout(this.suggestTimer);
     this.pending?.abort();
     this.pending = null;
     this.selection = null;
@@ -57,7 +63,7 @@ export class AddressSearch {
     this.loading(false);
   }
 
-  async search() {
+  async search({suggest=false}={}) {
     this.clear();
     const controller = new AbortController();
     this.pending = controller;
@@ -66,16 +72,16 @@ export class AddressSearch {
     this.message('Recherche en cours…');
     try {
       const local=findLandmarkPlace(this.input.value);
-      const candidates = local ? [local] : await this.geocode(this.input.value,this.getToken(),{signal:controller.signal});
+      const candidates = local ? [local] : await this.geocode(this.input.value,this.getToken(),{signal:controller.signal,autocomplete:suggest});
       if (this.pending!==controller) return;
       if (!candidates.length) {
-        this.message('Aucun lieu trouvé. Essaie avec la ville ou le code postal.');
+        this.message('Aucun lieu trouvé. Indiquez la ville ou le code postal.');
         return;
       }
       this.show(candidates);
-      this.message(candidates.length===1?'1 résultat. Choisis le lieu à explorer.':`${candidates.length} résultats. Choisis un lieu à explorer.`);
+      this.message(`${candidates.length} résultat${candidates.length===1?'':'s'}. Sélectionnez un lieu.`);
       const active = this.form.ownerDocument.activeElement;
-      if (shouldFocus && (this.form.contains(active) || active===this.form.ownerDocument.body)) {
+      if (!suggest && shouldFocus && (this.form.contains(active) || active===this.form.ownerDocument.body)) {
         this.buttons[0]?.focus({preventScroll:true});
       }
     } catch (error) {
@@ -124,12 +130,13 @@ export class AddressSearch {
   }
 
   async choose(result) {
+    const query=this.input.value.trim();
     this.clear();
     const selection = this.selection = Symbol();
     this.input.value = result.label.slice(0,ADDRESS_MAX_LENGTH);
     try {
       this.message('Lieu sélectionné.');
-      await this.onSelect(result);
+      await this.onSelect(result,query);
     } catch {
       if (this.selection===selection) {
         this.message('Le lieu a été trouvé, mais son chargement a échoué.',true);

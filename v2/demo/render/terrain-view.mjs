@@ -88,6 +88,7 @@ export class TerrainView{
     this.frameIntervals=new Float32Array(120);this.frameSamples=0;
     this.animate=now=>{
       if(this.disposed)return;
+      if(this.suspended){this.previousTime=undefined;this.frame=requestAnimationFrame(this.animate);return;}
       const dt=this.previousTime===undefined?0:Math.max(0,(now-this.previousTime)/1000);this.previousTime=now;
       if(this.cellViews.length&&!document.hidden&&dt>0)this.frameIntervals[this.frameSamples++%this.frameIntervals.length]=dt*1000;
       this.onBeforeFrame?.(dt);
