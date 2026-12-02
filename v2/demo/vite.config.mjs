@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     root: fileURLToPath(new URL('./', import.meta.url)),
-    base: '/Zerana/v2/',
+    base: process.env.VERCEL ? '/v2/' : '/Zerana/v2/',
     publicDir: false,
     // Preserve the isolated environment prefix and expose the two explicit inputs.
     envPrefix: 'ZERANA_DEMO_',

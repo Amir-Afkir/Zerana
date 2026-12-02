@@ -36,7 +36,8 @@ export function verifyEntrypoint(siteDirectory, entry, prefix) {
   assert(assets.length >= 2, `Missing JS/CSS entry assets for ${entry}`);
   for (const asset of assets) {
     assert(asset.startsWith(prefix), `Invalid asset prefix for ${entry}`);
-    const path = resolve(root, asset.slice(SITE_PREFIX.length));
+    const mount = prefix.startsWith(SITE_PREFIX) ? SITE_PREFIX : '/';
+    const path = resolve(root, asset.slice(mount.length));
     const within = relative(root, path);
     assert(within && !within.startsWith('..') && !within.startsWith(sep), 'Asset escapes site root');
     assert(lstatSync(path).isFile(), 'Referenced asset is not a file');

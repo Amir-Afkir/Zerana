@@ -9,6 +9,9 @@ import { isPublicMapboxToken } from '../v2/demo/site-token.mjs';
 import { SITE_PREFIX, PREVIEW_PREFIX, directoryHashes, assertV2PagesLayout, verifyEntrypoint } from './pages-lib.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const onVercel = process.env.VERCEL === '1';
+const sitePrefix = onVercel ? '/' : SITE_PREFIX;
+const previewPrefix = onVercel ? '/v2/' : PREVIEW_PREFIX;
 const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const commit = git(['rev-parse', 'HEAD']);
 assert(/^[0-9a-f]{40}$/.test(commit), 'Invalid build identity');
@@ -24,9 +27,9 @@ copyFileSync(resolve(root, 'index.html'), resolve(site, 'index.html'));
 cpSync(resolve(root, 'v2/demo-dist'), resolve(site, 'v2'), { recursive: true });
 const buildInfo = { schemaVersion: 2, commit,
   preview: true, altitudeAuthority: 'preview-only-for-mapbox', siteTokenConfigured: Boolean(token),
-  sitePrefix: SITE_PREFIX, previewPrefix: PREVIEW_PREFIX };
+  sitePrefix, previewPrefix };
 writeFileSync(resolve(site, 'v2/build-info.json'), JSON.stringify(buildInfo, null, 2) + '\n');
-verifyEntrypoint(site, 'v2/index.html', PREVIEW_PREFIX);
+verifyEntrypoint(site, 'v2/index.html', previewPrefix);
 const files = directoryHashes(site);
 assertV2PagesLayout(files);
 const manifest = { ...buildInfo, files };
