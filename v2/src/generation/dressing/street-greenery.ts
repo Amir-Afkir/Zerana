@@ -56,6 +56,8 @@ export interface StreetDressingFeature {
   readonly heightMeters?: number;
   readonly radiusMeters?: number;
   readonly bearingRad?: number;
+  readonly variant?: NonNullable<StreetTree['variant']>;
+  readonly surveyed?: boolean;
 }
 export interface StreetCoverArea {
   readonly cover: SurfaceCover;
@@ -68,6 +70,7 @@ export interface StreetDressingOptions {
   readonly coverAreas?: readonly StreetCoverArea[];
   readonly roadGraph?: RoadGraph;
   readonly exclusions?: readonly Surface[];
+  readonly vegetationObserved?: (u:number,v:number) => boolean;
 }
 export interface StreetDressingPacket {
   readonly schema: 'street-dressing-v1';
@@ -274,7 +277,7 @@ const WOODLAND_STAND_GRID = TREE_GRID / 4;
 const LAMP_GRID = 2 ** 20;
 const LAMP_ROADS = new Set(['STREET', 'TERTIARY', 'SECONDARY']);
 const PARK_PATHS = new Set(['FOOTWAY', 'PEDESTRIAN', 'CYCLEWAY']);
-const HARD_GROUND = new Set<number>([LAND_SURFACE_IDS.ASPHALT,LAND_SURFACE_IDS.CONCRETE,LAND_SURFACE_IDS.PAVERS,LAND_SURFACE_IDS.GRAVEL]);
+const HARD_GROUND = new Set<number>([LAND_SURFACE_IDS.ASPHALT,LAND_SURFACE_IDS.CONCRETE,LAND_SURFACE_IDS.PAVERS,LAND_SURFACE_IDS.GRAVEL,LAND_SURFACE_IDS.HARDSCAPE]);
 const BLOCKED_USES = new Set(['AGRICULTURE', 'AIRPORT', 'PARKING', 'SPORT']);
 const FURNITURE_SIZE: Readonly<Record<FurnitureKind, readonly [number, number, number]>> = {
   fence:[1.05,.1,1.7], wood_fence:[1.14,.1,1.7], stump:[.42,.64,.66], boulder:[.55,1.35,1.1],
@@ -519,7 +522,8 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   };
   const tree = (id: string, point: MapPoint, variant: NonNullable<StreetTree['variant']>, origin: Origin,
     source?: StreetDressingFeature, separation = origin === 'mapped' ? 1 : 4): void => {
-    if (trees.length >= STREET_DRESSING_LIMITS.trees || ids.has(id) || origin==='inferred'&&paved(point)) return;
+    if (trees.length >= STREET_DRESSING_LIMITS.trees || ids.has(id) ||
+      origin==='inferred'&&(paved(point)||options.vegetationObserved?.(...point))) return;
     const seed = buildingSeed(id), variation = random(buildingSeed(id + '/size'));
     let height = variant === 'scrub' ? .9 + variation * 1.6 : variant === 'orchard' ? 2.8 + variation * 1.3 : 4.8 + variation * 3.2;
     if (variant === 'woodland' || variant === 'conifer') {
@@ -593,8 +597,10 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     return result;
   }
 
+  const crownSize = (feature:StreetDressingFeature):number=>(feature.heightMeters??0)*(feature.radiusMeters??0);
   for (const feature of [...(options.features ?? [])].slice(0, STREET_DRESSING_LIMITS.sourceFeatures)
-    .sort((a, b) => a.id.localeCompare(b.id))) {
+    .sort((a,b)=>Number(!!a.surveyed)-Number(!!b.surveyed)||
+      (a.surveyed&&b.surveyed ? crownSize(b)-crownSize(a) : 0)||a.id.localeCompare(b.id))) {
     if (!feature.id || feature.id.length > 112 || !feature.coordinates.length
       || feature.coordinates.length > STREET_DRESSING_LIMITS.sourcePathPoints
       || feature.coordinates.some(point => point.length !== 2 || !point.every(Number.isFinite))) continue;
@@ -604,7 +610,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     if (feature.kind !== 'tree_row' && !boundary) {
       const first = feature.coordinates[0]!;
       const point: MapPoint = [near(first[0]), first[1]];
-      if (feature.kind === 'tree') tree(sourceId, point, 'street', 'mapped', feature);
+      if (feature.kind === 'tree') tree(sourceId, point, feature.variant??'street', 'mapped', feature,feature.surveyed?1.8:1);
       else if (feature.kind === 'lamp') lamp(sourceId, point, bearing, 'mapped');
       else if (FURNITURE_KINDS.includes(feature.kind)) furnish(sourceId, feature.kind==='bus_stop'?busPosition(point):point, feature.kind, bearing, feature);
       continue;

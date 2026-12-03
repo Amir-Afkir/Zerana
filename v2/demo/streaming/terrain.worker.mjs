@@ -76,7 +76,7 @@ function publishScenerySlice(){
     if(task.context===undefined)task.context=hydroSource.sceneryContext(task.job);
     const context=task.context;
     if(context){
-      const {source,profile,bridges,sectors}=context;
+      const {source,profile,bridges,sectors,landscape}=context;
       while(task.index<sectors.length){
         const {key,revision,elevation,tile}=sectors[task.index++];
         const previous=publishedScenery.get(key);
@@ -88,7 +88,7 @@ function publishScenerySlice(){
         try{
           task.bridgeProfiles??=bridges();
           if(!task.parentRelief.has(elevation.tile))task.parentRelief.set(elevation.tile,buildReliefPreview(source,[elevation]));
-          packets=buildSceneryPreview({tiles:[decoded],source,revision,profile,bridgeProfiles:task.bridgeProfiles,
+          packets=buildSceneryPreview({tiles:[decoded],source,revision,profile,landscape,bridgeProfiles:task.bridgeProfiles,
             relief:task.parentRelief.get(elevation.tile)});
         }catch{/* The base relief stays visible if this sector cannot be built. */}
         completed={key,revision};

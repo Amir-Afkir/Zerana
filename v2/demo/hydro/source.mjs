@@ -34,6 +34,7 @@ import { cutShore, mappedBanks, shoreFace } from './shore-mesh.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
+import { LANDSCAPE_SURVEY_CREDIT, loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
 import { buildBridgeProfiles } from '../../src/generation/bridges/profiles.ts';
 import { attachBridgeRamps } from '../../src/generation/bridges/ramps.ts';
 import { prepareBridgeMeshes } from '../../src/generation/bridges/mesh.ts';
@@ -141,6 +142,7 @@ export class HydroSource {
     const {level:z,x,y}=regionId;
     const hit=this.regions.get(cacheKey);
     if(hit){onRelief?.(hit.relief);return hit;}
+    const landscapeTask=includeBuildings ? loadLandscapeSurvey({z,x,y}) : null;
     const context=planRoadTiles([regionId],z);
     const controller=new AbortController(),providerSignal=AbortSignal.any([signal,controller.signal]);
     const vectors=(async()=>{
@@ -234,9 +236,11 @@ export class HydroSource {
       ring.every(([u,v])=>u*scale>=x&&u*scale<=x+1&&v*scale>=y&&v*scale<=y+1))):[];
     const inferredBytes=inferred.reduce((sum,area)=>sum+128+area.rings.reduce((bytes,ring)=>bytes+ring.length*48,0),0);
     const keepInferred=estimate+buildingsBytes+inferredBytes<=WATER_LIMITS.regionBytes;
+    const landscape=await landscapeTask;
     const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
-      buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,inferredGround:keepInferred?inferred:[],
-      attributions:[...raw.attributions,data.attribution,...bridgeAttributions],estimatedBytes:estimate+buildingsBytes+(keepInferred?inferredBytes:0)};
+      buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
+      attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[LANDSCAPE_SURVEY_CREDIT]:[])],
+      estimatedBytes:estimate+buildingsBytes+(keepInferred?inferredBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
   }
@@ -266,10 +270,11 @@ export class HydroSource {
         return Math.floor(tile.x/scale)===x&&Math.floor(tile.y/scale)===y;
       });
       if(!vector||!elevation)return [];
-      const revision=`${vector}/${elevation.sha256}`;
+      const surveyRevision=region.landscape?.intersects({level:tile.z,x:tile.x,y:tile.y}) ? `/${region.landscape.revision}` : '';
+      const revision=`${vector}/${elevation.sha256}${surveyRevision}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
-    return {source:region.raw,attributions:region.attributions,profile:region.profile,
+    return {source:region.raw,attributions:region.attributions,profile:region.profile,landscape:region.landscape,
       bridges:()=>this.previewBridges(region,()=>tiles.map(tile=>readTile(sourceTileKey(tile)))),sectors};
   }
   previewBridges(region,readTiles){
@@ -398,7 +403,9 @@ export class HydroSource {
     const environmentCell=clipEnvironmentCell([owner],job.id);
     const environment=buildEnvironmentPacket([owner],packet,environmentCell);
     const bridgeState=r.bridgeProfiles.map(p=>[p.key,p.structuralStyle,job.bridgeOpen===true&&['lift','bascule'].includes(p.structuralStyle)]);
-    const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,BRIDGE_VERSION,r.revision,job.id,job.subdivisions,bridgeState]);abort(signal);
+    const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
+    const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,BRIDGE_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
+      landscape?.revision??null]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){
@@ -427,11 +434,13 @@ export class HydroSource {
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
     const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[])];
     const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,
-      r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'));
+      r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'),landscape?.surfaces);
+    const landscapeFeatures=landscape?.featuresAt(job.id)??[];
     const buildDressing=roads=>{
       if(job.visuals)try{
         return realStreetDressing(ground,buildings,{environment:environmentCell,landCover,coverAreas,
-        features:[...r.dressingFeatures,...(regional?.features||[])],roadGraph:r.graph,
+        features:[...r.dressingFeatures,...(regional?.features||[]),...landscapeFeatures],roadGraph:r.graph,
+        vegetationObserved:landscape?.vegetationObserved,
         exclusions:[roads,water]});
       }catch{/* An optional dressing budget must not replace valid ground. */}
       return null;

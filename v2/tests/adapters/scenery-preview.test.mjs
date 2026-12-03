@@ -68,6 +68,19 @@ test('sectors without DEM and tunnels without supported profiles emit no route',
   assert.deepEqual(buildSceneryPreview({tiles:[tunnel],relief,revision:'fixture'}),[]);
 });
 
+test('distant measured trees are visible over gardens outside mapped woodland', () => {
+  const garden={...tile,environment:canonicalizeEnvironmentTile({providerId:'fixture',version:'1',digest:'0'.repeat(64),z,x,y,
+    layers:[{name:'landuse',extent,state:'present',features:[feature('landuse',rectangle(0,0,extent,extent),{class:'grass'})]}]})};
+  const crown={id:'measured',kind:'tree',coordinates:[ll([.75,.65])],heightMeters:14,radiusMeters:5};
+  const landscape={intersects:()=>true,surfaces:()=>0,vegetationObserved:()=>true,featuresAt:()=>[crown]};
+  const [unobserved]=buildSceneryPreview({tiles:[garden],relief,revision:'fixture'});
+  const [observed]=buildSceneryPreview({tiles:[garden],relief,revision:'fixture',landscape});
+  assert.ok(!unobserved.layers.some(layer=>layer.kind==='trees'));
+  const trees=observed.layers.find(layer=>layer.kind==='trees');
+  assert.equal(trees.positions.length,60);
+  assert.ok(trees.uvs.every((value,i)=>Math.abs(value-[.75,.65][i%2])<1e-6));
+});
+
 test('district horizon continues the ground, roads and settled vegetation between sectors', () => {
   const id=new MercatorCellScheme().getCellAt(geodeticDegrees(1.949214,47.932406,0),DISTRICT_SCENERY_LEVEL);
   const west=buildDistrictScenery(id),east=buildDistrictScenery(cellId(id.level,id.x+1,id.y));

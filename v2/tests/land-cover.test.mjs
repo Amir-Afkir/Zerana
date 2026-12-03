@@ -80,6 +80,14 @@ test('explicit materials and gardens interrupt general surfaces while estimates 
   assert.equal(material(texture,51,26),S.GRASS);
   assert.equal(material(texture,39,37),S.UNKNOWN);
   assert.equal(material(texture,61,22),S.PAVERS);
+
+  const surveyed=buildLandCover(environment,id,[plaza,garden],[inferred],[],undefined,()=>S.HARDSCAPE);
+  assert.equal(material(surveyed,4,56),S.GRAVEL);
+  assert.equal(material(surveyed,50,56),S.HARDSCAPE);
+  assert.equal(material(surveyed,50,41),S.CONCRETE);
+  assert.equal(material(surveyed,51,26),S.GRASS);
+  assert.equal(material(surveyed,39,37),S.UNKNOWN);
+  assert.equal(material(surveyed,61,22),S.HARDSCAPE);
 });
 
 test('sand near a mapped bank gets a damp finish across a cell boundary',()=>{

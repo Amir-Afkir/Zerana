@@ -288,6 +288,7 @@ export class DistrictDetails {
       stairs: detail.building?.doors.reduce((count,door)=>count+Math.max(0,door.storeys-1),0) || 0,
       gardenWalls:detail.building?.gardenWalls.length || 0,
       trees: detail.trees?.trees.length || 0,
+      surveyedTrees: detail.trees?.trees.filter(tree=>tree.id.startsWith('mapped/tree/ign-crown/')).length??0,
       forestFerns: detail.trees?.ferns.length || 0,
       streetLamps: detail.trees?.lamps.length || 0, streetFurniture:detail.trees?.furnishings?.length || 0,
       collidable: detail.hasWalls === true,

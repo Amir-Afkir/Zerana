@@ -51,6 +51,12 @@ test('hydro adapter: a complete ground/water/collider cohort is constructed befo
  assert.equal(b.water.terrainSourceId,b.packet.sourceId);assert.equal(b.water.renderLiftMeters,0);assert.ok(packetBytes(b)<=1048576);
  assert.ok(b.rawHeightsMeters.every(h=>h===10));assert.ok(b.packet.heightsMeters.every(h=>Math.abs(h-9.4)<1e-12));
  const snapshot=new TriangleIndex(b.packet.positions,b.packet.indices).snapshot();assert.deepEqual(snapshot,b.collider);
+ const materialIds=b.landCover.materialIds.slice();
+ materialIds[0]=LAND_SURFACE_IDS.HARDSCAPE;
+ const surveyed={...b,landCover:{...b.landCover,materialIds}};
+ validatePacket(surveyed,job());
+ materialIds[0]=255;
+ assert.throws(()=>validatePacket(surveyed,job()),/INVALID_STREAM_LAND_COVER/);
 });
 test('hydro adapter: adjacent cells and recycling share the source and water revision with no HTTP',async()=>{
  const f=fixture();let attempts=0;const a=await build(f,3,signal(),()=>attempts++),b=await build(f,4,signal(),()=>attempts++),c=await build(f,3,signal(),()=>attempts++);

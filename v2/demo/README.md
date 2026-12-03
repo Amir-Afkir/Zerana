@@ -73,6 +73,10 @@ Les toits relevés à Semoy utilisent les [contours BD TOPO](https://geoservices
 
 Le script `v2/scripts/fit-roof-survey.py` reconstruit le catalogue à partir de la couche WFS `BDTOPO_V3:batiment` et des rasters `IGNF_LIDAR-HD_MNS_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93` et `IGNF_LIDAR-HD_MNT_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93`. L’extrait BD TOPO couvre `1.945,47.929,1.955,47.936` en CRS84. Les deux rasters couvrent `621180,6759230,622050,6760090` en Lambert-93 à 50 cm.
 
+Le catalogue de paysage de Semoy estime la hauteur et l’envergure des arbres et arbustes à partir de la [carte de classes LiDAR HD](https://www.data.gouv.fr/datasets/carte-de-classe-lidar-hd) et des modèles d’altitude IGN. Les haies viennent de la BD TOPO et les surfaces sont affinées avec [CoSIA](https://geoservices.ign.fr/cosia). Les données IGN sont diffusées sous Licence Ouverte 2.0.
+
+Pour régénérer ce catalogue, passe au script `v2/scripts/fit-landscape-survey.py` les rasters MNS et MNT ci-dessus, puis la carte `IGNF_LIDAR-HD_CLASS` (style `cartes-classes`) et la carte `IGNF_COSIA_2021-2023` (style `normal`) sur le même cadre Lambert-93. Termine avec l’extrait GeoJSON WFS `BDTOPO_V3:haie` en CRS84 et le chemin `v2/demo/regional/catalog/semoy-landscape.json`.
+
 | Mode | Comportement |
 | --- | --- |
 | `source=district` | Quartier procédural hors ligne, avec façades, arbres et collisions des murs. Démarrage par défaut en l’absence de token. |

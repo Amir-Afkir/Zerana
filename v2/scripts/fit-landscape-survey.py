@@ -1,0 +1,197 @@
+"""Compile an IGN LiDAR / CoSIA excerpt into ground classes and vegetation.
+
+Run with the MNS, MNT, LiDAR class GeoTIFF, CoSIA PNG from the same WMS
+request grid, and the BD TOPO hedge GeoJSON. Requires numpy, scipy,
+rasterio, pyproj and shapely. The game receives only the compact result.
+"""
+import argparse
+import base64
+import json
+import math
+import struct
+import warnings
+from collections import Counter
+from itertools import groupby
+from pathlib import Path
+
+import numpy as np
+import rasterio
+from pyproj import Transformer
+from rasterio.errors import NotGeoreferencedWarning
+from scipy import ndimage
+from scipy.spatial import cKDTree
+from shapely import contains_xy, transform
+from shapely.geometry import box, shape
+from shapely.ops import unary_union
+
+
+CLASSES = ['UNKNOWN','HARDSCAPE','GRAVEL','DIRT','WOOD','SCRUB','GRASS','CROPS','VINEYARD','SNOW']
+# CoSIA WMS legend in the order of its swatches. Hydrography and roofs keep
+# their own sources. A non-permeable surface gives a hardscape material.
+COSIA = [((206,112,121),0), ((152,119,82),2), ((166,170,183),1), ((98,208,255),0),
+         ((187,176,150),3), ((51,117,161),0), ((233,239,254),9), ((18,100,33),4),
+         ((76,145,41),4), ((181,195,53),5), ((176,130,144),8), ((140,215,106),6),
+         ((222,207,85),7), ((208,163,73),3), ((185,226,212),0), ((223,139,82),5), ((34,34,34),0)]
+
+
+def load_cosia(path, grid):
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', NotGeoreferencedWarning)
+        with rasterio.open(path) as image:
+            if image.shape != grid:
+                raise ValueError('CoSIA and LiDAR crops must have the same dimensions')
+            rgba = image.read((1,2,3,4)).transpose(1,2,0)
+    rgb = rgba[:,:,:3].astype(np.int32)
+    best = np.full(grid, 1_000_000, dtype=np.int32)
+    second = best.copy()
+    label = np.zeros(grid, dtype=np.uint8)
+    for index,(color,_material) in enumerate(COSIA):
+        error = np.sum((rgb-color)**2, axis=2, dtype=np.int32)
+        nearer = error < best
+        second = np.where(nearer,best,np.minimum(second,error))
+        np.minimum(best,error,out=best)
+        label[nearer] = index
+    good = (best < 625) & (second-best > 72) & (rgba[:,:,3] >= 240)
+    return np.where(good,np.array([value for _,value in COSIA],dtype=np.uint8)[label],0), good & (label==7)
+
+
+def hedgerows(path, extent):
+    entries = json.loads(path.read_text())['features']
+    for feature in sorted(entries,key=lambda item:item['properties']['cleabs']):
+        geometry = shape(feature['geometry']).intersection(extent)
+        lines = list(geometry.geoms) if hasattr(geometry,'geoms') else [geometry]
+        for index,line in enumerate(lines):
+            if line.geom_type != 'LineString' or line.length < .00004:
+                continue
+            data = feature['properties']
+            coordinates = [[round(lon*1e6),round(lat*1e6)] for lon,lat,*_ in line.coords]
+            height = data.get('hauteur') or 1.65
+            width = data.get('largeur') or 1.15
+            yield [f"{data['cleabs']}/{index}", coordinates, round(min(4,height),2), round(min(4,width)*.5,2)]
+
+
+def crowns(mask, heights, pines, affine, to_lon_lat, shrub):
+    components, _ = ndimage.label(mask, structure=np.ones((3,3),dtype=np.uint8))
+    smooth = ndimage.gaussian_filter(np.where(mask,heights,0),1) / np.maximum(.25,ndimage.gaussian_filter(mask.astype(np.float32),1))
+    peaks = mask & (smooth == ndimage.maximum_filter(smooth, size=7 if shrub else 11))
+    for component,window in enumerate(ndimage.find_objects(components),1):
+        if window is None:
+            continue
+        rows,cols = np.nonzero(components[window] == component)
+        if rows.size < (8 if shrub else 12):
+            continue
+        points = np.column_stack((rows+window[0].start, cols+window[1].start))
+        positions = points[peaks[points[:,0],points[:,1]]]
+        if not len(positions):
+            positions = points[[np.argmax(smooth[points[:,0],points[:,1]])]]
+        ranked = sorted(positions, key=lambda p:(-smooth[p[0],p[1]],p[0],p[1]))
+        seeds = []
+        for seed in ranked:
+            height = smooth[tuple(seed)]
+            distance = (2.65 if shrub else np.clip(1.75+.3*height,3.8,8.5)) / affine.a
+            if all(np.dot(seed-other,seed-other) >= distance*distance for other in seeds):
+                seeds.append(seed)
+        membership = cKDTree(seeds).query(points)[1]
+        for i,peak in enumerate(seeds):
+            patch = points[membership==i]
+            if len(patch) < (7 if shrub else 10):
+                continue
+            pr,pc = patch.T
+            height = float(np.quantile(heights[pr,pc],.92))
+            radius = float(np.clip(np.sqrt(len(patch)*affine.a**2/np.pi),.4,8.9))
+            if shrub or len(seeds)==1:
+                # Centre a standalone crown; keep a measured high point in a
+                # group so a long canopy does not move onto a neighbour's plot.
+                center = np.average(patch,axis=0,weights=np.maximum(.4,smooth[pr,pc]))
+                peak = patch[np.argmin(np.sum((patch-center)**2,axis=1))]
+            row,col = peak
+            x,y = affine * (col+.5,row+.5)
+            lon,lat = to_lon_lat(x,y)
+            species = 2 if shrub else 1 if np.mean(pines[pr,pc]) > .58 else 0
+            yield [round(lon*1e6),round(lat*1e6),round(height,2),round(radius,2),species]
+
+
+def mercator_grid(ground, seen, dataset):
+    west,south,east,north = Transformer.from_crs('EPSG:2154','EPSG:3857',always_xy=True).transform_bounds(*dataset.bounds)
+    width,height = int(np.ceil((east-west)/2.25)),int(np.ceil((north-south)/2.25))
+    rows,cols = np.indices((height,width),dtype=np.float64)
+    x = west+(cols+.5)*(east-west)/width
+    y = north-(rows+.5)*(north-south)/height
+    x,y = Transformer.from_crs('EPSG:3857','EPSG:2154',always_xy=True).transform(x,y)
+    cols,rows = (x-dataset.bounds.left)/dataset.res[0],(dataset.bounds.top-y)/dataset.res[1]
+    inside = (rows>=0) & (rows<dataset.height) & (cols>=0) & (cols<dataset.width)
+    col,row = np.clip(cols,0,dataset.width-1).astype(int),np.clip(rows,0,dataset.height-1).astype(int)
+    sampled = np.where(inside,ground[row,col]+seen[row,col]*128,0).astype(np.uint8)
+    pairs = bytearray()
+    for code,run in groupby(sampled.ravel()):
+        length = sum(1 for _ in run)
+        while length > 256:
+            pairs.extend((255,code));length-=256
+        pairs.extend((length-1,code))
+    diameter = 2*np.pi*6378137
+    return dict(bounds=[.5+west/diameter,.5-north/diameter,.5+east/diameter,.5-south/diameter],
+                width=width,height=height,runs=base64.b64encode(pairs).decode('ascii'))
+
+
+def thin_crowns(plants):
+    # Lower clumps are represented once at the scale of the shrub model.
+    # Prefer the largest observed volume among detections of the same clump.
+    ordered = sorted(plants,key=lambda p:(p[4]==2,-p[3]*p[3]*p[2],p[0],p[1]))
+    bins = {}
+    kept = []
+    for plant in ordered:
+        lon,lat,height,radius,kind = plant
+        x,y = lon*.1112*math.cos(math.radians(lat/1e6)),lat*.1112
+        ix,iy = math.floor(x/4),math.floor(y/4)
+        separation = 3.2 if kind==2 else min(2.35,.9+radius*.48)
+        neighbours = [item for dx in [-1,0,1] for dy in [-1,0,1] for item in bins.get((ix+dx,iy+dy),[])]
+        if any((u-x)**2+(v-y)**2 < (separation if shrub==(kind==2) else 1.25)**2 for u,v,shrub in neighbours):
+            continue
+        bins.setdefault((ix,iy),[]).append((x,y,kind==2))
+        kept.append(plant)
+    return sorted(kept)
+
+
+def pack_crowns(plants):
+    lon0 = min((plant[0] for plant in plants),default=0)
+    lat0 = min((plant[1] for plant in plants),default=0)
+    points = bytearray()
+    for lon,lat,height,radius,variant in plants:
+        points.extend(struct.pack('<HHHBB',lon-lon0,lat-lat0,round(height*10),round(radius*20),variant))
+    return dict(plantOrigin=[lon0,lat0],plants=base64.b64encode(points).decode('ascii'))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ['surface','terrain','classes','cosia','hedges','out']:
+        parser.add_argument(name,type=Path)
+    args = parser.parse_args()
+    latlon = Transformer.from_crs('EPSG:2154','EPSG:4326',always_xy=True).transform
+    lambert = Transformer.from_crs('EPSG:4326','EPSG:2154',always_xy=True)
+    with rasterio.open(args.surface) as surface,rasterio.open(args.terrain) as terrain,rasterio.open(args.classes) as labels:
+        if any((frame.transform,frame.shape)!=(surface.transform,surface.shape) for frame in [terrain,labels]):
+            raise ValueError('LiDAR rasters must share the same Lambert-93 grid')
+        above,below = surface.read(1),terrain.read(1)
+        rgb = labels.read((1,2,3,4))
+        seen = (rgb[3]==255) & (above>0) & (below>0)
+        height = np.where(seen,np.maximum(0,above-below),0)
+        green = (rgb[0]==70) & (rgb[1]==150) & (rgb[2]==60) & seen
+        tree_mask = green & (height>=3) & (height<=44)
+        shrub_mask = green & (height>=.85) & (height<3) & (ndimage.distance_transform_edt(~tree_mask)*surface.res[0]>.75)
+        ground,pines = load_cosia(args.cosia,surface.shape)
+        west,south,east,north = lambert.transform_bounds(*surface.bounds,direction='INVERSE')
+        hedges = list(hedgerows(args.hedges,box(west,south,east,north)))
+        axes = [shape({'type':'LineString','coordinates':[(x/1e6,y/1e6) for x,y in coordinates]}) for _,coordinates,_,_ in hedges]
+        protected = unary_union([transform(axis,lambert.transform,interleaved=False).buffer(1.8) for axis in axes])
+        plants = list(crowns(tree_mask,height,pines,surface.transform,latlon,False))
+        plants.extend(plant for plant in crowns(shrub_mask,height,pines,surface.transform,latlon,True)
+                      if not contains_xy(protected,*lambert.transform(plant[0]/1e6,plant[1]/1e6)))
+        plants = thin_crowns(plants)
+        mask = mercator_grid(ground,seen,surface)
+    data = dict(version=1,classes=CLASSES,hedges=hedges,**mask,**pack_crowns(plants))
+    args.out.write_text(json.dumps(data,separators=(',',':'))+'\n')
+    print(dict(Counter(row[4] for row in plants)),len(hedges),'hedge lines',mask['width'],mask['height'],args.out.stat().st_size,'bytes')
+
+
+if __name__ == '__main__':
+    main()

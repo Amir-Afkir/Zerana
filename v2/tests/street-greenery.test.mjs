@@ -131,6 +131,20 @@ test('real furniture and observed tree rows preserve a single owner across the c
   assert.deepEqual(realStreetDressing(east, null, { features: features.toReversed() }), right);
 });
 
+test('surveyed crowns supplement mapped trees and replace estimated forest cover', () => {
+  const terrain=buildTerrainCell(cellId(18,fixtureTile.x,fixtureTile.y),sampler,16);
+  const wood=environmentLayer('landuse','wood',square(0,0,4096));
+  const environment=clipEnvironmentCell([canonicalizeEnvironmentTile({...fixtureTile,layers:[wood]})],terrain.id);
+  const point=(x,y)=>[(terrain.id.x+x)/2**terrain.id.level,(terrain.id.y+y)/2**terrain.id.level];
+  const mapped={id:'mapped',kind:'tree',coordinates:[point(.25,.25)],heightMeters:9,radiusMeters:2};
+  const survey={id:'survey',kind:'tree',coordinates:[point(.75,.75)],heightMeters:12,radiusMeters:3,surveyed:true,variant:'conifer'};
+  const duplicate={...survey,id:'duplicate',coordinates:mapped.coordinates};
+  const {trees}=realStreetDressing(terrain,null,{features:[survey,duplicate,mapped],environment,vegetationObserved:()=>true});
+  assert.deepEqual(trees.map(tree=>[tree.id,tree.variant,tree.heightMeters]),[
+    ['mapped/tree/mapped','street',9],['mapped/tree/survey','conifer',12],
+  ]);
+});
+
 test('football goals face each other on the shared pitch baseline across cells', () => {
   const land=environmentLayer('landuse','pitch', [[535,880],[3550,880],[3550,2790],[535,2790]]);
   land.features[0].attributes=normalizeMapboxEnvironment('landuse',{class:'pitch',sport:'soccer',surface:'grass'});

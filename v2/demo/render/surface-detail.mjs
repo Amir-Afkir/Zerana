@@ -97,7 +97,7 @@ const COVER_GROUND = /* glsl */`
     if (!wetSand && coverId!=${id('BEACH')}) tint *= vec3(1.1,1.,.90)*(1.+.10*dryRipples);
     coverRoughness = wetSand ? .71 : .97;
     relief = wetSand ? .004 : .008;
-  } else if (coverId == ${id('ASPHALT')}) {
+  } else if (coverId == ${id('ASPHALT')} || coverId == ${id('HARDSCAPE')}) {
     tint = vec3(1.0 + .11 * macroGrain + .29 * microGrain);
     coverRoughness = .86;
     relief = .012;
@@ -277,7 +277,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     ` : `
       float mapped=floor(texture2D(zeranaCoverIds,vZeranaTileUv).r*255.+.5);
       scanPeriod=2.;
-      if(mapped==${id('ASPHALT')}){scanPeriod=4.;}
+      if(mapped==${id('ASPHALT')}||mapped==${id('HARDSCAPE')}){scanPeriod=4.;}
       else if(mapped==${id('CONCRETE')})scanLayer=${SCAN.concrete}.;
       else if(mapped==${id('PAVERS')})scanLayer=${SCAN.pavers}.;
       else if(mapped==${id('SNOW')})scanLayer=biomeScansReady>0.?${SCAN.snow}.:-1.;
@@ -306,7 +306,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const roadOffset=road ? new THREE.Vector3(
     wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v11/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v12/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);

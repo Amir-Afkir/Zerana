@@ -12,6 +12,8 @@ import { streamCellKey, STREAM_LIMITS } from '../../src/streaming/selection.ts';
 import { buildingPacketBytes, validateBuildingPacket } from '../../src/generation/buildings/model.ts';
 import { streetDressingPacketBytes,validateStreetDressingPacket } from '../../src/generation/dressing/street-greenery.ts';
 
+const MAX_LAND_SURFACE_ID=Math.max(...Object.values(LAND_SURFACE_IDS));
+
 export function packetCacheKey(job) {
   // Every change of formula/format/source/LOD creates a separate namespace.
   return `stream-packet-v3-bvh/WGS84-ECEF/terrain-v1/${job.source}/${job.profile}/` +
@@ -91,7 +93,7 @@ export function validatePacket(bundle, job) {
     if(job.source!=='mapbox'||cover.cellKey!==streamCellKey(p.id)||cover.size!==LAND_COVER_SIZE||
       !(cover.rgba instanceof Uint8Array)||cover.rgba.length!==LAND_COVER_SIZE**2*4||
       (cover.materialIds!==undefined&&(!(cover.materialIds instanceof Uint8Array)||
-        cover.materialIds.length!==LAND_COVER_SIZE**2||cover.materialIds.some(value=>value>LAND_SURFACE_IDS.FIELD_LINE)))||
+        cover.materialIds.length!==LAND_COVER_SIZE**2||cover.materialIds.some(value=>value>MAX_LAND_SURFACE_ID)))||
       cover.rgba.some((value,index)=>index%4===3&&value!==255))throw new Error('INVALID_STREAM_LAND_COVER');
     if (cover.sportCourts) {
       const {mask,layouts}=cover.sportCourts, stride=SPORT_COURTS.valuesPerCourt;

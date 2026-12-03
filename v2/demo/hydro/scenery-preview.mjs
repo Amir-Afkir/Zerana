@@ -430,14 +430,23 @@ function treeSilhouette(trees,uv,[x,y,z],seed,plant){
   }
 }
 
-function treeLayer(frame, cover) {
-  if (!cover || !cover.materialIds.includes(LAND_SURFACE_IDS.WOOD)) return null;
+function treeLayer(frame, cover, landscape) {
   const trees = layerBuilder('trees'), grid = 14;
+  const measured=landscape?.featuresAt(frame.id).filter(plant=>plant.kind==='tree'&&plant.variant!=='scrub')??[];
+  measured.sort((a,b)=>b.radiusMeters*b.heightMeters-a.radiusMeters*a.heightMeters||a.id.localeCompare(b.id));
+  for(const plant of measured){
+    if(!trees.room(20))return trees.finish();
+    const uv=frame.toUV(...plant.coordinates[0]);
+    const ground=frame.sample(uv);
+    if(ground)treeSilhouette(trees,uv,ground,buildingSeed(`mapped/tree/${plant.id}`),plant);
+  }
+  if (!cover || !cover.materialIds.includes(LAND_SURFACE_IDS.WOOD)) return trees.finish();
   for (let y = 0; y < grid; y++) for (let x = 0; x < grid; x++) {
     if (!trees.room(20)) return trees.finish();
     const id = buildingSeed(`${frame.id.x}/${frame.id.y}/${x}/${y}`);
     const uv = [(x+.17+(id&255)/420)/grid,(y+.17+(id>>>8&255)/420)/grid];
     if (coverClass(cover,uv)!==LAND_SURFACE_IDS.WOOD || (id>>>16&255)<40) continue;
+    if (landscape?.vegetationObserved(...frame.geographic(uv)))continue;
     const ground = frame.sample(uv);
     if (!ground) continue;
     treeSilhouette(trees,uv,ground,id);
@@ -446,16 +455,17 @@ function treeLayer(frame, cover) {
 }
 
 /** Bounded, render-only geometry reusing the vector mosaic and drawn DEM. */
-export function buildSceneryPreview({ tiles = [], relief = [], source, revision, profile, bridgeProfiles = [] }) {
+export function buildSceneryPreview({ tiles = [], relief = [], source, revision, profile, landscape, bridgeProfiles = [] }) {
   const packets = [];
   for (const tile of tiles.slice(0,MAX_SECTORS)) {
     const id = cellId(tile.z,tile.x,tile.y), frame = sectorFrame(id,relief,source);
     if (!frame) continue;
     const environment = tile.environment && clipEnvironmentCell([tile.environment],id);
     const footprints = tile.buildings??[];
-    const cover = urbanGround(frame,environment ? buildLandCover(environment,id) : null,footprints);
+    const survey=landscape?.intersects(id)?landscape:null;
+    const cover = urbanGround(frame,environment ? buildLandCover(environment,id,[],[],[],undefined,survey?.surfaces) : null,footprints);
     const layers = [cover&&groundCover(frame,cover),roadLayer(frame,tile,bridgeProfiles,cover),waterLayer(frame,profile),
-      buildingLayer(frame,footprints,profile?.footprints),treeLayer(frame,cover)].filter(Boolean);
+      buildingLayer(frame,footprints,profile?.footprints),treeLayer(frame,cover,survey)].filter(Boolean);
     if (layers.length) packets.push({ id, revision: tile.sceneryRevision??revision, anchor: frame.anchor, layers });
   }
   return packets;

@@ -10,12 +10,12 @@ import type { EnvironmentCell } from './kernel.js';
 import type { SurfaceCover } from './model.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v5';
+export const LAND_COVER_VERSION = 'land-cover-materials-v6';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,
-  VINEYARD:16, ORCHARD:17, BEACH:18, DUNE:19, SNOW:20, FOOTBALL:21, BASKETBALL:22, FIELD_LINE:23,
-} as const satisfies Record<SurfaceCover | 'WETLAND' | 'WATER' | 'WET_SAND' | 'VINEYARD' | 'ORCHARD' | 'BEACH' | 'DUNE' | 'FOOTBALL' | 'BASKETBALL' | 'FIELD_LINE', number>);
+  VINEYARD:16, ORCHARD:17, BEACH:18, DUNE:19, SNOW:20, FOOTBALL:21, BASKETBALL:22, FIELD_LINE:23, HARDSCAPE:24,
+} as const satisfies Record<SurfaceCover | 'WETLAND' | 'WATER' | 'WET_SAND' | 'VINEYARD' | 'ORCHARD' | 'BEACH' | 'DUNE' | 'FOOTBALL' | 'BASKETBALL' | 'FIELD_LINE' | 'HARDSCAPE', number>);
 const MAX_INTERSECTIONS = 65536;
 const MAX_SHORE_CHECKS = 65536;
 const DAMP_SAND_METERS = 2;
@@ -25,6 +25,7 @@ const COLORS = [
   [91, 112, 92], [69, 100, 111],
   [101, 101, 97], [177, 172, 159], [171, 156, 138], [162, 152, 131], [142, 114, 86], [161, 139, 104],
   [126,125,69], [144,147,81], [210,190,146], [201,157,101], [232,237,242], [91,134,74], [159,104,82], [220,218,195],
+  [140,138,130],
 ] as const;
 
 type Point = readonly [u: number, v: number];
@@ -97,7 +98,8 @@ function markDampSand(classes: Uint8Array, id: WorldCellId, water: readonly Hydr
 export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   regional: readonly LandCoverArea[] = [], inferred: readonly LandCoverArea[] = [],
   water: readonly HydroFootprint[] = [],
-  effectiveWater?: readonly Pick<WaterPrimitive, 'polygon' | 'bounds'>[]): LandCoverTexture | null {
+  effectiveWater?: readonly Pick<WaterPrimitive, 'polygon' | 'bounds'>[],
+  survey?: (u: number, v: number) => number): LandCoverTexture | null {
   const size=LAND_COVER_SIZE, scale=2**id.level, priorities=new Uint8Array(size*size);
   const classes=new Uint8Array(size*size);
   const courts: { rings:Polygon; bounds:readonly [number,number,number,number]; priority:number; layout:readonly number[] }[]=[];
@@ -198,6 +200,19 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   // At the same authority, a garden or small court can interrupt a wider plaza.
   const detailed=regional.map(area=>({area,size:outerArea(area)})).sort((a,b)=>a.size-b.size);
   for(const {area} of detailed)if(!cover(area,88))return null;
+  if(survey)for(let row=0;row<size;row++)for(let col=0;col<size;col++){
+    const at=(size-1-row)*size+col;
+    // Fine-grained classification refines broad zones. Tagged and surveyed
+    // polygons, their cutouts, and mapped water keep their existing priority.
+    if(priorities[at]!>=64 || priorities[at]===24 ||
+      classes[at]===LAND_SURFACE_IDS.FOOTBALL || classes[at]===LAND_SURFACE_IDS.BASKETBALL) continue;
+    const color=survey((id.x+(col+.5)/size)/scale,(id.y+(row+.5)/size)/scale);
+    if(Number.isInteger(color)&&color>0&&color<COLORS.length){
+      classes[at]=color;
+      priorities[at]=62;
+      painted=true;
+    }
+  }
   for(const area of inferred)if(!cover(area,1+LAND_SURFACE_IDS[area.cover]))break;
   if(!painted)return null;
   if(water.length&&(classes.includes(LAND_SURFACE_IDS.SAND)||classes.includes(LAND_SURFACE_IDS.BEACH)))markDampSand(classes,id,water);
