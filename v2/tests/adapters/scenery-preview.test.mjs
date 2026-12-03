@@ -10,6 +10,8 @@ import { DISTRICT_SCENERY_LEVEL } from '../../src/generation/buildings/synthetic
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 import { CANOPY_STRIDE, SECTOR_CANOPY_LIMIT } from '../../demo/hydro/canopy-preview.mjs';
+import { loadLandscapeSurvey } from '../../demo/regional/landscape-survey.mjs';
+import pasteur from '../../demo/regional/catalog/pasteur-landscape.json';
 
 const z = 16, scale = 2 ** z, x = 33196, y = 22545, extent = 4096;
 const ll = ([u,v]) => [(u+x)/scale,(v+y)/scale];
@@ -86,18 +88,42 @@ test('sectors without DEM and tunnels without supported profiles emit no route',
   assert.deepEqual(buildSceneryPreview({tiles:[tunnel],relief,revision:'fixture'}),[]);
 });
 
-test('distant measured trees are visible over gardens outside mapped woodland', () => {
+test('distant measured trees and shrubs retain garden placement without duplicating mapped trees', () => {
   const garden={...tile,environment:canonicalizeEnvironmentTile({providerId:'fixture',version:'1',digest:'0'.repeat(64),z,x,y,
     layers:[{name:'landuse',extent,state:'present',features:[feature('landuse',rectangle(0,0,extent,extent),{class:'grass'})]}]})};
   const crown={id:'measured',kind:'tree',coordinates:[ll([.75,.65])],heightMeters:14,radiusMeters:5};
   const landscape={intersects:()=>true,surfaces:()=>0,vegetationObserved:()=>true,featuresAt:()=>[crown]};
   const [unobserved]=buildSceneryPreview({tiles:[garden],relief,revision:'fixture'});
-  const [observed]=buildSceneryPreview({tiles:[garden],relief,revision:'fixture',landscape});
+  const shrub={...crown,id:'shrubs',variant:'scrub',coordinates:[ll([.4,.6])],heightMeters:2.5,radiusMeters:2};
+  const duplicate={...crown,id:'from-street-data'};
+  const survey={...landscape,featuresAt:()=>[crown,shrub]};
+  const [observed]=buildSceneryPreview({tiles:[{...garden,dressingFeatures:[duplicate]}],relief,revision:'fixture',landscape:survey});
   assert.ok(!unobserved.layers.some(layer=>layer.kind==='trees'));
   const trees=observed.layers.find(layer=>layer.kind==='trees');
-  assert.equal(trees.canopies.length,CANOPY_STRIDE);
-  assert.ok(trees.canopies.slice(3,5).every((value,i)=>Math.abs(value-[.75,.65][i])<1e-6));
-  assert.deepEqual(Array.from(trees.canopies.slice(5,7)),[14,5]);
+  assert.equal(trees.canopies.length,2*CANOPY_STRIDE);
+  const rows=[trees.canopies.slice(0,CANOPY_STRIDE),trees.canopies.slice(CANOPY_STRIDE)];
+  const [body]=rows.filter(row=>row[9]===0),[low]=rows.filter(row=>row[9]===3);
+  assert.ok(body.slice(3,5).every((value,i)=>Math.abs(value-[.75,.65][i])<1e-6));
+  assert.deepEqual(Array.from(body.slice(5,7)),[14,5]);
+  assert.deepEqual(Array.from(low.slice(5,7)),[2.5,2]);
+});
+
+test('Parc Pasteur shares one cached survey across source tiles without loading it beyond the park', async t => {
+  const fetch=t.mock.method(globalThis,'fetch',async url=>{
+    assert.ok(url.pathname.endsWith('/pasteur-landscape.json'));
+    return Response.json(pasteur);
+  });
+  assert.equal(loadLandscapeSurvey({z:16,x:33116,y:22815}),null);
+  const west=loadLandscapeSurvey({z:16,x:33115,y:22806});
+  const east=loadLandscapeSurvey({z:16,x:33116,y:22806});
+  assert.equal(west,east);
+  const landscape=await west;
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(landscape.revision,'ign-pasteur-landscape-v1');
+  const plants=[33115,33116].flatMap(x=>landscape.featuresAt({level:16,x,y:22806}));
+  assert.ok(plants.some(plant=>plant.heightMeters>20&&plant.radiusMeters>5));
+  assert.ok(plants.some(plant=>plant.variant==='scrub'));
+  assert.equal(new Set(plants.map(plant=>plant.id)).size,plants.length);
 });
 
 test('district horizon continues the ground, roads and settled vegetation between sectors', () => {

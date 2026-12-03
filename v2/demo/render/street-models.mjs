@@ -50,11 +50,14 @@ async function loadWoodlandCanopy(species,wind,canopies) {
   material.shadowSide=THREE.DoubleSide;
   // The sun's orthographic pass reads the same silhouette from its own angle.
   for (const pass of [material,depthMaterial]) {
-    pass.customProgramCacheKey=()=> 'zerana-woodland-canopy-v4';
+    pass.customProgramCacheKey=()=> 'zerana-woodland-canopy-v5';
     pass.onBeforeCompile=shader=>{
       shader.uniforms.streetWindTime=wind;
       shader.vertexShader='uniform float streetWindTime;\n'+shader.vertexShader;
       projectCanopyCard(shader,'vMapUv',foliageWind(.046));
+      shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+        diffuseColor*=sampleCanopy(map,vMapUv,dFdx(vMapUv),dFdy(vMapUv));
+      `);
     };
   }
   return {geometry,material,depthMaterial,sharedMap:canopies?map:null};

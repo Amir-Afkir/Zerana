@@ -429,12 +429,26 @@ function coverClass(cover, [u,v]) {
 function treeLayer(frame, cover, landscape, mappedTrees, environment) {
   const trees=canopyPreview();
   const measured=landscape?.featuresAt(frame.id)??[];
-  for (const plant of [...mappedTrees,...measured]) {
-    if (plant.kind!=='tree'||plant.variant==='scrub') continue;
-    const uv=frame.toUV(...plant.coordinates[0]);
-    if (cover&&coverClass(cover,uv)===LAND_SURFACE_IDS.WATER) continue;
+  const place=(plant,uv)=>{
+    if(uv.some(value=>value<0||value>=1)||cover&&coverClass(cover,uv)===LAND_SURFACE_IDS.WATER)return false;
+    const position=frame.sample(uv);
+    if(!position)return false;
     const tree=streetTreeShape(`mapped/tree/${plant.id}`,plant.variant??'street',1,plant);
-    trees.add(uv,frame.sample(uv),tree,true);
+    trees.add(uv,position,tree,true);
+    return true;
+  };
+  const mappedPositions=[];
+  for(const plant of mappedTrees){
+    if(plant.kind!=='tree'||plant.variant==='scrub')continue;
+    const uv=frame.toUV(...plant.coordinates[0]);
+    if(place(plant,uv))mappedPositions.push(uv);
+  }
+  for(const plant of measured){
+    if(plant.kind!=='tree')continue;
+    const [u,v]=frame.toUV(...plant.coordinates[0]);
+    const [mx,mz]=frame.metric;
+    if(mappedPositions.some(([x,z])=>Math.hypot((u-x)*mx,(v-z)*mz)<1.8))continue;
+    place(plant,[u,v]);
   }
   if (frame.id.level<16||!cover?.materialIds.includes(LAND_SURFACE_IDS.WOOD)) return trees.finish();
   const [west,north]=frame.geographic([0,0]),[east,south]=frame.geographic([1,1]);

@@ -12,7 +12,7 @@ function validPlacement(data) {
   for (let i=0;i<data.length;i+=CANOPY_STRIDE) {
     const [,,,u,v,height,radius,,tint,species]=data.subarray(i,i+CANOPY_STRIDE);
     if (u<0||u>1||v<0||v>1||height<.5||height>45||radius<=0||radius>10||
-        !Number.isInteger(tint)||tint<0||tint>4||!Number.isInteger(species)||species<0||species>2) return false;
+        !Number.isInteger(tint)||tint<0||tint>4||!Number.isInteger(species)||species<0||species>3) return false;
   }
   return true;
 }
@@ -29,12 +29,12 @@ export function distantCanopyMesh(data,material,atlases) {
     const [x,y,z,u,v,height,radius,bearing,tint,type]=data.subarray(i*CANOPY_STRIDE,(i+1)*CANOPY_STRIDE);
     transform.position.set(x,y,z);
     transform.rotation.y=bearing;
-    treeInstanceAppearance(transform.scale,color,radius,height,tint,type>0);
+    treeInstanceAppearance(transform.scale,color,radius,height,tint,type===1||type===2);
     transform.updateMatrix();
     mesh.setMatrixAt(i,transform.matrix);
     mesh.setColorAt(i,color);
     const pine=type===2;
-    newOwner.set([u,v,Number(pine)],i*3);
+    newOwner.set([u,v,type],i*3);
     pines ||= pine;
     oaks ||= !pine;
   }
@@ -44,38 +44,42 @@ export function distantCanopyMesh(data,material,atlases) {
   if (pines) atlases?.load('pine').catch(()=>{});
 
   const mask=material.onBeforeCompile;
-  material.customProgramCacheKey=()=> 'zerana-distant-canopy-v1';
+  material.customProgramCacheKey=()=> 'zerana-distant-canopy-v2';
   material.onBeforeCompile=shader=>{
     mask(shader);
     Object.assign(shader.uniforms,atlases?.uniforms??fallbackUniforms);
-    const varyings='varying vec2 canopyAtlasUv,canopyUv; varying float canopyPine,canopyOverhead;\n';
+    const varyings='varying vec2 canopyAtlasUv,canopyUv; varying float canopyType,canopyOverhead;\n';
     shader.vertexShader='attribute vec3 canopyOwner;\n'+varyings+shader.vertexShader
       .replace('vReliefUv = uv;','vReliefUv=canopyOwner.xy;');
-    projectCanopyCard(shader,'canopyAtlasUv','canopyUv=uv; canopyPine=canopyOwner.z; canopyOverhead=float(overhead);');
+    projectCanopyCard(shader,'canopyAtlasUv',`
+      canopyUv=uv; canopyType=canopyOwner.z; canopyOverhead=float(overhead);
+      if(canopyType>2.5&&!overhead)canopyAtlasUv.y+=.36*(1.-uv.y)/3.;
+    `);
     shader.fragmentShader=varyings+`
       uniform sampler2D oakCanopy,pineCanopy;
       uniform float oakCanopyReady,pineCanopyReady;
-      vec4 fallbackCanopy(vec2 uv,bool pine,bool overhead) {
+      vec4 fallbackCanopy(vec2 uv,bool pine,bool shrub,bool overhead) {
         vec2 p=uv*2.-1.;
-        float trunk=float(!overhead)*step(abs(p.x),.055)*step(uv.y,.63);
+        float trunk=float(!overhead&&!shrub)*step(abs(p.x),.055)*step(uv.y,.63);
         float broad=1.-length((uv-vec2(.5,.67))*vec2(2.08,2.95));
         broad=max(broad,1.-length((uv-vec2(.31,.67))*vec2(3.32,3.98)));
         broad=max(broad,1.-length((uv-vec2(.67,.58))*vec2(3.5,4.0)));
         float tapered=(1.-uv.y)*(.88+.17*sin(uv.y*44.))-abs(p.x);
         float needles=min(tapered,(uv.y-.16)*1.62);
-        float crown=overhead?1.-length(p)*1.08:pine?needles:broad;
+        float low=1.-length((uv-vec2(.5,.36))*vec2(2.07,1.55));
+        float crown=overhead?1.-length(p)*1.08:shrub?low:pine?needles:broad;
         float fringe=.025*sin(uv.x*72.+uv.y*48.)*sin(uv.y*83.);
         float leaves=smoothstep(-.02,.04,crown+fringe);
         vec3 branch=vec3(.143,.087,.042),leaf=pine?vec3(.066,.145,.069):vec3(.101,.187,.055);
         return vec4(mix(branch,leaf*(.8+.29*uv.y),leaves),max(trunk,leaves));
       }
     `+shader.fragmentShader.replace('#include <map_fragment>',`
-      bool pine=canopyPine>.5;
+      bool pine=canopyType>1.5&&canopyType<2.5;
       vec2 crownDx=dFdx(canopyAtlasUv),crownDy=dFdy(canopyAtlasUv);
       vec4 crown;
-      if (pine&&pineCanopyReady>.5) crown=textureGrad(pineCanopy,canopyAtlasUv,crownDx,crownDy);
-      else if (!pine&&oakCanopyReady>.5) crown=textureGrad(oakCanopy,canopyAtlasUv,crownDx,crownDy);
-      else crown=fallbackCanopy(canopyUv,pine,canopyOverhead>.5);
+      if (pine&&pineCanopyReady>.5) crown=sampleCanopy(pineCanopy,canopyAtlasUv,crownDx,crownDy);
+      else if (!pine&&oakCanopyReady>.5) crown=sampleCanopy(oakCanopy,canopyAtlasUv,crownDx,crownDy);
+      else crown=fallbackCanopy(canopyUv,pine,canopyType>2.5,canopyOverhead>.5);
       diffuseColor*=crown;
     `);
   };

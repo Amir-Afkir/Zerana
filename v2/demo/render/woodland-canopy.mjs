@@ -64,8 +64,20 @@ export function canopyCardGeometry() {
   return geometry;
 }
 
+const CANOPY_ATLAS = /* glsl */`
+  varying vec2 vCanopyAtlasOrigin;
+  vec4 sampleCanopy(sampler2D atlas,vec2 uv,vec2 dx,vec2 dy) {
+    // Keep the entire mip footprint inside this view. The trunk of the
+    // adjoining view otherwise leaks above the crown at oblique distances.
+    vec2 inset=clamp(max(abs(dx),abs(dy))*1.75+1./1344.,vec2(1./1344.),vec2(.16));
+    vec2 address=clamp(uv,vCanopyAtlasOrigin+inset,vCanopyAtlasOrigin+1./3.-inset);
+    return textureGrad(atlas,address,dx,dy);
+  }
+`;
+
 export function projectCanopyCard(shader,atlasUv,animation='') {
-  shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>',`
+  shader.fragmentShader=CANOPY_ATLAS+shader.fragmentShader;
+  shader.vertexShader='varying vec2 vCanopyAtlasOrigin;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
     #include <begin_vertex>
     mat4 frame=modelViewMatrix;
     #ifdef USE_INSTANCING
@@ -77,7 +89,8 @@ export function projectCanopyCard(shader,atlasUv,animation='') {
     bool overhead=direction.y>.84;
     bool topFace=abs(position.z)>.5;
     float viewIndex=overhead?8.:mod(floor(angle*1.27323954+.5)+8.,8.);
-    ${atlasUv}=(uv+vec2(mod(viewIndex,3.),2.-floor(viewIndex/3.)))/3.;
+    vCanopyAtlasOrigin=vec2(mod(viewIndex,3.),2.-floor(viewIndex/3.))/3.;
+    ${atlasUv}=vCanopyAtlasOrigin+uv/3.;
     if (!topFace) transformed.xz=position.x*vec2(cos(angle),-sin(angle));
     ${animation}
   `).replace('#include <project_vertex>',`

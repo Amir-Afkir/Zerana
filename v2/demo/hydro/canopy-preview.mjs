@@ -10,7 +10,7 @@ export function canopyPreview() {
     add([u,v],position,tree,observed=false) {
       if (u<0||u>=1||v<0||v>=1||!position) return;
       const {heightMeters,radiusMeters,bearingRad,leafTint,variant}=tree;
-      const type=variant==='conifer'?2:variant==='woodland'?1:0;
+      const type=variant==='scrub'?3:variant==='conifer'?2:variant==='woodland'?1:0;
       const slot=Math.floor(v*8)*8+Math.floor(u*8);
       const values=[...position,u,v,heightMeters,radiusMeters,bearingRad,leafTint,type];
       groups[slot].push({values,rank:heightMeters*radiusMeters+(observed?1e3:0)});

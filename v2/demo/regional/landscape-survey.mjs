@@ -2,10 +2,22 @@ import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts
 import { regionalMercator } from './contract.mjs';
 import { coversSemoySurvey } from './roof-survey.mjs';
 
-const asset=new URL('./catalog/semoy-landscape.json',import.meta.url);
-export const LANDSCAPE_SURVEY_CREDIT='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
+const lidarCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD et CoSIA</a>';
+const semoyCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
+const [pasteurWest,pasteurNorth]=regionalMercator([1.90968,47.90864]);
+const [pasteurEast,pasteurSouth]=regionalMercator([1.91297,47.90571]);
+const surveys=[
+  {asset:new URL('./catalog/semoy-landscape.json',import.meta.url),revision:'ign-semoy-landscape-v2',
+    credit:semoyCredit,covers:coversSemoySurvey},
+  {asset:new URL('./catalog/pasteur-landscape.json',import.meta.url),revision:'ign-pasteur-landscape-v1',
+    credit:lidarCredit,covers({z,x,y}){
+      const n=2**z;
+      return x/n<pasteurEast&&(x+1)/n>pasteurWest&&y/n<pasteurSouth&&(y+1)/n>pasteurNorth;
+    }},
+];
+const loads=new Map();
 
-export function compileLandscapeSurvey({version,bounds,width,height,runs,classes,plantOrigin,plants,hedges}) {
+export function compileLandscapeSurvey({version,bounds,width,height,runs,classes,plantOrigin,plants,hedges},{revision,credit}) {
   if(version!==2||!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||
     !Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>750000||
     !Array.isArray(classes)||classes.length>127||typeof plants!=='string'||plants.length>88000||
@@ -49,7 +61,7 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
     return { feature,bounds:[Math.min(...u),Math.min(...v),Math.max(...u),Math.max(...v)] };
   });
   return {
-    revision:'ign-semoy-landscape-v2',
+    revision,credit,
     surfaces:(u,v)=>sample(u,v)&127,
     vegetationObserved:(u,v)=>(sample(u,v)&128)!==0,
     intersects({level,x,y}){
@@ -63,11 +75,15 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
   };
 }
 
-let semoy;
 export function loadLandscapeSurvey({z,x,y}) {
   // Load early when the survey can enter any of the neighbouring sectors.
-  if(![-1,0,1].some(dx=>[-1,0,1].some(dy=>coversSemoySurvey({z,x:x+dx,y:y+dy}))))return null;
-  semoy??=fetch(asset,{signal:AbortSignal.timeout(2400)})
-    .then(async response=>response.ok?compileLandscapeSurvey(await response.json()):null).catch(()=>null);
-  return semoy;
+  const survey=surveys.find(({covers})=>[-1,0,1].some(dx=>[-1,0,1].some(dy=>covers({z,x:x+dx,y:y+dy}))));
+  if(!survey)return null;
+  if(!loads.has(survey.revision)){
+    const pending=fetch(survey.asset,{signal:AbortSignal.timeout(2400)})
+      .then(async response=>response.ok?compileLandscapeSurvey(await response.json(),survey):null)
+      .catch(()=>null);
+    loads.set(survey.revision,pending);
+  }
+  return loads.get(survey.revision);
 }

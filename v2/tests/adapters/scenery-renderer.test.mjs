@@ -70,15 +70,15 @@ test('scenery refresh deduplicates sectors and preserves the last valid revision
   assert.equal(scene.children.length,0);
 });
 
-test('one foliage batch keeps observed dimensions and masks each entire canopy by its trunk',()=>{
+test('one foliage batch keeps observed dimensions and shares the atlas between trees and shrubs',()=>{
   const horizon=new ReliefHorizon(new Scene());
-  const data=new Float32Array([0,5,0,.24,.25,17,5,0,2,2, 20,3,-2,.75,.73,10,3,0,3,0]);
+  const data=new Float32Array([0,5,0,.24,.25,17,5,0,2,2, 20,3,-2,.75,.73,2,3,0,3,3]);
   const sector={id:tile,revision:'canopies',anchor,layers:[{kind:'trees',canopies:data}]};
   horizon.installScenery([sector],anchor);
   const record=horizon.scenery.values().next().value.layers[0],{mesh}=record;
   assert.equal(mesh.count,2);
   assert.equal(horizon.scenerySnapshot().triangles,8);
-  assert.deepEqual(Array.from(mesh.geometry.attributes.canopyOwner.array),[data[3],data[4],1,data[13],data[14],0]);
+  assert.deepEqual(Array.from(mesh.geometry.attributes.canopyOwner.array),[data[3],data[4],2,data[13],data[14],3]);
   const matrix=new Matrix4();mesh.getMatrixAt(0,matrix);
   assert.equal(matrix.elements[5],17);
   assert.equal(matrix.elements[13],5);
@@ -90,7 +90,8 @@ test('one foliage batch keeps observed dimensions and masks each entire canopy b
     fragmentShader:'#include <clipping_planes_fragment>\n#include <map_fragment>'};
   mesh.material.onBeforeCompile(shader);
   assert.match(shader.vertexShader,/vReliefUv=canopyOwner\.xy/);
-  assert.match(shader.fragmentShader,/textureGrad\(pineCanopy/);
+  assert.match(shader.fragmentShader,/sampleCanopy\(pineCanopy/);
+  assert.match(shader.fragmentShader,/clamp\(uv,vCanopyAtlasOrigin\+inset/);
   horizon.installScenery([{...sector,revision:'invalid',layers:[{kind:'trees',canopies:data.slice(0,17)}]}],anchor);
   assert.equal(horizon.scenery.values().next().value.layers[0].mesh,mesh);
   horizon.clear();

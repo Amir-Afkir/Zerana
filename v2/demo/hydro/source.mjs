@@ -36,7 +36,7 @@ import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossi
 import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
-import { LANDSCAPE_SURVEY_CREDIT, loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
+import { loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
 import { buildBridgeProfiles } from '../../src/generation/bridges/profiles.ts';
 import { attachBridgeRamps } from '../../src/generation/bridges/ramps.ts';
 import { prepareBridgeMeshes } from '../../src/generation/bridges/mesh.ts';
@@ -254,7 +254,7 @@ export class HydroSource {
     const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,elevationSurvey:raw.elevationSurvey,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
-      attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[LANDSCAPE_SURVEY_CREDIT]:[]),
+      attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
         ...(surveyUsed?[BASIN_SURVEY_CREDIT]:[])],
       estimatedBytes:requiredBytes+(keepWaterVisuals?visualBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
