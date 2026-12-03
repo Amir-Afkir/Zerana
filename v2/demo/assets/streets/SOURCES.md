@@ -25,7 +25,7 @@ Les douze premières ressources composent les couches de couleur, de normale et 
 
 Les trois textures `door-wood*.webp` reprennent [Wood Peeling Paint Weathered](https://polyhaven.com/a/wood_peeling_paint_weathered) de Dimitrios Savva et Rob Tuytel (CC0). La couleur a été éclaircie pour les variations de teinte en jeu. La normale OpenGL et la rugosité sont stockées sans correction colorimétrique.
 
-`interior-wood.webp` reprend la couleur de [Wood Planks](https://polyhaven.com/a/wood_planks) par Amal Kumar (CC0), projetée en mètres sur les marches, les rampes et les planchers.
+`interior-wood.webp` reprend la couleur de [Wood Planks](https://polyhaven.com/a/wood_planks) par Amal Kumar (CC0). La même texture est projetée en mètres sur les marches, les rampes, les planchers et les volets. La luminance du scan fait ressortir les veines du bois peint sur les volets.
 
 `refuge-props.glb` réunit quatre modèles Poly Haven sous CC0, simplifiés et ajustés aux volumes de collision du refuge. Les textures WebP sont intégrées et les maillages sont compressés avec meshoptimizer.
 

@@ -279,6 +279,7 @@ export class DistrictDetails {
     const cells = [...this.records].filter(([key]) => this.stream.shown?.has(key)).map(([key, detail]) => ({
       key, stage: detail.stage, buildings: detail.building?.stats.buildingCount || 0,
       surveyedRoofs:detail.building?.renderedBuildings.filter(building=>building.roofAuthority==='surveyed').length??0,
+      datedBuildings:detail.building?.renderedBuildings.filter(building=>building.constructionYear!==undefined).length??0,
       facadeOpenings: detail.building?.stats.detailedBays || 0,
       facadeModules: detail.building?.stats.facadeModules || 0,
       doors: detail.portals?.doors.length || 0,

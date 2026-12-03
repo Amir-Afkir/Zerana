@@ -535,11 +535,22 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const typology=footprint.typology??(use==='residential'?(floors>=3?'apartment':'house'):'unknown');
   const groundFloorUse=groundUse(footprint,use,typology);
   const limewash=buildingRoof!==baselineRoof && profile==='masonry' && footprint.kind==='residential' && (seed>>>6)%5<2;
-  const wallMaterial=footprint.wallMaterial??(profile==='masonry'&&!limewash?'stone':profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
+  const {wallStructure,constructionYear}=footprint;
+  const traditional=constructionYear===undefined||constructionYear<1948;
+  let regionalFinish:BuildingWallMaterial|undefined;
+  if(wallStructure){
+    // The survey describes the main walls. Most residential blockwork or brick
+    // is rendered, while older stone and timber can remain visible.
+    if(wallStructure==='stone')regionalFinish=traditional&&(seed>>>6)%4!==0?'stone':'plaster';
+    else if(wallStructure==='brick')regionalFinish=traditional&&(seed>>>6)%3===0?'brick':'plaster';
+    else if(wallStructure==='concrete')regionalFinish=use==='residential'?'plaster':'concrete';
+    else regionalFinish=wallStructure;
+  }
+  const wallMaterial=footprint.wallMaterial??regionalFinish??(profile==='masonry'&&!limewash?'stone':profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
   const roofMaterial=footprint.roofMaterial??(buildingRoof.roofStyle==='flat'||buildingRoof.roofStyle==='terrace'?'gravel':
     buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||buildingRoof!==baselineRoof&&(seed>>>11)%5===0?'slate':
       profile==='japanese'&&seed%3===0?'metal':'tile');
-  const wallColors=footprint.wallMaterial ? wallsByMaterial[wallMaterial]??colors.walls : limewash ? palette.loire.walls : colors.walls;
+  const wallColors=footprint.wallMaterial||regionalFinish ? wallsByMaterial[wallMaterial]??colors.walls : limewash ? palette.loire.walls : colors.walls;
   const roofColors=footprint.roofMaterial || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
     ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;
   return {
@@ -547,6 +558,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     kind:footprint.kind, use, typology, groundFloorUse, roofMaterial, wallMaterial, profile, heightAuthority,
     wallMaterialAuthority:footprint.wallMaterial ? 'tagged' : 'estimated',
     roofMaterialAuthority:footprint.roofMaterial ? 'tagged' : 'estimated',
+    ...(constructionYear===undefined?{}:{constructionYear}),
     ...(footprint.roofOrientation===undefined?{}:{roofOrientation:footprint.roofOrientation}),
     ...(footprint.roofDirectionDegrees===undefined?{}:{roofDirectionDegrees:footprint.roofDirectionDegrees}),
     wallColor:wallColors[seed%wallColors.length]!, roofColor:roofColors[(seed>>>8)%roofColors.length]!, trimColor:colors.trim,

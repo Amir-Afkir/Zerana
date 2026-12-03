@@ -15,7 +15,7 @@ const TILESET='mapbox.mapbox-streets-v8';
 const MAX_BUILDING_BATCH_BYTES=2*1048576;
 const MAX_VECTOR_BATCH_BYTES=32*1048576;
 const tileKey=({z,x,y})=>`${z}/${x}/${y}`;
-const withoutBuildings=t=>({...t,buildings:[],buildingBytes:0,roofSurveyMatches:0,decodedBytes:t.decodedBytes-(t.buildingBytes||0)});
+const withoutBuildings=t=>({...t,buildings:[],buildingBytes:0,roofSurveyMatches:0,facadeSurveyMatches:0,decodedBytes:t.decodedBytes-(t.buildingBytes||0)});
 const withoutEnvironment=t=>({...withoutBuildings(t),environment:null,environmentError:'ENV_BATCH_BUDGET',
   crossings:[],dressingFeatures:[],structureBytes:0,decodedBytes:t.roadDecodedBytes??t.decodedBytes});
 const aborted=signal=>{if(signal.aborted)throw new DOMException('Cancelled','AbortError');};
@@ -121,7 +121,7 @@ export class RoadSource {
         }
       }
       if(owners)tiles.sort((a,b)=>tileKey(a).localeCompare(tileKey(b)));
-      const attribution=tiles.some(tile=>tile.roofSurveyMatches) ? `${this.metadata.attribution} · ${ROOF_SURVEY_CREDIT}` : this.metadata.attribution;
+      const attribution=tiles.some(tile=>tile.roofSurveyMatches||tile.facadeSurveyMatches) ? `${this.metadata.attribution} · ${ROOF_SURVEY_CREDIT}` : this.metadata.attribution;
       return {tiles,attribution,attempts,sourceZoom:z,cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){error.attempts=attempts;throw error;}
   }

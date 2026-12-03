@@ -49,17 +49,16 @@ function agreement(rings,bounds,observation) {
 }
 
 export function compileRoofSurvey(rows) {
-  return rows.map(([id,outline,roofHint,eave,roofHeightMeters,bearing,levels,roofMaterial,wallMaterial])=>{
+  return rows.map(([id,outline,roofHint,eave,roofHeightMeters,bearing,levels,roofMaterial,wallStructure,constructionYear])=>{
     const rings=outline.map(ring=>ring.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])));
-    const source=normalizeBuildingProperties({levels,roof_material:roofMaterial,facade_material:wallMaterial});
-    return {id,rings,bounds:box(rings[0]),source,roofHint,eave,roofHeightMeters,bearing};
+    const source=normalizeBuildingProperties({levels,roof_material:roofMaterial,facade_material:wallStructure});
+    return {id,rings,bounds:box(rings[0]),source,roofHint,eave,roofHeightMeters,bearing,constructionYear};
   });
 }
 
-export function applyRoofSurvey(tile,observations) {
-  if(!tile.buildings?.length)return tile;
+function uniqueMatches(buildings,observations) {
   const matches=new Map(), claims=new Map();
-  for(const building of tile.buildings){
+  for(const building of buildings){
     const rings=[building.outer,...building.holes], bounds=box(rings[0]);
     let best, first=0, second=0;
     for(const survey of observations){
@@ -71,23 +70,32 @@ export function applyRoofSurvey(tile,observations) {
     matches.set(building,best);
     claims.set(best.id,(claims.get(best.id)??0)+1);
   }
-  let roofSurveyMatches=0;
+  for(const [building,match] of matches)if(claims.get(match.id)!==1)matches.delete(building);
+  return matches;
+}
+
+export function applyRoofSurvey(tile,observations) {
+  if(!tile.buildings?.length)return tile;
+  const roofs=uniqueMatches(tile.buildings,observations.filter(survey=>survey.roofHint));
+  const facades=uniqueMatches(tile.buildings,observations.filter(survey=>survey.source.wallMaterial||survey.constructionYear));
+  let facadeSurveyMatches=0;
   const buildings=tile.buildings.map(building=>{
-    const match=matches.get(building);
-    if(!match||claims.get(match.id)!==1)return building;
-    const {source,roofHint,eave,roofHeightMeters,bearing}=match;
-    roofSurveyMatches++;
+    const roof=roofs.get(building), facade=roof??facades.get(building);
+    if(!roof&&!facade)return building;
+    const wallStructure=facade?.source.wallMaterial, constructionYear=facade?.constructionYear;
+    if(wallStructure||constructionYear)facadeSurveyMatches++;
     return {...building,
-      regionCode:building.regionCode??'FR-CVL',
-      ...(source.wallMaterial&&!building.wallMaterial?{wallMaterial:source.wallMaterial}:{}),
-      ...(source.roofMaterial&&!building.roofMaterial?{roofMaterial:source.roofMaterial}:{}),
-      ...(!building.roofHint?{
-        heightMeters:eave,heightReference:'eave',roofHint,roofHeightMeters,roofSurveyed:true,roofDirectionDegrees:bearing??undefined,
-        levels:building.levels??source.levels,
+      ...(roof&&building.regionCode===undefined?{regionCode:'FR-CVL'}:{}),
+      ...(wallStructure?{wallStructure}:{}),
+      ...(constructionYear?{constructionYear}:{}),
+      ...(roof?.source.roofMaterial&&!building.roofMaterial?{roofMaterial:roof.source.roofMaterial}:{}),
+      ...(roof&&!building.roofHint?{
+        heightMeters:roof.eave,heightReference:'eave',roofHint:roof.roofHint,roofHeightMeters:roof.roofHeightMeters,
+        roofSurveyed:true,roofDirectionDegrees:roof.bearing??undefined,levels:building.levels??roof.source.levels,
       }:{}),
     };
   });
-  return {...tile,buildings,roofSurveyMatches};
+  return {...tile,buildings,roofSurveyMatches:roofs.size,facadeSurveyMatches};
 }
 
 let semoy;

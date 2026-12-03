@@ -7,7 +7,7 @@ import { MercatorCellScheme } from '../../src/geo/mercator-cell-scheme.ts';
 import { projectMercator } from '../../src/geo/mercator.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
-import { buildBuildingPacket, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { buildBuildingPacket, buildingVisualStyle, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
@@ -94,12 +94,40 @@ test('survey roofs retain the mapped identity and reject competing footprint mat
   assert.equal(detail.outer,mapped.outer);
   assert.equal(detail.roofSurveyed,true);
   assert.equal(detail.roofMaterial,'tile');
-  assert.equal(detail.wallMaterial,'stone');
+  assert.equal(detail.wallStructure,'stone');
+  assert.equal(detail.wallMaterial,undefined);
   assert.equal(detail.heightReference,'eave');
   assert.equal(detail.levels,2);
   assert.equal(applyRoofSurvey(tile,compileRoofSurvey([row,['another-survey',...row.slice(1)]])).roofSurveyMatches,0);
   assert.equal(applyRoofSurvey({buildings:[mapped,{...mapped,id:'neighbor'}]},survey).roofSurveyMatches,0);
   assert.equal(applyRoofSurvey({buildings:[{...mapped,roofHint:'flat'}]},survey).buildings[0].roofHint,'flat');
+});
+
+test('facade-only matches preserve massing and explicit finishes',()=>{
+  const ring=[[1949000,47932000],[1949190,47932000],[1949190,47932100],[1949000,47932100]];
+  const outline=ring.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6]));
+  const footprint={id:'facade-only',sourceKey:'mapbox/test',outer:outline,holes:[],kind:'residential',
+    use:'residential',levels:2,heightMeters:6};
+  const rows=compileRoofSurvey([['survey',[ring],null,null,null,null,1,null,'concrete',1984]]);
+  const result=applyRoofSurvey({buildings:[footprint]},rows);
+  const [detail]=result.buildings;
+  assert.equal(result.roofSurveyMatches,0);
+  assert.equal(result.facadeSurveyMatches,1);
+  assert.equal(detail.heightMeters,6);
+  assert.equal(detail.levels,2);
+  assert.equal(detail.regionCode,undefined);
+  assert.equal(detail.constructionYear,1984);
+  const local=[[[0,0,0],[12,0,0],[12,0,6],[0,0,6]]];
+  const style=building=>buildingVisualStyle(building,outline[0],local,0,0,6);
+  const old=style(footprint), updated=style(detail);
+  assert.equal(updated.height,old.height);
+  assert.equal(updated.roofStyle,old.roofStyle);
+  assert.equal(updated.roofHeight,old.roofHeight);
+  assert.equal(updated.wallMaterial,'plaster');
+  assert.equal(updated.wallMaterialAuthority,'estimated');
+  assert.equal(style({...detail,wallMaterial:'brick'}).wallMaterial,'brick');
+  const [ambiguous]=applyRoofSurvey({buildings:[footprint]},[...rows,{...rows[0],id:'another'}]).buildings;
+  assert.equal(ambiguous,footprint);
 });
 
 test('fitted roof panels cover a notched outline and leave its courtyard open',()=>{
@@ -222,6 +250,13 @@ test('playable entrances leave room above the lintel without raising the exterio
   assert.ok(entrance.width>.93 && entrance.leafTop-entrance.leafBottom>2.04);
   assert.ok(entrance.ceiling-entrance.collision.top>=.34);
   view.remove(retail);
+  const historic=stage({...house,constructionYear:1880});
+  const recent=stage({...house,constructionYear:1980});
+  assert.ok(historic.stats.triangles>recent.stats.triangles,'stone surrounds add outward faces');
+  assert.deepEqual(historic.doors[0].collision,recent.doors[0].collision);
+  view.remove(historic);
+  view.remove(recent);
+  assert.equal(resources.size,0);
 });
 
 test('procedural stairs can be walked in both directions and a saved elevation seats on the right floor', () => {

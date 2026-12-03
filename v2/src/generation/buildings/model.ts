@@ -37,6 +37,7 @@ export interface BuildingSemantics {
   readonly groundFloorUse?: GroundFloorUse;
   readonly wallMaterial?: BuildingWallMaterial;
   readonly roofMaterial?: BuildingRoofMaterial;
+  readonly constructionYear?: number;
 }
 
 interface RoofAxis {
@@ -49,6 +50,8 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly featureId?: string;
   readonly countryCode?: string;
   readonly regionCode?: string;
+  /** Structural material from cadastral evidence. Cladding is chosen separately. */
+  readonly wallStructure?: BuildingWallMaterial;
   readonly sourceKey: string;
   readonly outer: readonly BuildingPoint[];
   readonly holes: readonly (readonly BuildingPoint[])[];
@@ -104,7 +107,7 @@ export function buildingSeed(value: string): number {
 }
 
 function buildingBytes(b: GeneratedBuilding): number {
-  return 512 + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
+  return 512 + (b.constructionYear===undefined?0:8) + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
     (b.garageAccess ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
@@ -171,6 +174,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       (b.typology!==undefined&&!['house','terraced','apartment','shop','office','hotel','warehouse','workshop','institutional','place-of-worship','station','recreation-hall','farm-building','garage','shed','unknown'].includes(b.typology))||
       (b.groundFloorUse!==undefined&&!['residential','retail','office','lobby','loading','public','service','unknown'].includes(b.groundFloorUse))||
       (b.wallMaterialAuthority!==undefined&&!['tagged','estimated'].includes(b.wallMaterialAuthority))||
+      (b.constructionYear!==undefined&&(!Number.isInteger(b.constructionYear)||b.constructionYear<1100||b.constructionYear>2100))||
       (b.roofMaterialAuthority!==undefined&&!['tagged','estimated'].includes(b.roofMaterialAuthority))||
       (b.wallMaterial!==undefined&&!['stone','plaster','brick','concrete','wood','metal','glass'].includes(b.wallMaterial))||
       (b.roofMaterial!==undefined&&!['tile','slate','metal','concrete','gravel'].includes(b.roofMaterial))||
