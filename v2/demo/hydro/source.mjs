@@ -32,6 +32,7 @@ import { DEFAULT_ROAD_WIDTHS, MAX_ROAD_WIDTH_METERS, resolveRoadSurfaceStyle } f
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { cutShore, mappedBanks, shoreFace } from './shore-mesh.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
+import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
 import { LANDSCAPE_SURVEY_CREDIT, loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
@@ -173,18 +174,21 @@ export class HydroSource {
       throw error;
     }
     abort(signal);
-    const {data,completeTiles}=vectorResult,{raw,relief}=elevationResult;
+    const {data}=vectorResult,{raw,relief}=elevationResult;
+    const completeTiles=vectorResult.completeTiles.map(applyBasinSurvey);
+    const surveyUsed=completeTiles.some((tile,i)=>tile!==vectorResult.completeTiles[i]);
     // Keep only hydro features in the large profile context. Landcover/use of
     // neighbouring source tiles remains in the shared LRU, not in every recipe.
     const tiles=completeTiles.map(t=>{const features=t.features.filter(f=>['water','waterway'].includes(f.attributes.layer));return {...t,features,pointCount:features.reduce((s,f)=>s+f.paths.reduce((n,p)=>n+p.length,0),0)};});
-    const graphContext=buildRoadGraph(data.tiles);
+    const baseGraph=buildRoadGraph(data.tiles);
+    const graphContext=surveyUsed ? surveyBasinCrossing(baseGraph) : baseGraph;
     const geometry=reconcilePondRoadEdges(graphContext,prepareHydroWaterGeometries(tiles));
     const ownerIndex=tiles.findIndex(t=>t.x===x&&t.y===y);
     if(ownerIndex<0)throw new Error('HYDRO_CONTEXT_INCOMPLETE');
     const reads=readset([...tiles.map(t=>({layer:'vector',tile:`${t.z}/${t.x}/${t.y}`,sha256:t.digest})),
       ...raw.evidence.filter(e=>e.layer==='elevation').map(e=>({layer:'elevation',tile:e.tile,sha256:e.sha256}))]);
     const revision=await digest(engineering?[HYDRO_POLICY,key,reads,REAL_ENGINEERING_VERSION]:[HYDRO_POLICY,key,reads]);abort(signal);
-    const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision);
+    const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision,surveyUsed ? surveyedBasin : undefined);
     let source=new HydroConditionedElevationSource(raw.source,profile);
     const region=regionFromProfile(geometry[ownerIndex],profile,tiles.map(t=>t.sourceKey));
     const localGraph=retainHydroRoadContext(graphContext,regionId,22);
@@ -242,7 +246,8 @@ export class HydroSource {
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
     const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
-      attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[LANDSCAPE_SURVEY_CREDIT]:[])],
+      attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[LANDSCAPE_SURVEY_CREDIT]:[]),
+        ...(surveyUsed?[BASIN_SURVEY_CREDIT]:[])],
       estimatedBytes:requiredBytes+(keepWaterVisuals?visualBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
@@ -263,7 +268,9 @@ export class HydroSource {
     };
     const readTile=key=>{
       const decoded=cache.peek(`${key}:${Number(job.visuals===true)}`);
-      return decoded?.digest===vectors.get(key)?decoded:null;
+      if(!decoded||decoded.digest!==vectors.get(key))return null;
+      const environment=applyBasinSurvey(decoded.environment);
+      return environment===decoded.environment?decoded:{...decoded,environment};
     };
     const tiles=planRoadTiles([id],id.level).sort((a,b)=>distance(a)-distance(b));
     const sectors=tiles.flatMap(tile=>{
@@ -274,7 +281,7 @@ export class HydroSource {
       });
       if(!vector||!elevation)return [];
       const surveyRevision=region.landscape?.intersects({level:tile.z,x:tile.x,y:tile.y}) ? `/${region.landscape.revision}` : '';
-      const revision=`${vector}/${elevation.sha256}${surveyRevision}`;
+      const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
     return {source:region.raw,attributions:region.attributions,profile:region.profile,landscape:region.landscape,

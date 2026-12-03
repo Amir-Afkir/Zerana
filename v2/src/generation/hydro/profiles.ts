@@ -46,7 +46,7 @@ export function canonicalBasinRings(rings: readonly Polygon[]) {
  */
 export function buildWaterSurfaceProfile(
   tiles: readonly CanonicalEnvironmentTile[], geometries: readonly WaterGeometry[],
-  raw: TerrainHeightSource, revision: string,
+  raw: TerrainHeightSource, revision: string, surveyedRim?: (basinKey:string)=>boolean,
 ): WaterSurfaceProfile {
   const z = tiles[0]?.z;
   if (z !== 16 && z !== 15 || !tiles.length || tiles.length > 16 || geometries.length !== tiles.length) throw new Error('HYDRO_CONTEXT_CONTRACT');
@@ -110,10 +110,10 @@ export function buildWaterSurfaceProfile(
       const bounds=f.bounds;
       const flowing=axes.some(a=>Math.max(a.a[0],a.b[0])>=value(bounds.west)&&Math.min(a.a[0],a.b[0])<=value(bounds.east)&&
         Math.max(a.a[1],a.b[1])>=value(bounds.north)&&Math.min(a.a[1],a.b[1])<=value(bounds.south));
-      // Determine compactness from a verified complete basin, after source
-      // tile copies and cuts have been reconciled.
+      // Compact or surveyed hard rims restore the dry terrain right to the
+      // confirmed edge, after source tile copies have been reconciled.
       const kind:HydroKind=level!==null
-        ?compactBasin(poly[0]!)?'COMPACT_STANDING_WATER':'CLOSED_STANDING_WATER'
+        ?surveyedRim?.(key)||compactBasin(poly[0]!)?'COMPACT_STANDING_WATER':'CLOSED_STANDING_WATER'
         :flowing?'FLOWING_WATER':'COASTAL_OPEN_WATER';
       footprints.push({key,kind,rings:poly,core,level});
     }

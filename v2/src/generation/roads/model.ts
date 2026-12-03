@@ -14,6 +14,7 @@ export interface RoadAttributes {
   readonly surface:'paved'|'unpaved'|'unknown'; readonly access:'restricted'|'unknown';
   readonly widthMeters:number|null; readonly widthProvenance:'unknown';
   readonly pedestrianRole?:'sidewalk'|'crossing';
+  readonly pedestrianFinish?:'stepping-stones';
   readonly bikeLane?:BikeLane;
   readonly bridgeStyle?:BridgeStructuralStyle;
 }

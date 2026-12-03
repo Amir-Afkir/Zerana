@@ -202,7 +202,12 @@ const ROAD = district => /* glsl */`
   float antialias = clamp(fwidth(vZeranaRoad.y), .001, .08);
   float alongAA = fwidth(vZeranaRoad.x);
   float paintRange = 1.0 - smoothstep(80.0, 160.0, distanceMeters);
-  if (mode == ${ROAD_MATERIAL_MODE.curb}.) {
+  if (mode == ${ROAD_MATERIAL_MODE.steppingStones}.) {
+    float station=vZeranaRoad.x/.77;
+    float joint=1.-smoothstep(.078,.078+clamp(fwidth(station),.006,.17),abs(fract(station+.5)-.5));
+    float wear=.93+.15*fract(sin(floor(station+.5)*14.674)*879.53);
+    diffuseColor.rgb*=mix(wear,.31,joint);
+  } else if (mode == ${ROAD_MATERIAL_MODE.curb}.) {
     float curbStation=vZeranaRoad.x/1.05;
     float aa=clamp(fwidth(curbStation),.003,.17);
     float seam=(1.-smoothstep(.012,.012+aa,abs(fract(curbStation+.5)-.5)))
@@ -259,7 +264,7 @@ const ROAD_CLASSIFICATION = district => /* glsl */`
   float mode = floor(vZeranaRoad.z+.5);
   bool earth = mode==${ROAD_MATERIAL_MODE.earth}.;
   // Mode zero also carries the structure-only bridge faces.
-  bool concrete = mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}.
+  bool concrete = mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}. || mode==${ROAD_MATERIAL_MODE.steppingStones}.
     || (mode<.5 && dot(diffuseColor.rgb,vec3(.333))>.14) ${district ? '' : '|| (mode==3. && abs(vZeranaRoad.y)>.76)'};
   bool asphalt = !earth && !concrete && vZeranaRoadUp>.58;
 `;

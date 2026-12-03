@@ -18,7 +18,7 @@ import { buildWaterSurface } from '../../src/generation/water/surface.ts';
 import { certifyHydroTriangles } from '../../src/generation/hydro/certificate.ts';
 import { projectMercator,unprojectMercator } from '../../src/geo/mercator.ts';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
-import { geodeticRadians } from '../../src/geo/geodetic.ts';
+import { geodeticDegrees,geodeticRadians } from '../../src/geo/geodetic.ts';
 import { meters } from '../../src/geo/units.ts';
 import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
@@ -659,4 +659,36 @@ test('hydro bank cut closes a wall on a shared grid edge with a shifted water pr
   assert.ok(hits.some(distance=>Math.abs(distance-.08)<1e-5),'the collider closes the full-height opening');
   for(const id of indices.subarray(wallStart))assert.equal(uvs[id*2+1],positions[id*3+1],
     'wall UV height is relative to the rendered water level');
+});
+
+test('surveyed park pools replace the fused provider outline and keep the mapped stepping-stone passage dry',async()=>{
+  const {applyBasinSurvey,surveyBasinCrossing,surveyedBasin}=await import('../../demo/hydro/basin-survey.mjs');
+  const {isOnWaterGeometry}=await import('../../demo/hydro/pond-roads.mjs');
+  const {buildRoadGraph}=await import('../../src/generation/roads/kernel.ts');
+  const {deferHydroCrossings}=await import('../../src/generation/hydro/crossings.ts');
+  const {resolveRoadSurfaceStyle,ROAD_MATERIAL_MODE}=await import('../../src/generation/roads/surface-style.ts');
+  const xx=33116,yy=22806,extent=4096,n=2**z;
+  const position=(longitude,latitude)=>{
+    const p=geodeticDegrees(longitude,latitude,0),{u,v}=projectMercator(p.longitudeRad,p.latitudeRad);
+    return [u,v];
+  };
+  const local=(longitude,latitude)=>position(longitude,latitude)
+    .map((coordinate,i)=>Math.round((coordinate*n-[xx,yy][i])*extent));
+  const [west,north]=local(1.91171,47.90788),[east,south]=local(1.91202,47.90752);
+  const original=topologyTile(xx,yy,topologyRing(west,north,east,south));
+  const corrected=applyBasinSurvey(original);
+  const geometries=prepareHydroWaterGeometries([corrected]);
+  const profile=buildWaterSurfaceProfile([corrected],geometries,sourceHeight,'a'.repeat(64),surveyedBasin);
+  assert.equal(profile.footprints.length,2);
+  assert.ok(profile.footprints.every(footprint=>footprint.kind==='COMPACT_STANDING_WATER'));
+  const [geometry]=geometries;
+  assert.ok(isOnWaterGeometry(geometry,...position(1.91182,47.90765)));
+  assert.ok(isOnWaterGeometry(geometry,...position(1.91185,47.90780)));
+  assert.equal(isOnWaterGeometry(geometry,...position(1.91184,47.90772556)),false);
+  const crossing=normalizeMapboxRoad({class:'path',type:'footway',structure:'bridge',layer:1});
+  const graph=buildRoadGraph([{z,x:xx,y:yy,extent,providerId:'fixture',version:'1',digest:'a'.repeat(64),
+    features:[{attributes:crossing,lines:[[local(1.91177532,47.90773504),local(1.91190675,47.90771616)]]}]}]);
+  const {graph:routes,deferredStructures}=deferHydroCrossings(surveyBasinCrossing(graph),geometries);
+  assert.equal(deferredStructures,0);
+  assert.equal(resolveRoadSurfaceStyle(routes.edges[0].attributes).paintMode,ROAD_MATERIAL_MODE.steppingStones);
 });
