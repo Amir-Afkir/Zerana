@@ -287,7 +287,8 @@ export class HydroSource {
         return Math.floor(tile.x/scale)===x&&Math.floor(tile.y/scale)===y;
       });
       if(!vector||!elevation)return [];
-      const surveyRevision=region.landscape?.intersects({level:tile.z,x:tile.x,y:tile.y}) ? `/${region.landscape.revision}` : '';
+      const landscapeRevision=region.landscape?.revisionAt({level:tile.z,x:tile.x,y:tile.y});
+      const surveyRevision=landscapeRevision ? `/${landscapeRevision}` : '';
       const elevationSurvey=region.elevationSurvey&&pasteurReliefTouches([elevation]) ? `/${region.elevationSurvey}` : '';
       const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
@@ -448,7 +449,7 @@ export class HydroSource {
     const bridgeState=r.bridgeProfiles.map(p=>[p.key,p.structuralStyle,job.bridgeOpen===true&&['lift','bascule'].includes(p.structuralStyle)]);
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
     const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,BRIDGE_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
-      landscape?.revision??null]);abort(signal);
+      landscape?.revisionAt(job.id)??null]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){

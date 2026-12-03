@@ -4,16 +4,21 @@ import { coversSemoySurvey } from './roof-survey.mjs';
 
 const lidarCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD et CoSIA</a>';
 const semoyCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
-const [pasteurWest,pasteurNorth]=regionalMercator([1.90968,47.90864]);
-const [pasteurEast,pasteurSouth]=regionalMercator([1.91297,47.90571]);
+const loireCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, CoSIA, BD TOPO</a> · <a href="https://geoservices.ign.fr/bdortho">© IGN · BD ORTHO</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
+function coversRectangle(northwest,southeast){
+  const [west,north]=regionalMercator(northwest),[east,south]=regionalMercator(southeast);
+  return ({z,x,y})=>{
+    const n=2**z;
+    return x/n<east&&(x+1)/n>west&&y/n<south&&(y+1)/n>north;
+  };
+}
 const surveys=[
   {asset:new URL('./catalog/semoy-landscape.json',import.meta.url),revision:'ign-semoy-landscape-v2',
     credit:semoyCredit,covers:coversSemoySurvey},
   {asset:new URL('./catalog/pasteur-landscape.json',import.meta.url),revision:'ign-pasteur-landscape-v1',
-    credit:lidarCredit,covers({z,x,y}){
-      const n=2**z;
-      return x/n<pasteurEast&&(x+1)/n>pasteurWest&&y/n<pasteurSouth&&(y+1)/n>pasteurNorth;
-    }},
+    credit:lidarCredit,covers:coversRectangle([1.90968,47.90864],[1.91297,47.90571])},
+  {asset:new URL('./catalog/loire-landscape.json',import.meta.url),revision:'ign-loire-orleans-landscape-v1',
+    credit:loireCredit,covers:coversRectangle([1.9000,47.89885],[1.9142,47.89360])},
 ];
 const loads=new Map();
 
@@ -46,7 +51,7 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
   for(let i=0;i<plantData.byteLength;i+=8){
     const lon=plantOrigin[0]+plantData.getUint16(i,true),lat=plantOrigin[1]+plantData.getUint16(i+2,true);
     const heightMeters=plantData.getUint16(i+4,true)/10,radiusMeters=plantData.getUint8(i+6)/20;
-    const code=plantData.getUint8(i+7),variant=code===1?'conifer':code===2?'scrub':'street';
+    const variant=['street','conifer','scrub','woodland'][plantData.getUint8(i+7)]??'street';
     crowns.push({id:`ign-crown/${lon}/${lat}`,kind:'tree',coordinates:[regionalMercator([lon/1e6,lat/1e6])],
       heightMeters,radiusMeters,variant,surveyed:true});
   }
@@ -60,14 +65,16 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
     const u=feature.coordinates.map(point=>point[0]), v=feature.coordinates.map(point=>point[1]);
     return { feature,bounds:[Math.min(...u),Math.min(...v),Math.max(...u),Math.max(...v)] };
   });
+  const intersects=({level,x,y})=>{
+    const n=2**level;
+    return x/n<east&&(x+1)/n>west&&y/n<south&&(y+1)/n>north;
+  };
   return {
     revision,credit,
+    intersects,
+    revisionAt:id=>intersects(id)?revision:null,
     surfaces:(u,v)=>sample(u,v)&127,
     vegetationObserved:(u,v)=>(sample(u,v)&128)!==0,
-    intersects({level,x,y}){
-      const n=2**level;
-      return x/n<east&&(x+1)/n>west&&y/n<south&&(y+1)/n>north;
-    },
     featuresAt({level,x,y}){
       const n=2**level,west=x/n,east=(x+1)/n,north=y/n,south=(y+1)/n;
       return features.filter(({bounds:[w,t,e,b]})=>w<east&&e>=west&&t<south&&b>=north).map(row=>row.feature);
@@ -75,10 +82,7 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
   };
 }
 
-export function loadLandscapeSurvey({z,x,y}) {
-  // Load early when the survey can enter any of the neighbouring sectors.
-  const survey=surveys.find(({covers})=>[-1,0,1].some(dx=>[-1,0,1].some(dy=>covers({z,x:x+dx,y:y+dy}))));
-  if(!survey)return null;
+function loadSurvey(survey){
   if(!loads.has(survey.revision)){
     const pending=fetch(survey.asset,{signal:AbortSignal.timeout(2400)})
       .then(async response=>response.ok?compileLandscapeSurvey(await response.json(),survey):null)
@@ -86,4 +90,29 @@ export function loadLandscapeSurvey({z,x,y}) {
     loads.set(survey.revision,pending);
   }
   return loads.get(survey.revision);
+}
+
+function combineSurveys(parts){
+  if(parts.length<2)return parts[0]??null;
+  return {
+    credit:[...new Set(parts.map(part=>part.credit))].join(' · '),
+    revision:parts.map(part=>part.revision).join('+'),
+    revisionAt:id=>parts.map(part=>part.revisionAt(id)).filter(Boolean).join('+')||null,
+    intersects:id=>parts.some(part=>part.intersects(id)),
+    surfaces:(u,v)=>parts.reduce((color,part)=>color||part.surfaces(u,v),0),
+    vegetationObserved:(u,v)=>parts.some(part=>part.vegetationObserved(u,v)),
+    featuresAt:id=>[...new Map(parts.flatMap(part=>part.featuresAt(id))
+      .map(feature=>[feature.id,feature])).values()],
+  };
+}
+
+export function loadLandscapeSurvey({z,x,y}) {
+  // Neighbouring scenery must use the same surveys as the playable cells
+  // that will later replace it, including where two survey areas are close.
+  const nearby=surveys.filter(({covers})=>[-1,0,1].some(dx=>[-1,0,1].some(dy=>covers({z,x:x+dx,y:y+dy}))));
+  if(!nearby.length)return null;
+  if(nearby.length===1)return loadSurvey(nearby[0]);
+  const key=nearby.map(survey=>survey.revision).join('+');
+  if(!loads.has(key))loads.set(key,Promise.all(nearby.map(loadSurvey)).then(parts=>combineSurveys(parts.filter(Boolean))));
+  return loads.get(key);
 }

@@ -26,7 +26,7 @@ from shapely.geometry import LineString, box, shape
 from shapely.ops import linemerge, unary_union
 
 
-CLASSES = ['UNKNOWN','HARDSCAPE','GRAVEL','DIRT','WOOD','SCRUB','GRASS','CROPS','VINEYARD','SNOW']
+CLASSES = ['UNKNOWN','HARDSCAPE','GRAVEL','DIRT','WOOD','SCRUB','GRASS','CROPS','VINEYARD','SNOW','SAND']
 # CoSIA WMS legend in the order of its swatches. Hydrography and roofs keep
 # their own sources. A non-permeable surface gives a hardscape material.
 COSIA = [((206,112,121),0), ((152,119,82),2), ((166,170,183),1), ((98,208,255),0),
@@ -53,7 +53,32 @@ def load_cosia(path, grid):
         np.minimum(best,error,out=best)
         label[nearer] = index
     good = (best < 625) & (second-best > 72) & (rgba[:,:,3] >= 240)
-    return np.where(good,np.array([value for _,value in COSIA],dtype=np.uint8)[label],0), good & (label==7)
+    return np.where(good,np.array([value for _,value in COSIA],dtype=np.uint8)[label],0), np.where(good,label,255)
+
+
+def river_surfaces(orthophoto, labels, above, below, resolution):
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', NotGeoreferencedWarning)
+        with rasterio.open(orthophoto) as image:
+            if image.shape!=labels.shape or image.count<3:
+                raise ValueError('The orthophoto must use the same grid as CoSIA and LiDAR')
+            red,green,blue=image.read((1,2,3)).astype(np.int32)
+    # Match exposed sediment in the photo to low terrain near a river channel.
+    # A pale quay, towpath or rooftop alone is insufficient evidence of sand.
+    bodies,_=ndimage.label(labels==5)
+    areas=np.bincount(bodies.ravel())*resolution**2
+    areas[0]=0
+    wet=(areas[bodies]>=2500)&(below>0)
+    if not wet.any():
+        raise ValueError('The survey contains no supported river channel')
+    distance,indices=ndimage.distance_transform_edt(~wet,sampling=resolution,return_indices=True)
+    floodplain=(distance<=50)&(below>0)&(below-below[tuple(indices)]<=3)
+    pale=(red>=123)&(green>=113)&(red-green>=3)&(red-green<=36)&(green-blue>=7)&(green-blue<=38)
+    sand=floodplain&pale&np.isin(labels,(4,5))&(above>0)&(above-below<=.8)
+    groups,_=ndimage.label(sand)
+    patches=np.bincount(groups.ravel())*resolution**2
+    patches[0]=0
+    return patches[groups]>=25,floodplain
 
 
 def hedgerows(path, extent):
@@ -250,11 +275,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ['surface','terrain','classes','cosia','hedges','buildings','parcels','out']:
         parser.add_argument(name,type=Path)
+    parser.add_argument('--river-orthophoto',type=Path,help='IGN RGB image on the same Lambert-93 grid for river sediment')
     args = parser.parse_args()
     latlon = Transformer.from_crs('EPSG:2154','EPSG:4326',always_xy=True).transform
     lambert = Transformer.from_crs('EPSG:4326','EPSG:2154',always_xy=True)
     with rasterio.open(args.surface) as surface,rasterio.open(args.terrain) as terrain,rasterio.open(args.classes) as labels:
-        if any((frame.transform,frame.shape)!=(surface.transform,surface.shape) for frame in [terrain,labels]):
+        if any(frame.crs is None or frame.crs.to_epsg()!=2154 or (frame.transform,frame.shape)!=(surface.transform,surface.shape)
+               for frame in [surface,terrain,labels]):
             raise ValueError('LiDAR rasters must share the same Lambert-93 grid')
         above,below = surface.read(1),terrain.read(1)
         rgb = labels.read((1,2,3,4))
@@ -263,7 +290,11 @@ def main():
         green = (rgb[0]==70) & (rgb[1]==150) & (rgb[2]==60) & seen
         tree_mask = green & (height>=3) & (height<=44)
         shrub_mask = green & (height>=.85) & (height<3) & (ndimage.distance_transform_edt(~tree_mask)*surface.res[0]>.75)
-        ground,pines = load_cosia(args.cosia,surface.shape)
+        ground,cover_labels = load_cosia(args.cosia,surface.shape)
+        pines=cover_labels==7
+        if args.river_orthophoto:
+            sand,floodplain=river_surfaces(args.river_orthophoto,cover_labels,above,below,surface.res[0])
+            ground[sand]=CLASSES.index('SAND')
         west,south,east,north = lambert.transform_bounds(*surface.bounds,direction='INVERSE')
         hedges = list(hedgerows(args.hedges,box(west,south,east,north)))
         axes = [shape({'type':'LineString','coordinates':[(x/1e6,y/1e6) for x,y in coordinates]}) for _,coordinates,_,_ in hedges]
@@ -274,6 +305,12 @@ def main():
         plants = list(crowns(tree_mask,height,pines,surface.transform,latlon,False))
         plants.extend(plant for plant in crowns(shrub_mask,height,pines,surface.transform,latlon,True)
                       if not contains_xy(protected,*lambert.transform(plant[0]/1e6,plant[1]/1e6)))
+        if args.river_orthophoto:
+            inverse=~surface.transform
+            for plant in plants:
+                col,row=inverse*lambert.transform(plant[0]/1e6,plant[1]/1e6)
+                if plant[4]==0 and 0<=col<surface.width and 0<=row<surface.height and floodplain[int(row),int(col)]:
+                    plant[4]=3
         plants = thin_crowns(plants)
         mask = mercator_grid(ground,seen,surface)
     data = dict(version=2,classes=CLASSES,hedges=hedges,**mask,**pack_crowns(plants))

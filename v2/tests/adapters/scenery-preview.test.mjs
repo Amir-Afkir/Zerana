@@ -11,7 +11,10 @@ import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-e
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 import { CANOPY_STRIDE, SECTOR_CANOPY_LIMIT } from '../../demo/hydro/canopy-preview.mjs';
 import { loadLandscapeSurvey } from '../../demo/regional/landscape-survey.mjs';
+import { regionalMercator } from '../../demo/regional/contract.mjs';
+import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import pasteur from '../../demo/regional/catalog/pasteur-landscape.json';
+import loire from '../../demo/regional/catalog/loire-landscape.json';
 
 const z = 16, scale = 2 ** z, x = 33196, y = 22545, extent = 4096;
 const ll = ([u,v]) => [(u+x)/scale,(v+y)/scale];
@@ -124,6 +127,30 @@ test('Parc Pasteur shares one cached survey across source tiles without loading 
   assert.ok(plants.some(plant=>plant.heightMeters>20&&plant.radiusMeters>5));
   assert.ok(plants.some(plant=>plant.variant==='scrub'));
   assert.equal(new Set(plants.map(plant=>plant.id)).size,plants.length);
+});
+
+test('Loire sand and woodland survive the handoff between a neighbouring sector and the river itself', async t => {
+  const fetch=t.mock.method(globalThis,'fetch',async url=>{
+    if(url.pathname.endsWith('/pasteur-landscape.json'))return Response.json(pasteur);
+    assert.ok(url.pathname.endsWith('/loire-landscape.json'));
+    return Response.json(loire);
+  });
+  const [approach,river]=await Promise.all([
+    loadLandscapeSurvey({z:16,x:33115,y:22807}),
+    loadLandscapeSurvey({z:16,x:33115,y:22809}),
+  ]);
+  const riverTile={level:16,x:33115,y:22809},parkTile={level:16,x:33115,y:22806};
+  assert.equal(approach.revisionAt(riverTile),river.revisionAt(riverTile));
+  assert.equal(approach.revisionAt(parkTile),'ign-pasteur-landscape-v1');
+  assert.equal(river.revisionAt(parkTile),null);
+  const sand=regionalMercator([1.9075,47.8962]);
+  assert.equal(approach.surfaces(...sand),LAND_SURFACE_IDS.SAND);
+  assert.equal(river.surfaces(...regionalMercator([1.9058,47.8966])),LAND_SURFACE_IDS.WOOD);
+  const crowns=river.featuresAt(riverTile);
+  assert.ok(crowns.some(plant=>plant.variant==='woodland'&&plant.heightMeters>10));
+  assert.ok(crowns.some(plant=>plant.variant==='scrub'));
+  assert.deepEqual(approach.featuresAt(riverTile),crowns);
+  assert.equal(fetch.mock.calls.filter(call=>call.arguments[0].pathname.endsWith('/loire-landscape.json')).length,1);
 });
 
 test('district horizon continues the ground, roads and settled vegetation between sectors', () => {
