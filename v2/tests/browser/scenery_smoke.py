@@ -145,11 +145,17 @@ async def run(base):
             await page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
             await page.mouse.wheel(0, -350)
             await page.evaluate('() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
-            await page.click('#rebase')
-            rebased = await page.evaluate(STATE)
-            assert rebased['terrain']['rebases'] == after['terrain']['rebases'] + 1
-            assert rebased['scenery']['loadedKeys'] == d['loadedKeys']
-            assert rebased['terrain']['geometryIds'] == after['terrain']['geometryIds']
+            # Compare the synchronous rebase itself while ordinary background
+            # sectors can still arrive during the previous camera movement.
+            prior, rebased = await page.evaluate(f'''() => {{
+                const snapshot = () => {STATE};
+                const prior = snapshot();
+                document.querySelector('#rebase').click();
+                return [prior,snapshot()];
+            }}''')
+            assert rebased['terrain']['rebases'] == prior['terrain']['rebases'] + 1
+            assert rebased['scenery']['loadedKeys'] == prior['scenery']['loadedKeys']
+            assert rebased['terrain']['geometryIds'] == prior['terrain']['geometryIds']
             assert abs(rebased['terrain']['markerNdc'][2] - after['terrain']['markerNdc'][2]) > 1e-5
 
             await page.click('#map-satellite')

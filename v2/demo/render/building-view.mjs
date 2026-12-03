@@ -309,9 +309,14 @@ function opening(data, edge, left, right, low, high, palette, type, variant) {
   }
   if (type === 'window') {
     const ledgeStart = Math.max(0, left - 0.05), ledgeEnd = Math.min(edge.length, right + 0.05);
-    wall(data, edge, ledgeStart, ledgeEnd, low - 0.065, low, palette.trim, 0.065);
-    data.polygon([point(ledgeStart, low, 0.065), point(ledgeStart, low),
-      point(ledgeEnd, low), point(ledgeEnd, low, 0.065)], palette.trim);
+    wall(data, edge, ledgeStart, ledgeEnd, low - 0.065, low - .018, palette.trim, .095,FINISH.stone);
+    data.polygon([point(ledgeStart,low-.018,.095),point(ledgeStart,low),
+      point(ledgeEnd,low),point(ledgeEnd,low-.018,.095)],palette.trim,FINISH.stone);
+    if(palette.domestic&&edge.isEntrance){
+      for(const [a,b] of [[left-.041,left],[right,right+.041]])
+        wall(data,edge,a,b,low,high,palette.trim,.019,FINISH.stone);
+      wall(data,edge,left-.041,right+.041,high,high+.075,palette.trim,.026,FINISH.stone);
+    }
   }
 }
 
@@ -331,6 +336,24 @@ function storeThreshold(data, edge, left, right, low, color) {
   data.polygon([rightBottom,c,d,rightBack],color,FINISH.stone);
 }
 
+function roomSurface(data,triangles,from,to,color,finish,horizontal=false) {
+  for(let i=from;i<to;i+=3)data.polygon(triangles.slice(i,i+3),color,finish,horizontal);
+}
+
+function paintRoom(data,{interior,edge,finish,floorTint,plaster,furniture}) {
+  data.setRoofAxis(edge.a,edge.b);
+  roomSurface(data,interior.floors,0,interior.floorFaces,floorTint,finish,true);
+  roomSurface(data,interior.solids,0,interior.ceilingFaces,plaster,FINISH.plaster,true);
+  roomSurface(data,interior.furniture,0,interior.furniture.length,furniture,FINISH.wood);
+  roomSurface(data,interior.upperFloors,0,interior.upperFloors.length,floorTint,finish,true);
+  roomSurface(data,interior.upperCeilings,0,interior.upperCeilings.length,plaster,FINISH.plaster,true);
+  roomSurface(data,interior.rims,0,interior.rims.length,plaster,FINISH.plaster);
+  if(interior.stairs){
+    const {steps,rails}=interior.stairs;
+    data.stairs.push([steps,fadedColor(0x7d6248)],[rails,fadedColor(0x584337)]);
+  }
+}
+
 function addPortal(data, building, edge, left, right, dimensions, palette, use, loading, garage) {
   const id = doorKey(building,garage);
   const { floor, lintel, ceiling, leafBottom, leafTop, leafDepth } = dimensions;
@@ -346,32 +369,26 @@ function addPortal(data, building, edge, left, right, dimensions, palette, use, 
   if (interior && !interior.floorFaces) return false;
   const surfaces = interior ? [...interior.floors,...interior.upperFloors,...(interior.stairs?.ramps??[])] :
     entryRamp(at,right-left,floor,ground);
-  const paint = (triangles, from, to, color, surface, horizontal=false) => {
-    for (let i=from; i<to; i+=3) data.polygon(triangles.slice(i,i+3),color,surface,horizontal);
-  };
+  let room;
   if(interior){
     data.stairBudget-=interior.stairCollisionTriangles;
-    data.setRoofAxis(edge.a,edge.b);
-    const floorTint=finish === FINISH.floorboards ? fadedColor(0x8d7055) : fadedColor(0x8c8881);
-    const plaster=fadedColor(0xb8ab96,.88);
-    paint(interior.floors,0,interior.floorFaces,floorTint,finish,true);
-    paint(interior.solids,0,interior.ceilingFaces,plaster,FINISH.plaster,true);
-    paint(interior.furniture,0,interior.furniture.length,fadedColor(use === 'retail' ? 0x4b6668 : 0x614d3a),FINISH.wood);
-    paint(interior.upperFloors,0,interior.upperFloors.length,floorTint,finish,true);
-    paint(interior.upperCeilings,0,interior.upperCeilings.length,plaster,FINISH.plaster,true);
-    paint(interior.rims,0,interior.rims.length,plaster,FINISH.plaster);
-    if(interior.stairs){
-      const {steps,rails}=interior.stairs;
-      data.stairs.push([steps,fadedColor(0x7d6248)],[rails,fadedColor(0x584337)]);
-    }
+    room={interior,edge,finish,floorTint:fadedColor(finish===FINISH.floorboards?0x8d7055:0x8c8881),
+      plaster:fadedColor(0xb8ab96,.88),furniture:fadedColor(use==='retail'?0x4b6668:0x614d3a)};
+    if(!data.deferInteriors)paintRoom(data,room);
   }
-  paint(surfaces,interior?.floorFaces??0,interior?.floors.length??surfaces.length,palette.foundation,FINISH.stone,true);
+  roomSurface(data,surfaces,interior?.floorFaces??0,interior?.floors.length??surfaces.length,palette.foundation,FINISH.stone,true);
   openingReveal(data,edge,left,right,floor,lintel,palette,.09);
+  if(palette.domestic&&!loading&&!glazed){
+    for (const [a,b] of [[left-.062,left],[right,right+.062]])
+      wall(data,edge,a,b,floor+.008,lintel,palette.trim,.024,FINISH.stone);
+    wall(data,edge,left-.062,right+.062,lintel,lintel+.071,palette.trim,.028,FINISH.stone);
+  }
   data.doors.push({
     id, building, hinge: at(0,floor,0), dx:edge.dx, dz:edge.dz, width:right-left, floor, ceiling, leafBottom, leafTop, leafDepth,
     interiorTop:interior?.interiorTop, storeys:interior?.storeys??0,
     shelter:interior?.shelter,
-    color: loading ? palette.shutter : glazed ? palette.frame : palette.door,
+    room:data.deferInteriors?room:undefined,
+    color: loading ? palette.shutter : glazed ? palette.frame : palette.finishedDoor,
     glass: glazed && !loading ? palette.glass : null, loading,
     collision: {edge:edge.index, left:edge.reverse ? 1-right/edge.length : left/edge.length,
       right:edge.reverse ? 1-left/edge.length : right/edge.length, floor, top:lintel, solids:interior?.solids??[]},
@@ -389,6 +406,15 @@ function facadeBlock(data, edge, left, right, low, high, depth, color, finish, s
     slot ? { edge, left, low, width: right-left, height: high-low, slot } : undefined);
   for (const points of [[a,b,f,e],[d,h,g,c],[b,c,g,f],[a,e,h,d]]) {
     data.polygon(points,color,finish);
+  }
+}
+
+function swingShutter(data,edge,left,right,bottom,top,paint) {
+  facadeBlock(data,edge,left,right,bottom,top,.048,paint,FINISH.wood);
+  const rail=paint.clone().multiplyScalar(.76);
+  for(const height of [.21,.78]){
+    const y=bottom+(top-bottom)*height;
+    wall(data,edge,left+.012,right-.012,y-.030,y+.030,rail,.064,FINISH.wood);
   }
 }
 
@@ -566,8 +592,8 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     if (!portalBay && !shop && palette.swingShutters && style===FACADE_STYLES.house) {
       const leaf=Math.min(openingWidth*.49,left-start-.07,end-right-.07);
       if(leaf>.23){
-        facadeBlock(data,edge,left-leaf-.025,left-.025,bottom,top,.052,palette.swingShutters,FINISH.wood);
-        facadeBlock(data,edge,right+.025,right+leaf+.025,bottom,top,.052,palette.swingShutters,FINISH.wood);
+        swingShutter(data,edge,left-leaf-.025,left-.025,bottom,top,palette.swingShutters);
+        swingShutter(data,edge,right+.025,right+leaf+.025,bottom,top,palette.swingShutters);
       }
     }
     if (floor === 1 && edge.isEntrance && composition?.balconette) balconette(data, edge, start, end, left, right, bottom, palette);
@@ -896,11 +922,12 @@ function gardenMasonry(data, walls, solids) {
   }
 }
 
-function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, shelterEnabled) {
+function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, shelterEnabled, deferInteriors) {
   const data = meshData();
   if (interactiveDoors) {
     data.doors = [];
     data.shelterEnabled = shelterEnabled;
+    data.deferInteriors=deferInteriors;
     data.stairs = [];
     data.stairBudget = BUILDING_LIMITS.maxStairCollisionTrianglesPerCell;
   }
@@ -932,6 +959,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
       reveal: fadedColor(wallTint,0.66),
       frame: fadedColor(building.trimColor, building.profile === 'coastal' ? 0.7 : 0.54),
       door: fadedColor(['coastal','maghreb'].includes(building.profile) ? 0x336b6d : 0x5b4540),
+      finishedDoor: fadedColor([0xf5f2ea,0xd1e8fa,0xe4d8c6,0xd9e6d3][(seed>>>10)%4]),
       glass: fadedColor(building.profile === 'makkah' ? 0x3e5d54 : building.profile === 'modern' ? 0x475d6a : 0x364d59),
       roof: fadedColor(building.roofColor), roofSide: fadedColor(building.roofColor, 0.87),
       accent: fadedColor(shopColors[seed % shopColors.length]),
@@ -986,6 +1014,13 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     if (data.indices.length > indicesBefore) renderedBuildings.push(building);
   }
   if (!data.indices.length) return null;
+  const {geometry,stairs,bytes}=modelGeometry(data);
+  return { geometry, stairs, renderedBuildings, doors:data.doors ?? [], approaches:data.approaches,gardenWalls,gardenSolids,
+    stats: { buildingCount: renderedBuildings.length, detailedBays, facadeModules: data.facadeModules,
+      triangles: data.indices.length / 3 + (stairs?.attributes.position.count ?? 0) / 3, bytes } };
+}
+
+function modelGeometry(data) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
   // Keep the full-detail facade in memory for the upcoming street as well.
@@ -1002,9 +1037,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
   const stairs = stairGeometry(data.stairs);
   const vertexBytes = geo => Object.values(geo.attributes).reduce((sum, attr) => sum + attr.array.byteLength, 0);
   const bytes = geometry.index.array.byteLength + vertexBytes(geometry) + (stairs ? vertexBytes(stairs) : 0);
-  return { geometry, stairs, renderedBuildings, doors:data.doors ?? [], approaches:data.approaches,gardenWalls,gardenSolids,
-    stats: { buildingCount: renderedBuildings.length, detailedBays, facadeModules: data.facadeModules,
-      triangles: data.indices.length / 3 + (stairs?.attributes.position.count ?? 0) / 3, bytes } };
+  return {geometry,stairs,bytes};
 }
 
 /** Stair joinery has no façade attributes or window shader. Keep its lighting normals and colours packed. */
@@ -1035,17 +1068,47 @@ function stairGeometry(groups) {
   return geometry;
 }
 
-function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors) {
+const WOOD_UNIFORMS='uniform sampler2D zeranaInteriorWood; uniform float zeranaInteriorWoodReady;';
+
+function stairMaterial(wood) {
+  const material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.79,side:THREE.DoubleSide});
+  if (!wood) return material;
+  material.onBeforeCompile=shader=>{
+    Object.assign(shader.uniforms,wood);
+    shader.vertexShader=`varying vec3 vStairPosition, vStairNormal;
+      ${shader.vertexShader}`.replace('#include <begin_vertex>',`#include <begin_vertex>
+        vStairPosition=position;
+        vStairNormal=normal;
+      `);
+    shader.fragmentShader=`${WOOD_UNIFORMS}
+      varying vec3 vStairPosition, vStairNormal;
+      ${shader.fragmentShader}`.replace('#include <color_fragment>',`#include <color_fragment>
+        if(zeranaInteriorWoodReady>.5) {
+          vec3 weights=abs(vStairNormal);
+          weights=weights*weights/max(dot(weights,weights),.001);
+          vec3 p=vStairPosition*.74;
+          vec3 wood=texture2D(zeranaInteriorWood,p.zy).rgb*weights.x
+            +texture2D(zeranaInteriorWood,p.xz).rgb*weights.y
+            +texture2D(zeranaInteriorWood,p.xy).rgb*weights.z;
+          diffuseColor.rgb*=mix(vec3(1.),wood*2.15,.84);
+        }
+      `);
+  };
+  return material;
+}
+
+function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, wood) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 });
   if (!detailTexture) return material;
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v12/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v12/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
     if (facadeAtlas) Object.assign(shader.uniforms, facadeAtlas);
+    if (wood) Object.assign(shader.uniforms,wood);
     shader.uniforms.zeranaBuildingGrain = { value: detailTexture };
     shader.vertexShader = /* glsl */`
       attribute vec2 buildingMetricUv;
@@ -1070,6 +1133,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors) {
     shader.fragmentShader = /* glsl */`
       ${scans ? scanUniforms : ''}
       ${sky ? skySampling : ''}
+      ${wood ? WOOD_UNIFORMS : ''}
       ${facadeAtlas ? `
       uniform sampler2D zeranaFacadeAtlas;
       uniform float zeranaFacadeReady;
@@ -1167,6 +1231,12 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors) {
           contrast += .16 * grain.g;
           materialRoughness = .90 + .08 * grain.g;
         }
+        ${wood ? `
+        if(finish==14. && zeranaInteriorWoodReady>.5) {
+          vec3 grain=texture2D(zeranaInteriorWood,meters*.74).rgb;
+          diffuseColor.rgb*=mix(vec3(1.),grain*2.12,.83*closeDetail);
+          contrast*=.55;
+        }` : ''}
         diffuseColor.rgb *= 1.0 + closeDetail * contrast ${scans ? '* (1. - scanWeight)' : ''};
       }
       vec2 gridAA=clamp(fwidth(vBuildingGrid.xy),vec2(.001),vec2(.25));
@@ -1268,23 +1338,45 @@ export class BuildingView {
     return this.facadeAtlas;
   }
 
+  loadInteriorWood() {
+    if (!this.view.renderer || !this.view.surfaceDetail) return undefined;
+    if (!this.interiorWood) {
+      const uniforms={zeranaInteriorWood:{value:null},zeranaInteriorWoodReady:{value:0}};
+      this.interiorWood=uniforms;
+      const asset=new URL('../assets/streets/interior-wood.webp',import.meta.url).href;
+      this.interiorWoodLoading=new THREE.TextureLoader().loadAsync(asset).then(texture=>{
+        if(this.interiorWood!==uniforms){texture.dispose();return;}
+        texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
+        texture.colorSpace=THREE.SRGBColorSpace;
+        texture.anisotropy=Math.min(8,this.view.renderer.capabilities.getMaxAnisotropy());
+        this.view.renderer.initTexture(texture);
+        uniforms.zeranaInteriorWood.value=texture;
+        uniforms.zeranaInteriorWoodReady.value=1;
+      },()=>{ /* Procedural floorboards remain available. */ });
+    }
+    return this.interiorWood;
+  }
+
   dispose() {
     this.facadeAtlas?.zeranaFacadeAtlas.value?.dispose();
     this.facadeAtlas = null;
+    this.interiorWood?.zeranaInteriorWood.value?.dispose();
+    this.interiorWood=null;
   }
 
   stage(cell, packet) {
     if (!packet?.buildings?.length) return null;
     if (!cell || packet.terrainSourceId !== cell.packet.sourceId) throw new Error('BUILDING_RENDER_SOURCE_MISMATCH');
-    const result = buildGeometry(packet,cell.packet,this.showUses,this.useModules,this.interactiveDoors,this.shelterEnabled);
+    const result = buildGeometry(packet,cell.packet,this.showUses,this.useModules,this.interactiveDoors,this.shelterEnabled,this.deferInteriors);
     if (!result) return null;
     const { geometry, stairs, renderedBuildings, doors, approaches, gardenWalls, gardenSolids, stats } = result;
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
+    const wood = doors.some(door=>door.storeys>0) ? this.loadInteriorWood() : undefined;
     const material = buildingMaterial(this.view.surfaceDetail,
-      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length);
+      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length,wood);
     if (doors.length) material.side = THREE.DoubleSide;
-    const stairMaterial=stairs ? new THREE.MeshStandardMaterial({vertexColors:true,roughness:.80,side:THREE.DoubleSide}) : null;
-    const resources=stairs ? [geometry,material,stairs,stairMaterial] : [geometry,material];
+    const stairFinish=stairs ? stairMaterial(wood) : null;
+    const resources=stairs ? [geometry,material,stairs,stairFinish] : [geometry,material];
     try {
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = 'procedural-buildings';
@@ -1293,7 +1385,7 @@ export class BuildingView {
       mesh.receiveShadow = true;
       let stairMesh;
       if (stairs) {
-        stairMesh=new THREE.Mesh(stairs,stairMaterial);
+        stairMesh=new THREE.Mesh(stairs,stairFinish);
         stairMesh.name='building-stairs';
         stairMesh.castShadow=true;
         stairMesh.receiveShadow=true;
@@ -1304,8 +1396,8 @@ export class BuildingView {
         this.view.own(resource);
         cell.resources.add(resource);
       }
-      return { cell, packet, mesh, geometry, material, stairMesh, resources, renderedBuildings, doors, approaches,
-        gardenWalls,gardenSolids,stats,disposed:false };
+      return { cell, packet, mesh, geometry, material, stairMesh, resources, renderedBuildings, doors, approaches,wood,
+        gardenWalls,gardenSolids,stats,interiors:new Set(),disposed:false };
     } catch (error) {
       for (const resource of resources) resource.dispose();
       throw error;
@@ -1315,7 +1407,37 @@ export class BuildingView {
   async compile(handle, waitForAssets = false) {
     if (!handle) return;
     if (waitForAssets && handle.stats.facadeModules) await this.facadeAtlasLoading;
+    if (waitForAssets && handle.wood) await this.interiorWoodLoading;
     if (!handle.disposed) await this.view.renderer.compileAsync(handle.mesh, this.view.camera, this.view.scene);
+  }
+
+  showInterior(handle,plan) {
+    if(!plan?.room || !handle || handle.disposed || handle.interiors.has(plan.id))return 0;
+    const data=meshData();
+    data.stairs=[];
+    paintRoom(data,plan.room);
+    const {geometry,stairs,bytes}=modelGeometry(data);
+    const mesh=new THREE.Mesh(geometry,handle.material);
+    mesh.name='building-interior';
+    const resources=[geometry];
+    if(stairs){
+      const finish=stairMaterial(handle.wood);
+      const steps=new THREE.Mesh(stairs,finish);
+      steps.name='building-stairs';
+      steps.castShadow=steps.receiveShadow=true;
+      resources.push(stairs,finish);
+      mesh.add(steps);
+    }
+    mesh.castShadow=mesh.receiveShadow=true;
+    handle.mesh.add(mesh);
+    for(const resource of resources){
+      this.view.own(resource);
+      handle.cell.resources.add(resource);
+      handle.resources.push(resource);
+    }
+    handle.interiors.add(plan.id);
+    this.view.renderer?.compileAsync(mesh,this.view.camera,this.view.scene).catch(()=>{});
+    return bytes;
   }
 
   warm(handle) {

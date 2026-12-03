@@ -1,8 +1,8 @@
-import { BoxGeometry, Color, DynamicDrawUsage, InstancedMesh, MeshStandardMaterial, Object3D } from 'three';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { frameTransform, transformDirection, transformPoint } from '../../src/geo/floating-origin.ts';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { doorKey, insideBuilding, MAX_SAVED_DOORS } from './portal-plan.mjs';
+import { DoorVisuals } from '../render/door-visuals.mjs';
 
 const REACH = 2.45;
 const ROTATION = Math.PI * .52;
@@ -48,15 +48,15 @@ function obstructed(door, progress, foot) {
 }
 
 export class DoorLayer {
-  constructor() {
+  constructor(view,onApproach) {
     this.open = new Set();
     this.animating = new Set();
-    this.geometry = new BoxGeometry(1,1,1);
-    this.slab = new MeshStandardMaterial({roughness:.72});
-    this.inlay = new MeshStandardMaterial({roughness:.49});
-    this.metal = new MeshStandardMaterial({color:0x9b8055,roughness:.44,metalness:.48});
-    this.dark = new Color(0x302a25);
-    this.placement = new Object3D();
+    this.visuals=new DoorVisuals(view);
+    this.onApproach=onApproach;
+  }
+
+  prepare(plans) {
+    if(plans?.some(plan=>!plan.loading&&!plan.glass))return this.visuals.prepare();
   }
 
   restore(ids = [], interior, onPrompt, interiorHeight) {
@@ -75,17 +75,11 @@ export class DoorLayer {
 
   add(cell, plans, physics) {
     if (!plans.length || !physics) return null;
-    const handle = { cell, doors:[], meshes:[], floors:indexFor(plans.flatMap(plan => plan.surfaces)), physics };
-    for (const material of [this.slab,this.inlay,this.metal]) {
-      const mesh = new InstancedMesh(this.geometry,material,plans.length);
-      mesh.instanceMatrix.setUsage(DynamicDrawUsage);
-      mesh.frustumCulled = false;
-      mesh.receiveShadow = true;
-      handle.meshes.push(mesh);
-    }
+    const {meshes,visuals}=this.visuals.stage(plans);
+    const handle = { cell, doors:[], meshes, floors:indexFor(plans.flatMap(plan => plan.surfaces)), physics };
     handle.doors = plans.map((plan,index) => {
       const target = this.open.has(plan.id);
-      return {plan,index,target,progress:Number(target),handle};
+      return {plan,visual:visuals[index],target,progress:Number(target),handle};
     });
     for (const door of handle.doors) this.render(door);
     if (!this.collide(handle)) {
@@ -93,31 +87,12 @@ export class DoorLayer {
       return null;
     }
     cell.root.add(...handle.meshes);
+    this.visuals.invalidateShadows();
     return handle;
   }
 
   render(door) {
-    const [slab,inlay,handle] = door.handle.meshes;
-    const {index,plan} = door;
-    const {start,x,z,width,base,top} = leafPose(door,door.progress);
-    const height=top-base, direction=Math.atan2(-z,x);
-    const place = (mesh, along, y, w, h, depth, color) => {
-      this.placement.position.set(start[0]+x*along,y,start[2]+z*along);
-      this.placement.rotation.y=direction;
-      this.placement.scale.set(w,h,depth);
-      this.placement.updateMatrix();
-      mesh.setMatrixAt(index,this.placement.matrix);
-      mesh.instanceMatrix.needsUpdate = true;
-      if (color) { mesh.setColorAt(index,color); mesh.instanceColor.needsUpdate = true; }
-    };
-    place(slab,width/2,(base+top)/2,width,height,plan.leafDepth,plan.color);
-    if (plan.loading) {
-      place(inlay,width/2,base+height*.50,width*.92,height*.72,plan.leafDepth+.009,plan.color);
-      place(handle,width/2,base+height*.14,.12,.04,.12);
-    } else {
-      place(inlay,width/2,base+height*.68,width*.77,height*.47,plan.leafDepth+.009,plan.glass ?? this.dark);
-      place(handle,width*.84,base+Math.min(height*.48,1.04),Math.min(.11,width*.12),.046,.16);
-    }
+    this.visuals.render(door.visual,door.plan,leafPose(door,door.progress));
   }
 
   collide(handle) {
@@ -130,18 +105,16 @@ export class DoorLayer {
     for (const door of handle.doors) this.animating.delete(door);
     handle.physics.setBuildingPortals(handle.cell.packet,null,null);
     for (const mesh of handle.meshes) { mesh.removeFromParent(); mesh.dispose(); }
+    this.visuals.invalidateShadows();
   }
 
   dispose() {
-    this.geometry.dispose();
-    this.slab.dispose();
-    this.inlay.dispose();
-    this.metal.dispose();
+    this.visuals.dispose();
     this.animating.clear();
   }
 
-  nearby(records, pose, frame) {
-    let best=null, nearest=REACH;
+  nearby(records, pose, frame, reach=REACH) {
+    let best=null, nearest=reach;
     for (const detail of records.values()) {
       const handle=detail.portals;
       if (!handle?.cell.root.visible) continue;
@@ -163,11 +136,11 @@ export class DoorLayer {
         best=door; nearest=distance;
       }
     }
-    return best;
+    return best&&{door:best,distance:nearest};
   }
 
   toggle(records, pose, frame) {
-    const door=this.nearby(records,pose,frame);
+    const door=this.nearby(records,pose,frame)?.door;
     if (!door) return null;
     const foot=ecefToThreeLocal(pose.footEcef,door.handle.cell.packet.anchor);
     const target=!door.target;
@@ -176,6 +149,7 @@ export class DoorLayer {
       const progress=door.progress+(Number(target)-door.progress)*i/12;
       if (obstructed(door,progress,foot)) return 'blocked';
     }
+    if(target)this.onApproach?.(door);
     door.target=target;
     if (target) {
       this.open.add(door.plan.id);
@@ -201,11 +175,13 @@ export class DoorLayer {
       if (door.progress===goal) this.animating.delete(door);
     }
     for (const handle of changed) this.collide(handle);
+    if(changed.size)this.visuals.invalidateShadows();
     this.probeTimer=(this.probeTimer ?? 0)-dt;
     if (this.probeTimer>0) return;
     this.probeTimer=.10;
-    const door=this.nearby(records,pose,frame);
-    this.prompt(door ? door.target?'close':'open' : null);
+    const nearby=this.nearby(records,pose,frame,REACH+1.35);
+    if(nearby)this.onApproach?.(nearby.door);
+    this.prompt(nearby&&nearby.distance<REACH ? nearby.door.target?'close':'open' : null);
   }
 
   interiorAt(ecef, records) {

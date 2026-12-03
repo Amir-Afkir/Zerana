@@ -15,7 +15,8 @@ export class DistrictDetails {
     this.stream = stream;
     this.roads = roads;
     this.buildings = new BuildingView(view,undefined,undefined,interactiveDoors);
-    this.doors = interactiveDoors ? new DoorLayer() : null;
+    this.buildings.deferInteriors=interactiveDoors;
+    this.doors = interactiveDoors ? new DoorLayer(view,door=>this.prepareInterior(door.handle.detail,door.plan)) : null;
     this.buildings.onFacadeAtlasReady = () => this.report();
     this.greenery = new StreetGreeneryView(view);
     this.records = new Map();
@@ -73,6 +74,19 @@ export class DistrictDetails {
     return !!shown?.size && [...shown].every(key => this.records.has(key));
   }
 
+  prepareInterior(detail,plan) {
+    if(!detail?.building)return;
+    const room=detail.building.doors.find(door=>door.building===plan.building&&door.room);
+    if(!room)return;
+    const bytes=this.buildings.showInterior(detail.building,room);
+    if(!bytes)return;
+    this.bytes+=bytes;
+    detail.residentBytes=(detail.residentBytes||0)+bytes;
+    this.shelter?.mount(detail,room);
+    this.doors.visuals.invalidateShadows();
+    if(detail.stage==='ready')this.report();
+  }
+
   finish(detail) {
     const terrain = detail.road.bundle.packet;
     const player = this.stream.player.player;
@@ -82,6 +96,7 @@ export class DistrictDetails {
       const spawn = ecefToThreeLocal(this.stream.player.origin, terrain.anchor);
       const plans = detail.building.doors;
       detail.portals = this.doors?.add(detail.building.cell,plans,this.stream.player.physics);
+      if(detail.portals)detail.portals.detail=detail;
       const entries = detail.portals ? new Map() : undefined;
       if(entries)for(const {building,collision} of plans){
         const openings=entries.get(building.id)??[];
@@ -92,6 +107,10 @@ export class DistrictDetails {
       const walls = buildBuildingWallIndex(terrain, { ...detail.road.buildings, buildings: generated }, foot, spawn, entries,gardenSolids);
       if (walls) detail.hasWalls = this.stream.player.physics.setBuildingWalls(terrain, walls);
       const interior = detail.portals && plans.find(plan => plan.storeys && doorKey(plan.building) === this.doors.resumeInterior);
+      for (const {plan,target} of detail.portals?.doors??[]) {
+        if(target || plan===interior || (plan.room&&insideBuilding(foot[0],foot[2],plan.building)))
+          this.prepareInterior(detail,plan);
+      }
       if (interior && insideBuilding(foot[0],foot[2],interior.building)) {
         const height=interior.floor+(this.doors.resumeInteriorHeight??0);
         const origins=[[foot[0],interior.floor,foot[2]]];
@@ -106,7 +125,6 @@ export class DistrictDetails {
       }
     }
     this.buildings.commit(detail.building);
-    this.shelter?.mount(detail);
     this.greenery.commit(detail.trees);
     this.buildings.view.paintDistrictFrontage(detail.road.cell,detail.building,detail.trees);
     detail.labels=detail.trees?.furnishings?.filter(item=>item.label);
@@ -184,7 +202,8 @@ export class DistrictDetails {
         detail.stage = 'compile';
       } else if (detail.stage === 'compile') {
         detail.stage = 'waiting';
-        Promise.all([this.buildings.compile(detail.building,prefetch), this.greenery.compile(detail.trees,prefetch)]).then(
+        Promise.all([this.buildings.compile(detail.building,prefetch), this.greenery.compile(detail.trees,prefetch),
+          this.doors?.prepare(detail.building?.doors)]).then(
           () => { if (this.pending === detail) detail.stage = 'building-upload'; },
           () => { if (this.pending === detail) detail.stage = 'failed'; },
         );
@@ -213,6 +232,7 @@ export class DistrictDetails {
       facadeOpenings: detail.building?.stats.detailedBays || 0,
       facadeModules: detail.building?.stats.facadeModules || 0,
       doors: detail.portals?.doors.length || 0,
+      interiors: detail.building?.interiors.size || 0,
       stairs: detail.building?.doors.reduce((count,door)=>count+Math.max(0,door.storeys-1),0) || 0,
       gardenWalls:detail.building?.gardenWalls.length || 0,
       trees: detail.trees?.trees.length || 0,
@@ -223,6 +243,8 @@ export class DistrictDetails {
     window.__ZERANA_DISTRICT_DEBUG__ = { cells, residentBytes: this.bytes, maxGeometryBytes: this.geometryBudget,
       failedCells: this.failedCells,
       importedFurnitureModels:this.greenery.furniture?.size??0,
+      doorWood:this.doors?.visuals.textures.length?'poly-haven':'fallback',
+      interiorWood:this.buildings.interiorWood?.zeranaInteriorWoodReady.value?'poly-haven':'fallback',
       prefetchedKeys:[...this.records].filter(([key,detail])=>detail.stage==='ready'&&!this.stream.shown?.has(key)).map(([key])=>key),
       facadeAssets: this.buildings.facadeAtlas?.zeranaFacadeReady.value === 1 ? 'poly-haven' : 'procedural' };
   }

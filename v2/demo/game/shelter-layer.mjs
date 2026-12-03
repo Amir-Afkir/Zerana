@@ -104,15 +104,18 @@ export class ShelterLayer {
     this.point=new THREE.Vector3();
   }
 
-  mount(detail) {
+  mount(detail,only) {
     const portals=detail.portals;
-    if (!portals || !portals.doors.some(({plan})=>plan.shelter)) return;
-    const handle={cell:portals.cell,physics:portals.physics,rooms:[],owner:this};
-    for (const {plan} of portals.doors) {
-      if (!plan.shelter) continue;
+    if (!portals) return;
+    const plans=only?[only]:portals.doors.map(door=>door.plan)
+      .filter(plan=>detail.building?.interiors.has(plan.id));
+    const rooms=plans.filter(plan=>plan.shelter&&!this.rooms.has(doorKey(plan.building)));
+    if(!rooms.length)return;
+    const handle=detail.shelter?.owner===this&&this.handles.has(detail.shelter)?detail.shelter :
+      {cell:portals.cell,physics:portals.physics,rooms:[],owner:this};
+    for (const plan of rooms) {
       const id=doorKey(plan.building), group=new THREE.Group();
       group.name='shelter-interior';
-      group.visible=false;
       const place=(kind,pos,yaw)=>{
         const mesh=new THREE.Mesh(this.geometry.get(kind),this.material);
         mesh.position.fromArray(pos);

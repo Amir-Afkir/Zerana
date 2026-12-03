@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Scene } from 'three';
+import { PerspectiveCamera, Scene } from 'three';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { frameTransform } from '../../src/geo/floating-origin.ts';
@@ -68,6 +68,26 @@ test('scenery refresh deduplicates sectors and preserves the last valid revision
   assert.equal(horizon.scenery.values().next().value.revision,'next');
   horizon.clear();
   assert.equal(scene.children.length,0);
+});
+
+test('opaque distance haze culls a scenery layer without evicting its geometry',()=>{
+  const horizon=new ReliefHorizon(new Scene());
+  horizon.installScenery([{id:tile,revision:'fog',anchor,layers:[triangle('road')]}],anchor);
+  const layer=horizon.scenery.values().next().value.layers[0];
+  const camera=new PerspectiveCamera();
+  camera.position.set(-80,0,0);
+  camera.lookAt(0,0,0);
+  horizon.cullFoggedScenery(camera,70);
+  assert.equal(layer.mesh.visible,false);
+  assert.equal(horizon.fogCulledTriangles,1);
+  assert.equal(horizon.scenery.size,1);
+  horizon.cullFoggedScenery(camera,90);
+  assert.equal(layer.mesh.visible,true);
+  horizon.setSceneryLayers({roads:false});
+  horizon.cullFoggedScenery(camera,70);
+  horizon.cullFoggedScenery(camera,90);
+  assert.equal(layer.mesh.visible,false);
+  horizon.clear();
 });
 
 test('byte pressure retains playable and nearby sectors instead of evicting by arrival order', () => {

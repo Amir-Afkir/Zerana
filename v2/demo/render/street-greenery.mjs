@@ -435,6 +435,7 @@ export class StreetGreeneryView {
   applyModel(mesh, model) {
     mesh.geometry = mesh.userData.hedge ? model.hedgeGeometry : model.geometry;
     mesh.material = model.material;
+    for(const material of [mesh.material].flat())this.view.haze?.apply(material);
     mesh.computeBoundingSphere();
     if (mesh.castShadow && model.depthMaterial) {
       mesh.customDepthMaterial = model.depthMaterial;

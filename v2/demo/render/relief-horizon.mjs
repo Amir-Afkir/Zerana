@@ -131,6 +131,7 @@ function makeSceneryLayer(layer, id, cells, emptyMask) {
   if(facades)geometry.setAttribute('sceneryFacade',new THREE.BufferAttribute(facades,3));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();
+  geometry.computeBoundingBox();
   const texture = map ? new THREE.DataTexture(map.rgba, map.size, map.size) : null;
   if (texture) {
     texture.colorSpace = THREE.SRGBColorSpace;
@@ -253,8 +254,11 @@ function updateJoinGeometry(geometry, edges, world, quads) {
 
 /** A separately owned render-only layer. None of its meshes can become colliders. */
 export class ReliefHorizon {
-  constructor(scene) {
+  constructor(scene, haze) {
     this.scene = scene;
+    this.haze = haze;
+    this.fogForward=new THREE.Vector3();
+    this.fogEye=new THREE.Vector3();
     this.root = new THREE.Group();
     this.root.name = 'relief-horizon';
     this.tiles = new Map();
@@ -386,6 +390,7 @@ export class ReliefHorizon {
         const cells = this.sceneryCoverage.get(SCENERY_COVERAGE[layer.kind])?.cells ?? [];
         const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask);
         if (!record) break;
+        this.haze?.apply(record.mesh.material);
         if (record.kind === 'water') updateWaterLighting(record.mesh.material,this.sceneryLighting);
         record.mesh.visible = !record.fullyCovered && this.sceneryLayers[SCENERY_COVERAGE[layer.kind]] !== false;
         group.add(record.mesh);
@@ -436,7 +441,7 @@ export class ReliefHorizon {
         const layer = sector.layers.find(record => SCENERY_COVERAGE[record.kind] === name);
         if (!layer) continue;
         syncCoverageMask(layer,cells,this.emptyMask);
-        layer.mesh.visible = !layer.fullyCovered && this.sceneryLayers[name] !== false;
+        this.updateLayerVisibility(layer);
       }
     }
   }
@@ -510,7 +515,7 @@ export class ReliefHorizon {
     if (Object.entries(options).every(([name,enabled]) => this.sceneryLayers[name] === enabled)) return;
     Object.assign(this.sceneryLayers, options);
     for (const sector of this.scenery.values()) for (const layer of sector.layers) {
-      layer.mesh.visible = !layer.fullyCovered && this.sceneryLayers[SCENERY_COVERAGE[layer.kind]] !== false;
+      this.updateLayerVisibility(layer);
     }
     this.syncReliefCoverage();
   }
@@ -523,16 +528,46 @@ export class ReliefHorizon {
     }
   }
 
+  updateLayerVisibility(layer) {
+    layer.mesh.visible = !layer.fullyCovered && !layer.fogHidden && this.sceneryLayers[SCENERY_COVERAGE[layer.kind]] !== false;
+  }
+
+  /** Skip geometry whose closest vertex is already behind opaque fog.
+   * This cut never changes scene ownership or resident scenery. */
+  cullFoggedScenery(camera, far=Infinity) {
+    let skipped=0;
+    const limit=far+3;
+    const direction=camera.getWorldDirection(this.fogForward);
+    const eye=camera.getWorldPosition(this.fogEye);
+    for (const {group,layers} of this.scenery.values()) {
+      const m=group.matrix.elements;
+      const dx=direction.x,dy=direction.y,dz=direction.z;
+      const x=dx*m[0]+dy*m[1]+dz*m[2],y=dx*m[4]+dy*m[5]+dz*m[6],z=dx*m[8]+dy*m[9]+dz*m[10];
+      const origin=dx*(m[12]-eye.x)+dy*(m[13]-eye.y)+dz*(m[14]-eye.z);
+      for (const layer of layers) {
+        const {min,max}=layer.mesh.geometry.boundingBox;
+        const front=origin+x*(x>=0?min.x:max.x)+y*(y>=0?min.y:max.y)+z*(z>=0?min.z:max.z);
+        const hidden=front>=limit;
+        if(hidden)skipped+=layer.triangles;
+        if(hidden===Boolean(layer.fogHidden))continue;
+        layer.fogHidden=hidden;
+        this.updateLayerVisibility(layer);
+      }
+    }
+    this.fogCulledTriangles=skipped;
+  }
+
   scenerySnapshot() {
     const layers = {}, visible = {};
-    let triangles = 0;
+    let triangles = 0, fogCulled=0;
     const active = this.root.visible && this.sceneryRoot.visible;
     for (const sector of this.scenery.values()) for (const layer of sector.layers) {
       layers[layer.kind] = (layers[layer.kind] ?? 0) + 1;
       if (active && layer.mesh.visible) visible[layer.kind] = (visible[layer.kind] ?? 0) + 1;
       triangles += layer.triangles;
+      if(layer.fogHidden)fogCulled+=layer.triangles;
     }
-    return {sectors: this.scenery.size, loadedKeys:[...this.scenery.keys()], layers, visible, triangles,
+    return {sectors: this.scenery.size, loadedKeys:[...this.scenery.keys()], layers, visible, triangles,fogCulled,
       bytes: this.sceneryBytes, maxSectors: MAX_SCENERY_SECTORS, maxBytes: MAX_SCENERY_BYTES};
   }
 

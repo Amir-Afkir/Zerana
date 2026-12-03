@@ -99,7 +99,11 @@ export class TerrainView{
     };
     this.animate(performance.now());
   }
-  own(resource){this.resources.add(resource);return resource;}
+  own(resource){
+    if(resource.isMaterial)this.haze?.apply(resource);
+    else if(resource.isMesh)for(const material of [resource.material].flat())this.haze?.apply(material);
+    this.resources.add(resource);return resource;
+  }
   clearPatch(){
     this.patchRoot.clear();for(const resource of this.resources)resource.dispose();this.resources.clear();
     this.cellViews=[];this.markerRoot=null;this.grid=null;

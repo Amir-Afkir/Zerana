@@ -159,7 +159,7 @@ function showLoadingRelief({tiles,scenery,attributions},position,site){
   if(!tiles?.length&&!scenery?.length&&!site)return;
   if(!loadingRelief){
     const {camera,controls,patchRoot}=view;
-    loadingRelief={layer:new ReliefHorizon(view.scene),scenery:new Map(),world:createGeoAnchor(position),position:camera.position.clone(),
+    loadingRelief={layer:new ReliefHorizon(view.scene,view.haze),scenery:new Map(),world:createGeoAnchor(position),position:camera.position.clone(),
       up:camera.up.clone(),target:controls.target.clone(),patchVisible:patchRoot.visible,
       playerVisible:playerSession.root.visible,attributionHidden:$('attribution').hidden,badge:$('source-badge').textContent};
     horizon?.setVisible(false);
@@ -434,7 +434,7 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     if(loadingRelief)finishLoadingRelief(true);
     else{horizon?.clear();horizon=null;}
     if(district&&!manualMode&&params.get('scenery')!=='0'){
-      horizon=new ReliefHorizon(view.scene);
+      horizon=new ReliefHorizon(view.scene,view.haze);
       districtScenery=new DistrictScenery(sector=>queueScenery(pendingScenery,[sector]));
     }
     activeSite=site;
@@ -580,7 +580,7 @@ try{
   },message=>{streamNotice.textContent=message;streamNotice.hidden=!message;},preview=>{
     if(busy||!world)return;
     try{
-      horizon??=new ReliefHorizon(view.scene);
+      horizon??=new ReliefHorizon(view.scene,view.haze);
       queueScenery(pendingRelief,preview.tiles,MAX_RELIEF_TILES);
       queueScenery(pendingScenery,preview.scenery);
     }catch{/* A visual update does not stop streaming. */}
@@ -599,7 +599,7 @@ try{
         id=>pendingScenery.has(streamCellKey(id)));
       if(previous!==districtScenery.present)horizonDirty=true;
     }
-    atmosphere.update(dt);
+    atmosphere.update(dt,playerSession.lastPose?.foot);
     if(gameControls&&playerSession.active&&!busy&&!document.hidden){
       const {lastPose,physics}=playerSession;
       const clock=shelterLayer?.update(dt,lastPose,world,physics);
@@ -615,6 +615,10 @@ try{
       else if (zombieEncounter) zombieEncounter.model.visible=false;
     }
     if(landmarksDirty)syncHorizon();else if(horizonDirty)syncHorizonCoverage();
+    if(horizon) {
+      horizon.cullFoggedScenery(view.camera,cameraMode==='walk'&&!activeSite ? view.scene.fog?.far : Infinity);
+      if(window.__ZERANA_SCENERY_DEBUG__)window.__ZERANA_SCENERY_DEBUG__.fogCulled=horizon.fogCulledTriangles;
+    }
     if((metricsPending||$('diagnostics').open)&&performance.now()>=nextMetrics)refreshMetrics();
   };
   $('diagnostics').addEventListener('toggle',()=>{

@@ -64,6 +64,10 @@ async def verify_resume(browser, url):
         release.set()
         cold = await playing(page)
         assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.importedFurnitureModels >= 12')
+        assert await page.evaluate('''() => {
+            const d=window.__ZERANA_DISTRICT_DEBUG__;
+            return d.doorWood==='poly-haven' && d.interiorWood==='poly-haven' && d.cells.some(cell=>cell.interiors>0);
+        }''')
         checkpoint = await page.evaluate("JSON.parse(localStorage.getItem('zerana.save')).checkpoint")
         assert checkpoint['interior'] == HOUSE
         assert abs(checkpoint['latitude'] - INTERIOR['latitude']) < 1e-8
@@ -88,6 +92,7 @@ async def verify_crossing(browser, url):
           return stream.prefetchKeys.length===3 && stream.prefetchKeys.every(key=>ready.includes(key));
         }''', timeout=20000)
         before = await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
+        assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.cells.every(cell=>cell.interiors===0)')
         horizon = await page.evaluate('window.__ZERANA_SCENERY_DEBUG__')
         assert horizon['sectors'] >= 9 and all(horizon['visible'].get(kind, 0) > 0
                                                for kind in ('cover','road','buildings','trees')), horizon
@@ -107,6 +112,30 @@ async def verify_crossing(browser, url):
           const details=window.__ZERANA_DISTRICT_DEBUG__.cells;
           return window.__ZERANA_STREAM_DEBUG__.shownKeys.every(key=>details.some(cell=>cell.key===key&&cell.stage==='ready'));
         }''')
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_lazy_door(browser, url):
+    door = dict(longitude=1.9489278245466353, latitude=47.93242839903084,
+                heading=-3.07, pitch=.16)
+    loaded = 'window.__ZERANA_DISTRICT_DEBUG__.cells.reduce((n,cell)=>n+cell.interiors,0)'
+    context, page, errors = await setup(browser, url, door, extra_save={'shelter': {'seed':42,'elapsed':359,'changes':[]}})
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        assert await page.evaluate(loaded) == 0
+        await page.keyboard.down('ArrowUp')
+        try:
+            await page.get_by_role('button', name='Ouvrir la porte', exact=True).wait_for(timeout=9000)
+        finally:
+            await page.keyboard.up('ArrowUp')
+        assert await page.evaluate(loaded) == 1
+        await page.keyboard.press('KeyE')
+        await page.wait_for_function(
+            'key=>Boolean(JSON.parse(localStorage.getItem("zerana.save")).doors?.includes(key))', arg=HOUSE,
+        )
         assert not errors, errors
     finally:
         await context.close()
@@ -326,6 +355,7 @@ async def run(url):
             await verify_resume(browser, url)
             await verify_crossing(browser, url)
             await verify_curb(browser, url)
+            await verify_lazy_door(browser, url)
             await verify_stairs(browser, url)
             await verify_shelter(browser, url)
             await verify_flashlight(browser, url)
@@ -342,6 +372,6 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             asyncio.run(run(f'http://127.0.0.1:{server.server_port}/Zerana/v2/'))
-            print('Cold and warm resume, street crossing and curb, upstairs resume, shelter, and flashlight placement passed.')
+            print('Cold and warm resume, street crossing, curb, lazy interiors, upstairs resume, shelter, and flashlight placement passed.')
         finally:
             server.shutdown()

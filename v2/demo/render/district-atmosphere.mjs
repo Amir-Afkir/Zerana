@@ -1,4 +1,5 @@
 import { createDaySky, skySampling } from './day-sky.mjs';
+import { StreetHaze } from './street-haze.mjs';
 import * as THREE from 'three';
 
 export const DAYLIGHT = Object.freeze({
@@ -76,6 +77,7 @@ export class DistrictAtmosphere {
     this.shadowUp = new THREE.Vector3();
     this.worldUp = new THREE.Vector3(0,1,0);
     this.fog = new THREE.Fog(DAYLIGHT.horizon, 44, 124);
+    view.haze=new StreetHaze();
     this.sceneryBlend = 0;
     this.sceneryVisible = false;
     this.districtWidth = 0;
@@ -191,12 +193,13 @@ export class DistrictAtmosphere {
 
   setSceneryVisible(visible) { this.sceneryVisible = visible; }
 
-  update(dt=0) {
+  update(dt=0, foot) {
     if (!this.sky.visible) return;
     const { camera, controls, renderer } = this.view;
     const eye = camera.position;
     this.sky.position.copy(eye);
     this.view.daySky.update(eye,this.view.world,dt);
+    this.view.haze.update(foot,this.view.world,dt,this.inside,this.preset.night);
     if (this.streetLighting && dt>0) {
       const target=this.initial.exposure*(this.inside ? 1.11 : 1);
       renderer.toneMappingExposure=THREE.MathUtils.damp(renderer.toneMappingExposure,target,2.4,Math.min(dt,.1));
