@@ -9,7 +9,33 @@ import { stitchPondOutlines } from './stitch-pond.mjs';
 import { reconcilePondContours } from './reconcile-ponds.mjs';
 
 const WIDTH={RIVER:6,CANAL:4,STREAM:1.5,DRAIN:1,DITCH:.8};
+const VISUAL_FLOW={RIVER:[240,.86],CANAL:[26,.37],STREAM:[9,.94],DRAIN:[5,.48],DITCH:[4,.32]};
 function inside(rings,p){return pointInRing(p,rings[0])!=='outside'&&rings.slice(1).every(r=>pointInRing(p,r)==='outside');}
+
+function waterVisualContext(tiles){
+  const visualAxes=[],visualBanks=[];
+  for(const tile of tiles){
+    const [west,north,east,south]=['west','north','east','south'].map(key=>value(tile.core[key]));
+    const epsilon=2**(-tile.z-15);
+    const coordinates=p=>[value(p.u),value(p.v)];
+    for(const shape of tile.features){
+      if(shape.attributes.layer==='waterway'&&!shape.attributes.intermittent){
+        const flow=VISUAL_FLOW[shape.attributes.water];
+        if(!flow)continue;
+        for(const path of shape.paths) for(let i=1;i<path.length && visualAxes.length<L.maxSourcePoints;i++)
+          visualAxes.push([...coordinates(path[i-1]),...coordinates(path[i]),...flow]);
+      }
+      if(shape.attributes.layer!=='water')continue;
+      for(const polygon of shape.polygons) for(const ring of polygon) for(let i=0;i<ring.length && visualBanks.length<L.maxSourcePoints;i++){
+        const [u,v]=coordinates(ring[i]),[x,y]=coordinates(ring[(i+1)%ring.length]);
+        // A cap at the source tile or its buffer is not an actual shoreline.
+        if(u===x&&(u<=west+epsilon||u>=east-epsilon)||v===y&&(v<=north+epsilon||v>=south-epsilon))continue;
+        visualBanks.push([u,v,x,y]);
+      }
+    }
+  }
+  return {visualAxes,visualBanks};
+}
 
 function contained(b,core) {
   return compare(b.west,core.west)>0&&compare(b.east,core.east)<0&&
@@ -74,6 +100,7 @@ function completeCopies(group) {
 /** Reconcile a verified closed contour, its neighbouring fragments and any
  * overlapping copies. Tile-local rendering clips the shared outline. */
 export function prepareHydroWaterGeometries(tiles) {
+  const visual=waterVisualContext(tiles);
   const lines=tiles.flatMap(tile=>tile.features.filter(f=>f.attributes.layer==='waterway'));
   const groups=new Map(),byTile=new Map(),stood=new Map(),partners=new Map();
   for(const tile of tiles) {
@@ -97,7 +124,7 @@ export function prepareHydroWaterGeometries(tiles) {
   for(const tile of tiles)for(const [x,y] of [[tile.x+1,tile.y],[tile.x,tile.y+1]]) {
     const local=byTile.get(`${tile.x}/${tile.y}`),adjacent=byTile.get(`${x}/${y}`)||[];
     for(const a of local)for(const b of adjacent) {
-      if(++comparisons>L.maxOperations)return tiles.map(tile=>prepare(tile,stood));
+      if(++comparisons>L.maxOperations)return tiles.map(tile=>prepare(tile,stood,visual));
       if(stood.has(a.key)||stood.has(b.key)||a.rings.length!==1||b.rings.length!==1)continue;
       const ring=stitchPondOutlines(a.tile,a.rings[0],b.tile,b.rings[0]);
       if(!ring)continue;
@@ -111,15 +138,15 @@ export function prepareHydroWaterGeometries(tiles) {
     stood.set(k,rings);stood.set(other,rings);
   }
   const roadContourSources=reconcilePondContours([...byTile.values()].flat(),stood,rings=>permitsStandingWater(rings,lines));
-  return tiles.map(tile=>prepare(tile,stood,roadContourSources));
+  return tiles.map(tile=>prepare(tile,stood,visual,roadContourSources));
 }
 
 /** Uses the already locked Earcut adapter, then restores ORIGINAL exact source
  * vertices. It never confuses a clipped tile boundary with a natural bank. */
 export function prepareWaterGeometry(tile){
-  return prepare(tile,null);
+  return prepare(tile,null,waterVisualContext([tile]));
 }
-function prepare(tile,standing,roadContourSources){
+function prepare(tile,standing,visual,roadContourSources){
   const primitives=[],basins=[],byOutline=new Map(),core=rectangle(tile.core);let count=0,deferredWaterways=0;
   const append=(polygon,key,kind,basinKey=null)=>{
     const ccw=area2(polygon).n<0n?[...polygon].reverse():polygon;
@@ -183,5 +210,5 @@ function prepare(tile,standing,roadContourSources){
       }
     }
   }
-  return {sourceKey:tile.sourceKey,core:tile.core,z:tile.z,x:tile.x,y:tile.y,primitives,basins,deferredWaterways};
+  return {sourceKey:tile.sourceKey,core:tile.core,z:tile.z,x:tile.x,y:tile.y,primitives,basins,deferredWaterways,...visual};
 }

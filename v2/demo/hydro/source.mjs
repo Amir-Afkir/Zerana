@@ -19,7 +19,7 @@ import { HydroConditionedElevationSource, HYDRO_POLICY, HYDRO_VERSION, smoothQui
 import { buildWaterSurfaceProfile, regionFromProfile } from '../../src/generation/hydro/profiles.ts';
 import { certifyHydroTriangles } from '../../src/generation/hydro/certificate.ts';
 import { buildWaterSurface, assertWaterReadSets } from '../../src/generation/water/surface.ts';
-import { WATER_LIMITS } from '../../src/generation/water/model.ts';
+import { WATER_LIMITS, waterVisualContextBytes } from '../../src/generation/water/model.ts';
 import { prepareHydroWaterGeometries } from '../water/prepare.mjs';
 import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { deferHydroCrossings } from '../../src/generation/hydro/crossings.ts';
@@ -237,10 +237,13 @@ export class HydroSource {
     const inferredBytes=inferred.reduce((sum,area)=>sum+128+area.rings.reduce((bytes,ring)=>bytes+ring.length*48,0),0);
     const keepInferred=estimate+buildingsBytes+inferredBytes<=WATER_LIMITS.regionBytes;
     const landscape=await landscapeTask;
-    const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
+    const requiredBytes=estimate+buildingsBytes+(keepInferred?inferredBytes:0), visualBytes=waterVisualContextBytes(region.geometry);
+    const keepWaterVisuals=requiredBytes+visualBytes<=WATER_LIMITS.regionBytes;
+    const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
+    const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[LANDSCAPE_SURVEY_CREDIT]:[])],
-      estimatedBytes:estimate+buildingsBytes+(keepInferred?inferredBytes:0)};
+      estimatedBytes:requiredBytes+(keepWaterVisuals?visualBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
   }

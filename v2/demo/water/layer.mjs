@@ -5,6 +5,8 @@ import { waterPacketBytes,validateWaterPacket,assertWaterReadSets } from '../../
 import { packetBytes } from '../streaming/packet.mjs';
 import { elevationReads } from './readset.mjs';
 
+const waterAppearance=packet=>({moving:packet.flowAxis.some(component=>component!==0),bank:packet.shoreInfluence.some(value=>value>0)});
+
 /** Surface and GPU ownership follow the existing terrain root. Reflection is
  * a cheap procedural sky approximation, not a scene-reflection render pass. */
 export class WaterLayer {
@@ -37,7 +39,7 @@ export class WaterLayer {
       assertWaterReadSets(packet.readSet,[...this.stream.loaded.values()].map(b=>elevationReads(b.evidence)));
       const bytes=waterPacketBytes(packet);
       if(this.bytes+bytes>this.residentLimit||this.stream.recycling&&!this.stream.recycling.fits(bytes,0))throw new Error('WATER_RESIDENCY_BUDGET');
-      const r={key,bundle,cell,packet,bytes,stage:packet.triangleCount?'data':'ready',mesh:null,geometry:null,material:null,everVisible:false,lastVisible:false};
+      const r={key,bundle,cell,packet,bytes,appearance:waterAppearance(packet),stage:packet.triangleCount?'data':'ready',mesh:null,geometry:null,material:null,everVisible:false,lastVisible:false};
       this.records.set(key,r);this.bytes+=bytes;try{this.resize(r);}catch(e){this.remove(key);throw e;}
     }catch(e){this.fail(key,bundle,/^WATER_[A-Z_]+$/.test(e.message)?e.message:'WATER_ADMISSION_FAILED');}
   }
@@ -53,7 +55,7 @@ export class WaterLayer {
       if(bundle.water.triangleCount&&!handle)continue;
       if(handle)handle.mesh.visible=this.enabled;
       const bytes=waterPacketBytes(bundle.water);
-      this.records.set(key,{key,bundle,cell,packet:bundle.water,bytes,bundled:true,stage:'ready',mesh:handle?.mesh||null,
+      this.records.set(key,{key,bundle,cell,packet:bundle.water,bytes,appearance:waterAppearance(bundle.water),bundled:true,stage:'ready',mesh:handle?.mesh||null,
         geometry:handle?.geometry||null,material:handle?.material||null,everVisible:false,lastVisible:false});
       this.bytes+=bytes;
     }
@@ -76,7 +78,7 @@ export class WaterLayer {
       if(r){const started=performance.now(),stage=r.stage;didWork=true;try{
         if(r.stage==='data'){
           r.geometry=waterGeometry(r.packet);
-          r.material=waterMaterial(r.cell);for(const resource of [r.geometry,r.material]){this.view.own(resource);r.cell.resources.add(resource);}
+          r.material=waterMaterial(r.cell,null,this.view);for(const resource of [r.geometry,r.material]){this.view.own(resource);r.cell.resources.add(resource);}
           r.mesh=new THREE.Mesh(r.geometry,r.material);r.mesh.name='water-surface-preview';r.mesh.visible=false;r.mesh.renderOrder=3;r.cell.root.add(r.mesh);r.stage='shader';
         }else if(r.stage==='shader'){
           r.stage='waiting';Promise.resolve(this.view.renderer.compileAsync(r.mesh,this.view.camera,this.view.scene)).then(()=>{if(this.records.get(r.key)===r)r.stage='upload';}).catch(()=>{if(this.records.get(r.key)===r){this.remove(r.key);this.fail(r.key,r.bundle,'WATER_SHADER_FAILED');}});
@@ -88,7 +90,8 @@ export class WaterLayer {
   }
   report(){
     const cells=[...this.records].map(([key,r])=>({key,ready:r.stage==='ready',visible:r.cell.root.visible,drawn:r.cell.root.visible&&!!r.mesh?.visible,geometryId:r.geometry?.uuid||null,triangleCount:r.packet.triangleCount,areaSquareMeters:r.packet.areaSquareMeters,
-      regionKey:r.packet.regionKey,enclosedLevels:r.packet.enclosedLevels,readSet:r.packet.readSet,minLevelMeters:r.packet.minLevelMeters,maxLevelMeters:r.packet.maxLevelMeters,deferredWaterways:r.packet.deferredWaterways,bytes:r.bytes}));
+      regionKey:r.packet.regionKey,enclosedLevels:r.packet.enclosedLevels,readSet:r.packet.readSet,minLevelMeters:r.packet.minLevelMeters,maxLevelMeters:r.packet.maxLevelMeters,deferredWaterways:r.packet.deferredWaterways,bytes:r.bytes,
+      mappedRippleAxis:r.appearance.moving,mappedBankShade:r.appearance.bank}));
     const supportedMode=this.stream.config?.hydro||!this.stream.config?.engineering;
     window.__ZERANA_WATER_DEBUG__={enabled:this.enabled,requested:this.requested,cells,error:this.error,residentBytes:this.bytes,residentLimit:this.residentLimit,cacheBytes:this.cacheBytes,reused:this.reused,evicted:this.evicted,maxStageMs:this.maxStageMs,
       heightAuthority:'estimated-not-hydraulically-qualified',terrainModified:this.stream.config?.hydro===true,collidersAdded:0,swimming:false,renderLiftMeters:this.stream.config?.hydro?0:.03,supportedMode};

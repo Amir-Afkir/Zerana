@@ -113,6 +113,26 @@ test('water shoreline tint does not treat a shared source core as a bank',()=>{
  assert.equal(seam.get(128),0,'interior seam carries no bank influence');
 });
 
+test('mapped axes orient river ripples across cells while the enclosed basin stays calm',()=>{
+ const u=(x+.5)/2**z, v=(y+.48)/2**z;
+ const river=localRing(190,110,320,137), pond=localRing(236,156,250,169);
+ const run=reverse=>[x,x+1].map(owner=>{
+  const g=geometry(owner), edges=river.map(p=>[value(p.u),value(p.v)]);
+  g.visualBanks=[edges[0].concat(edges[1]),edges[2].concat(edges[3])];
+  g.visualAxes=[reverse?[u+.6/2**z,v,u-.6/2**z,v,240,.86]:[u-.6/2**z,v,u+.6/2**z,v,240,.86]];
+  const t=terrain(cellId(z,owner,y)), p=buildWaterSurface(standingRegion(g,[pond],[pond],[river]),t);
+  const samples=visualSamples(p,owner).map((point,i)=>({...point,flow:Array.from(p.flowAxis.slice(i*2,i*2+2))}));
+  return samples;
+ });
+ const [west,east]=run(false);
+ const seam=(samples,u)=>samples.filter(p=>p.u===u).map(p=>[p.v,p.shore,p.flow]).sort((a,b)=>a[0]-b[0]);
+ assert.deepEqual(seam(west,256),seam(east,0));
+ assert.deepEqual(run(true),[west,east],'axis orientation is independent of source line winding');
+ assert.ok(west.some(p=>p.v===110&&p.shore===255&&p.flow[0]>80&&p.flow[1]===0));
+ assert.ok(west.some(p=>p.v===128&&p.shore===0&&p.flow[0]>80));
+ assert.ok(west.some(p=>p.v===156&&p.shore===255&&p.flow.every(component=>component===0)));
+});
+
 test('water raw-terrain proof retains open-triangle provenance beside a deep closed basin',()=>{
  const g=geometry(),q=(a,b,c,d)=>rectangle({west:fraction(x*8+a,65536*8),north:fraction(y*8+b,65536*8),east:fraction(x*8+c,65536*8),south:fraction(y*8+d,65536*8)});
  const basinKey='pond',standing=q(1,1,3,7),open=q(5,1,7,7),revision='b'.repeat(64);
@@ -157,6 +177,8 @@ test('water packet validates bounds, datum and terrain revision without changing
  assert.ok(p.shoreInfluence.every(value=>value===0));
  assert.throws(()=>validateWaterPacket({...p,shoreInfluence:new Uint8Array(0)},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,shoreInfluence:new Float32Array(p.shoreInfluence.length)},t),/CONTRACT/);
+ assert.throws(()=>validateWaterPacket({...p,flowAxis:new Int8Array(0)},t),/CONTRACT/);
+ assert.throws(()=>validateWaterPacket({...p,flowAxis:new Uint8Array(p.flowAxis.length)},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,terrainSourceId:'other'},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,verticalReference:'UNRESOLVED_DATUM_PREVIEW'},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,heightAuthority:'observed'},t),/CONTRACT/);

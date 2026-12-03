@@ -2,7 +2,7 @@ import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { box } from '../../src/generation/roads/exact.ts';
 import { overlaps } from '../../src/generation/water/geometry.ts';
-import { WATER_LIMITS as L,WATER_VERSION } from '../../src/generation/water/model.ts';
+import { WATER_LIMITS as L,WATER_VERSION,waterVisualContextBytes } from '../../src/generation/water/model.ts';
 import { buildHydroRegion } from '../../src/generation/water/hydro.ts';
 import { buildWaterSurface,assertWaterReadSets } from '../../src/generation/water/surface.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
@@ -11,7 +11,7 @@ import { elevationReads } from './readset.mjs';
 import { prepareWaterGeometry } from './prepare.mjs';
 
 export { elevationReads } from './readset.mjs';
-const geometryBytes=g=>g.primitives.reduce((n,p)=>n+p.polygon.length*192+256,0)+g.basins.reduce((n,b)=>n+b.samples.length*192+b.rings.reduce((s,r)=>s+r.length*192,0),0)+2048;
+const geometryBytes=g=>g.primitives.reduce((n,p)=>n+p.polygon.length*192+256,0)+g.basins.reduce((n,b)=>n+b.samples.length*192+b.rings.reduce((s,r)=>s+r.length*192,0),0)+waterVisualContextBytes(g)+2048;
 /** One passive consumer in the existing vector worker. Fixed geographic DEM
  * context, one bounded region LRU and session-only PNG cache. No imagery fetch,
  * no independent streaming loop, no hidden retry, no persistent Mapbox data. */

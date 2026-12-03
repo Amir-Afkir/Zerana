@@ -58,6 +58,8 @@ test('hydro cover paints only the effective basin and restores the cover under i
   assert.equal(material(fixed,20,40),S.ASPHALT);
   assert.equal(material(fixed,20,28),S.GRASS);
   assert.equal(material(fixed,42,40),S.WATER);
+  assert.deepEqual(pixel(fixed,42,40),pixel(dry,42,40),'the bank retains its underlying paving colour');
+  assert.deepEqual(pixel(fixed,42,28),pixel(dry,42,28),'the waterline does not paint a blue halo over grass');
   for(let y=24;y<48;y++)for(let x=29;x<50;x++)assert.equal(material(fixed,x,y),S.WATER);
   assert.equal(material(dry,42,40),S.ASPHALT);
   assert.ok(!dry.materialIds.includes(S.WATER));

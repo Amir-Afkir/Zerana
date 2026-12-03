@@ -65,7 +65,7 @@ self.onmessage=async({data})=>{
         summary:{decodedSnapshots:result.decodedSnapshots||0,cacheBytes:result.cacheBytes,cacheHits:result.cacheHits,generationMs:performance.now()-started}},
         [...(surface?[surface.positions.buffer,surface.normals.buffer,surface.colors.buffer,surface.uvs.buffer,surface.paintCoordinates.buffer,surface.indices.buffer,surface.walkableIndices.buffer]:[]),
           ...(streetCollider?[streetCollider.boxes.buffer,streetCollider.links.buffer,streetCollider.triangles.buffer,streetCollider.sourceIds.buffer]:[]),
-          ...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer]:[])]);
+          ...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer,water.flowAxis.buffer]:[])]);
       return;
     }
     const fragments=clipRoadGraph(graph,ids),packets=buildRoadDebugPackets(graph,job.terrains);

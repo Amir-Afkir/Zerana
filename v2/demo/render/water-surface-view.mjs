@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { DAYLIGHT } from './district-atmosphere.mjs';
+import { skySampling } from './day-sky.mjs';
 
-export function waterMaterial(cell,distantCoverage=null){
+export function waterMaterial(cell,distantCoverage=null,view){
   const {x,y,level}=cell.packet.id;
   // Water UVs use global level-20 coordinates modulo 256. The terrain texture
   // uses one cell and has its origin in the south-west corner.
@@ -18,11 +19,16 @@ export function waterMaterial(cell,distantCoverage=null){
     sunDirection:{value:DAYLIGHT.sun}, horizonColor:{value:DAYLIGHT.horizon}, zenithColor:{value:DAYLIGHT.zenith},
   }]);
   if(distantCoverage)uniforms.waterCoverage=distantCoverage;
+  const sky=view?.daySky, grain=view?.surfaceDetail;
+  if(sky)Object.assign(uniforms,sky.uniforms);
+  if(grain)uniforms.waterGrain={value:grain};
   const material=new THREE.ShaderMaterial({uniforms,fog:true,depthTest:true,depthWrite:true,
     defines:distantCoverage?{DISTANT_WATER:1}:{},
     vertexShader:`
       #ifndef DISTANT_WATER
       attribute float shoreInfluence;
+      attribute vec2 flowAxis;
+      varying vec2 waterFlow;
       #endif
       varying vec2 waterUv;
       varying vec3 waterNormal, waterEast, waterView;
@@ -35,6 +41,7 @@ export function waterMaterial(cell,distantCoverage=null){
         waterNormal=normalize(normalMatrix*vec3(0.0,1.0,0.0));
         #else
         waterBank=shoreInfluence;
+        waterFlow=flowAxis;
         waterNormal=normalize(normalMatrix*normal);
         #endif
         waterEast=normalize(normalMatrix*vec3(1.0,0.0,0.0));
@@ -57,7 +64,11 @@ export function waterMaterial(cell,distantCoverage=null){
       varying float waterBank;
       #ifdef DISTANT_WATER
       uniform sampler2D waterCoverage;
+      #else
+      varying vec2 waterFlow;
       #endif
+      ${sky?skySampling:''}
+      ${grain?'uniform sampler2D waterGrain;':''}
       #include <fog_pars_fragment>
 
       vec2 wave(vec2 uv, vec2 cycles, float speed, float strength){
@@ -66,6 +77,13 @@ export function waterMaterial(cell,distantCoverage=null){
         float phase=6.2831853*fract(spatial-waterTime*speed);
         float resolved=1.0-smoothstep(.09,.30,fwidth(spatial));
         return normalize(cycles)*(strength*resolved*sin(phase));
+      }
+      vec2 channelWave(vec2 uv,vec2 cycles,float speed,float strength,vec2 axis){
+        vec2 unit=normalize(cycles);
+        float stretch=dot(axis,vec2(unit.x*unit.x-unit.y*unit.y,2.*unit.x*unit.y));
+        // Dampen wave vectors along the channel, so the small crests form long ribbons.
+        float bend=1.-.56*stretch;
+        return wave(uv,cycles,speed,strength*bend);
       }
       float photographWeight(vec2 cellUv){
         vec2 p=cellUv*photoCellMeters;
@@ -83,6 +101,8 @@ export function waterMaterial(cell,distantCoverage=null){
 
       void main(){
         float bank=smoothstep(.06,.94,waterBank);
+        float flow=0.;
+        float bankGrain=0.;
         vec3 n=normalize(waterNormal);
         #ifdef DISTANT_WATER
         if(texture2D(waterCoverage,waterUv).r>.5) discard;
@@ -91,16 +111,23 @@ export function waterMaterial(cell,distantCoverage=null){
         vec3 normal=n;
         vec3 east=normalize(waterEast-normal*dot(waterEast,normal));
         vec3 south=cross(east,normal);
+        vec2 axis=waterFlow*(1.-distant);
+        flow=min(1.,length(axis));
         // Broad winds change the direction and strength of the smaller ripples.
         vec2 wind=wave(waterUv,vec2(211.0,83.0),.037,.13)
             +wave(waterUv,vec2(-109.0,283.0),.047,.10);
         vec2 waveUv=waterUv+wind;
-        vec2 ripples=wave(waveUv,vec2(773.0,419.0),.19,.012)
-            +wave(waveUv,vec2(-1129.0,1931.0),.31,.014)
-            +wave(waveUv,vec2(3701.0,3199.0),.51,.021)
-            +wave(waveUv,vec2(7981.0,-7897.0),.76,.016);
+        ${grain?`vec2 surfaceGrain=texture2D(waterGrain,waterUv*.5+waterTime*vec2(.014,-.008)).rb-.5;
+          waveUv+=.16*surfaceGrain;`:''}
+        vec2 ripples=channelWave(waveUv,vec2(947.,173.),.16,.012,axis)
+            +channelWave(waveUv,vec2(-281.,1511.),.26,.014,axis)
+            +channelWave(waveUv,vec2(3713.,3203.),.40,.019,axis)
+            +channelWave(waveUv,vec2(7949.,-7877.),.62,.015,axis)
+            +channelWave(waveUv,vec2(3029.,5689.),.83,.014*flow,axis);
         float windStrength=.73+1.70*length(wind);
-        ripples*=windStrength*mix(1.0,.42,bank)*(1.0-.82*distant);
+        bankGrain=clamp(.5+9.*(ripples.x+wind.y*.23),0.,1.);
+        ${grain?'ripples+=.027*surfaceGrain;':''}
+        ripples*=windStrength*mix(.73,1.23,flow)*mix(1.0,.48,bank)*(1.0-.82*distant);
         n=normalize(normal+east*ripples.x+south*ripples.y);
         #endif
         vec3 eye=normalize(waterView);
@@ -108,11 +135,18 @@ export function waterMaterial(cell,distantCoverage=null){
         float fresnel=.02+.98*pow(1.0-facing,5.0);
         vec3 reflection=(vec4(reflect(-eye,n),0.0)*viewMatrix).xyz;
         vec3 reflectedSky=mix(horizonColor,zenithColor,pow(clamp(reflection.y,0.0,1.0),.53));
+        ${sky?'if(districtSkyEnabled>.5)reflectedSky=sampleStreetSky(reflection);':''}
         float glint=max(dot(reflection,sunDirection),0.0);
-        vec3 specular=vec3(1.0,.87,.65)*(.045*pow(glint,24.0)+.30*pow(glint,220.0));
-        vec3 deep=vec3(.019,.051,.045);
-        vec3 shallows=vec3(.081,.093,.048);
-        vec3 water=mix(mix(deep,shallows,.69*bank),reflectedSky*.56,.88*fresnel)+specular;
+        vec3 specular=mix(vec3(1.,.87,.65),vec3(.39,.55,.80),nightWater)*(.045*pow(glint,24.)+.30*pow(glint,220.));
+        vec3 deep=mix(vec3(.022,.048,.041),vec3(.032,.050,.043),flow);
+        vec3 shallows=mix(vec3(.065,.092,.053),vec3(.113,.097,.063),flow);
+        vec3 water=mix(mix(deep,shallows,.73*bank),reflectedSky*.73,.92*fresnel)+specular;
+        #ifndef DISTANT_WATER
+        // Narrow contact band. Colour variations follow the mapped bank and disappear with distance.
+        float contact=smoothstep(.84,.99,waterBank)*(1.-distant);
+        water=mix(water,water*vec3(.68,.75,.66),contact*(.13+.34*bankGrain));
+        water+=vec3(.065,.060,.044)*flow*contact*smoothstep(.77,1.,bankGrain);
+        #endif
 
         #ifndef DISTANT_WATER
         if(waterPhotoMix > 0.0){
@@ -165,6 +199,7 @@ export function waterGeometry(packet){
   geometry.setAttribute('normal',new THREE.BufferAttribute(packet.normals,3));
   geometry.setAttribute('uv',new THREE.BufferAttribute(packet.uvs,2));
   geometry.setAttribute('shoreInfluence',new THREE.BufferAttribute(packet.shoreInfluence,1,true));
+  geometry.setAttribute('flowAxis',new THREE.BufferAttribute(packet.flowAxis,2,true));
   geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
   geometry.computeBoundingBox();geometry.computeBoundingSphere();
   return geometry;
@@ -175,7 +210,7 @@ export class WaterSurfaceView {
   constructor(view){this.view=view;}
   stage(cell,packet){
     if(!packet.triangleCount)return null;
-    const geometry=waterGeometry(packet),material=waterMaterial(cell);
+    const geometry=waterGeometry(packet),material=waterMaterial(cell,null,this.view);
     try {
       const mesh=new THREE.Mesh(geometry,material);mesh.name='water-surface-preview';mesh.visible=false;mesh.renderOrder=3;cell.root.add(mesh);
       for(const resource of [geometry,material]){this.view.own(resource);cell.resources.add(resource);}

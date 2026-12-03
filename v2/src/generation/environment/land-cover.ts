@@ -10,7 +10,7 @@ import type { EnvironmentCell } from './kernel.js';
 import type { SurfaceCover } from './model.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v6';
+export const LAND_COVER_VERSION = 'land-cover-materials-v7';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,
@@ -181,14 +181,6 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
       if(surface&&hardscape(color)&&!protectHoles(rings,bounds))return null;
     }
   }
-  // Hydro can trim source polygons at a dry road or dam. Use that same
-  // coverage for the terrain material so those dry pixels keep their cover.
-  for(const {polygon,bounds} of effectiveWater??[]){
-    const mask=uvBounds(bounds);
-    if(mask[0]>=mask[2]||mask[1]>=mask[3])continue;
-    const ring=polygon.map(point=>[x(value(point.u)),y(value(point.v))] as const);
-    if(!raster([ring],LAND_SURFACE_IDS.WATER,127,mask))return null;
-  }
   const center=(id.x+.5)/scale;
   const cover=(area:LandCoverArea,priority:number):boolean=>{
     const color=LAND_SURFACE_IDS[area.cover];
@@ -214,12 +206,22 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
     }
   }
   for(const area of inferred)if(!cover(area,1+LAND_SURFACE_IDS[area.cover]))break;
+  // The certified mesh owns the visible waterline. Preserve the land colour
+  // beneath the coarser wet classifier, which can straddle the actual bank.
+  const substrate=effectiveWater?.length ? classes.slice() : undefined;
+  for(const {polygon,bounds} of effectiveWater??[]){
+    const mask=uvBounds(bounds);
+    if(mask[0]>=mask[2]||mask[1]>=mask[3])continue;
+    const ring=polygon.map(point=>[x(value(point.u)),y(value(point.v))] as const);
+    if(!raster([ring],LAND_SURFACE_IDS.WATER,127,mask))return null;
+  }
   if(!painted)return null;
   if(water.length&&(classes.includes(LAND_SURFACE_IDS.SAND)||classes.includes(LAND_SURFACE_IDS.BEACH)))markDampSand(classes,id,water);
   const rgba=new Uint8Array(size*size*4);
   const bareGround=nearMakkah(center,(id.y+.5)/scale,4500)?[155,136,118]:COLORS[0];
   for(let i=0;i<classes.length;i++){
-    const [r,g,b]=classes[i]===0?bareGround:COLORS[classes[i]!]!,offset=i*4;
+    const surface=classes[i]===LAND_SURFACE_IDS.WATER&&substrate ? substrate[i]! : classes[i]!;
+    const [r,g,b]=surface===0?bareGround:COLORS[surface]!,offset=i*4;
     rgba[offset]=r;
     rgba[offset+1]=g;
     rgba[offset+2]=b;
