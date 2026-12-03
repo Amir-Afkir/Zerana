@@ -36,6 +36,7 @@ import { PLAYER } from '../src/runtime/metric-player.ts';
 import { PlayerSession } from './runtime/player-session.mjs';
 import { syntheticDistrictStreetStart } from '../src/generation/buildings/synthetic.ts';
 import { DistrictDetails } from './render/district-details.mjs';
+import { canRenderGroundPlants } from './render/ground-plants.mjs';
 import { DistrictAtmosphere } from './render/district-atmosphere.mjs';
 import { RefugeProps } from './render/refuge-props.mjs';
 import { AddressSearch } from './address/search.mjs';
@@ -835,7 +836,8 @@ function gameCellReadiness(key,bundle){
   if(!config.visuals)return null;
   const road = surface.records.get(key);
   if(road?.bundle!==bundle)return surface.failures.get(key)===bundle?'nearby-roads-unavailable':'nearby-roads';
-  if(road.buildings?.buildings.length || bundle.dressing || config.profile==='district'&&road.buildings){
+  if(road.buildings?.buildings.length || bundle.dressing || config.profile==='district'&&road.buildings ||
+    canRenderGroundPlants(bundle.packet,bundle.landCover)){
     const detail = details.records.get(key);
     if(detail?.road!==road || detail.stage!=='ready'){
       return detail?.stage==='unavailable'?'nearby-details-unavailable':'nearby-details';

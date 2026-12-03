@@ -8,6 +8,12 @@ import type { Fraction,RoadPoint } from '../roads/exact.js';
 export function sampleTerrainPoint(p:RoadPoint,t:TerrainCellPacket):readonly [number,number,number]{
   const n=t.subdivisions,s=fraction(n*2**t.id.level);
   const x=value(sub(mul(p.u,s),fraction(t.id.x*n))),y=value(sub(mul(p.v,s),fraction(t.id.y*n)));
+  return sampleTerrainGrid(x,y,t);
+}
+
+/** Local grid coordinates in subdivision units, for dense visual dressing. */
+export function sampleTerrainGrid(x:number,y:number,t:TerrainCellPacket):readonly [number,number,number]{
+  const n=t.subdivisions;
   if(x < -1e-8||y < -1e-8||x>n+1e-8||y>n+1e-8)throw new Error('ROAD_OUTSIDE_TERRAIN');
   const col=Math.min(n-1,Math.max(0,Math.floor(x))),row=Math.min(n-1,Math.max(0,Math.floor(y)));
   const dx=Math.max(0,Math.min(1,x-col)),dy=Math.max(0,Math.min(1,y-row)),a=row*(n+1)+col,b=a+1,c=a+n+1,d=c+1;

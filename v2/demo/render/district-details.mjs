@@ -5,6 +5,7 @@ import { StreetGreeneryView } from './street-greenery.mjs';
 import { gardenArrival } from './district-frontage.mjs';
 import { DoorLayer } from '../buildings/door-layer.mjs';
 import { doorKey, insideBuilding } from '../buildings/portal-plan.mjs';
+import { canRenderGroundPlants } from './ground-plants.mjs';
 
 const MAX_GEOMETRY_BYTES = 12 * 1024 * 1024;
 const MAX_WIDE_GEOMETRY_BYTES = 24 * 1024 * 1024;
@@ -220,7 +221,8 @@ export class DistrictDetails {
       const candidates = prefetch ? new Set([...(this.stream.plan?.wanted.map(cell=>cell.key)??[]),...shown]) : shown;
       const key = [...candidates].find(key => {
         const road=this.roads.records.get(key);
-        return (road?.buildings||road?.bundle.dressing)&&!this.records.has(key);
+        return road&&!this.records.has(key)&&(road.buildings||road.bundle.dressing||
+          canRenderGroundPlants(road.bundle.packet,road.bundle.landCover));
       });
       if (key) this.pending = { key, road: this.roads.records.get(key), stage: 'building-mesh' };
     }
@@ -234,8 +236,9 @@ export class DistrictDetails {
       } else if (detail.stage === 'greenery-mesh' || detail.stage === 'building-mesh') {
         const road = detail.road;
         const gardenPlants=detail.building?.gardenWalls.flatMap(wall=>wall.plant?[wall.plant]:[]);
-        if (this.stream.config.profile === 'district'||road.bundle.dressing) detail.trees = this.greenery.stage(road.cell,
-          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet },gardenPlants,detail.building?.doors);
+        if (this.stream.config.profile === 'district'||road.bundle.dressing||
+          canRenderGroundPlants(road.bundle.packet,road.bundle.landCover)) detail.trees = this.greenery.stage(road.cell,
+          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet },gardenPlants,detail.building);
         const bytes = (detail.building?.stats.bytes || 0) + (detail.trees?.stats.bytes || 0);
         for (const [key, record] of this.records) if (this.bytes + bytes > this.geometryBudget && !shown.has(key) &&
           !active?.has(key) && (!wanted?.has(key) || active?.has(detail.key))) {
@@ -292,6 +295,7 @@ export class DistrictDetails {
       stairs: detail.building?.doors.reduce((count,door)=>count+Math.max(0,door.storeys-1),0) || 0,
       gardenWalls:detail.building?.gardenWalls.length || 0,
       parcelHedges:detail.trees?.furnishings.filter(item=>item.id?.startsWith('mapped/hedge/parcel-hedge/')).length??0,
+      groundPlants:detail.trees?.groundPlants?.geometry.instanceCount??0,
       trees: detail.trees?.trees.length || 0,
       surveyedTrees: detail.trees?.trees.filter(tree=>tree.id.startsWith('mapped/tree/ign-crown/')).length??0,
       forestFerns: detail.trees?.ferns.length || 0,

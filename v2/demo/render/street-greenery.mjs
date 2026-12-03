@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 import { treeInstanceAppearance } from './woodland-canopy.mjs';
 import { clearHedgeEntrances } from './district-frontage.mjs';
+import { buildGroundPlants, canRenderGroundPlants, groundPlantGeometry, groundPlantMaterial, GROUND_PLANT_RANGE } from './ground-plants.mjs';
 
 const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
@@ -329,14 +330,12 @@ export class StreetGreeneryView {
     this.warmedModels = new WeakSet();
   }
 
-  stage(cell, bundle, gardenPlants = [], doorPlans = []) {
+  stage(cell, bundle, gardenPlants = [], building) {
     const dressing = bundle.dressing ?? (bundle.buildings && districtStreetDressing(cell.packet, bundle.buildings,
       [bundle.roadSurface, bundle.water].filter(Boolean)));
-    if (!dressing) return null;
-    const { trees, lamps, furnishings: streetFurniture = [], ferns = [] } = dressing;
-    const qualified=clearHedgeEntrances(streetFurniture,doorPlans);
+    const { trees=[], lamps=[], furnishings: streetFurniture=[], ferns=[] } = dressing??{};
+    const qualified=clearHedgeEntrances(streetFurniture,building?.doors??[]);
     const furnishings=gardenPlants.length ? [...qualified,...gardenPlants] : qualified;
-    if (!trees.length && !lamps.length && !furnishings.length && !ferns.length) return null;
     const group = new THREE.Group();
     const meshes = [], resources = [], loadLevels = [];
     const plants = [];
@@ -394,6 +393,21 @@ export class StreetGreeneryView {
         matrices: levels[0].instanceMatrix.array.slice(), colors: levels[0].instanceColor?.array.slice() });
     };
     try {
+      let groundPlants=null;
+      if (canRenderGroundPlants(cell.packet,bundle.landCover)) {
+        if (!this.materials.has('ground-plants')) {
+          const material=groundPlantMaterial(this.windTime);
+          this.view.haze?.apply(material);
+          this.materials.set('ground-plants',material);
+        }
+        groundPlants=buildGroundPlants(cell,bundle,building,geometryFor('ground-plants',groundPlantGeometry),
+          this.materials.get('ground-plants'));
+        if (groundPlants) {
+          group.add(groundPlants);
+          meshes.push(groundPlants);
+          resources.push(groundPlants.geometry);
+        }
+      }
       appendPlant('oak', trees.filter(tree => !tree.variant || tree.variant === 'woodland' || tree.variant === 'street' ||
         (!bundle.dressing && tree.variant==='orchard')),
         band => band ? woodlandTreeGeometry(0) : treeGeometry('woodland', true), true);
@@ -412,6 +426,7 @@ export class StreetGreeneryView {
         append('procedural-furniture-' + kind, () => furnitureGeometry(kind),
           furnishings.filter(item => item.kind === kind), kind, kind !== 'hedge');
       }
+      if (!meshes.length) return null;
       cell.root.add(group);
       for (const resource of resources) {
         this.view.own(resource);
@@ -423,8 +438,11 @@ export class StreetGreeneryView {
       const bytes = [...attributes].reduce((sum, attribute) => sum + attribute.array.byteLength, 0);
       const plantBytes = plants.reduce((sum, { bands, matrices, colors }) =>
         sum + bands.byteLength + matrices.byteLength + (colors?.byteLength ?? 0), 0);
-      return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, loadLevels, plants, lastLodUpdate: -Infinity,
-        stats: { bytes: bytes + plantBytes }, disposed: false };
+      const groundGeometry=groundPlants?.geometry;
+      const groundBytes=groundGeometry ? [groundGeometry.index,...Object.values(groundGeometry.attributes)]
+        .reduce((sum,attribute)=>sum+attribute.array.byteLength,0) : 0;
+      return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, loadLevels, plants, groundPlants,
+        lastLodUpdate: -Infinity, stats: { bytes: bytes + plantBytes + groundBytes }, disposed: false };
     } catch (error) {
       group.removeFromParent();
       for (const resource of resources) resource.dispose();
@@ -521,12 +539,16 @@ export class StreetGreeneryView {
   }
 
   updateLod(handle, force = false) {
-    if (!handle || handle.disposed || (!handle.plants.length && !handle.loadLevels.length)) return;
+    if (!handle || handle.disposed || (!handle.plants.length && !handle.loadLevels.length && !handle.groundPlants)) return;
     const now = performance.now();
     if (!force && now - handle.lastLodUpdate < CANOPY_LOD_UPDATE_MS) return;
     handle.lastLodUpdate = now;
     const camera = this.view.camera.getWorldPosition(this.localCamera);
     handle.group.worldToLocal(camera);
+    if (handle.groundPlants) {
+      // Include a few metres of slack for movement between visibility updates.
+      handle.groundPlants.visible=handle.groundPlants.geometry.boundingBox.distanceToPoint(camera)<GROUND_PLANT_RANGE+3;
+    }
     for (const plant of handle.plants) if (updatePlantLod(plant, camera, force)) {
       this.view.renderer.shadowMap.needsUpdate = true;
     }

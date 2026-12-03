@@ -14,7 +14,7 @@ import { metricAt } from '../roads/footprint.js';
 import type { RoadGraph } from '../roads/model.js';
 import { ROAD_SIDEWALK_WIDTH_METERS } from '../roads/street-layout.js';
 import { DEFAULT_ROAD_WIDTHS, resolveRoadSurfaceStyle } from '../roads/surface-style.js';
-import { sampleTerrainPoint } from '../terrain/surface-query.js';
+import { sampleTerrainGrid, sampleTerrainPoint } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 
 type Point = readonly [number, number, number];
@@ -430,9 +430,9 @@ const exact = ([u, v]: MapPoint) => ({
 /** The shore adapter preserves the original grid for seam checks. Its ground
  * faces can use additional bank vertices, so sample the drawn triangle by UV. */
 function groundQuery(terrain: TerrainCellPacket): (point: MapPoint) => Point | undefined {
-  if (terrain.wallStart === undefined) return point => sampleTerrainPoint(exact(point), terrain);
   const { positions, uvs, indices, wallStart, subdivisions, id } = terrain;
   const scale = 2 ** id.level, n = subdivisions;
+  if (wallStart === undefined) return ([u,v]) => sampleTerrainGrid((u*scale-id.x)*n,(v*scale-id.y)*n,terrain);
   const bin = (x: number) => Math.max(0, Math.min(n - 1, Math.floor(x * n)));
   const buckets: number[][] = Array.from({ length: n * n }, () => []);
   for (let i = 0; i < wallStart; i += 3) {
@@ -462,6 +462,66 @@ function groundQuery(terrain: TerrainCellPacket): (point: MapPoint) => Point | u
     }
     return ground;
   };
+}
+
+function buildingOccupies([x,,z]: Point, radius: number, building: Pick<BuildingPacket['buildings'][number], 'outer' | 'holes'>): boolean {
+  return touchesRing(x,z,radius,building.outer)
+    && !building.holes?.some(hole => touchesRing(x,z,0,hole) && !hole.some((p,i) => {
+      const q=hole[(i+1)%hole.length]!;
+      return pointSegmentDistanceSquared(x,z,p[0],p[2],q[0],q[2]) <= radius ** 2;
+    }));
+}
+
+function groundPlantSeed(column:number,row:number):number {
+  let seed=Math.imul(column,0x1f123bb5)^Math.imul(row,0x5f356495);
+  seed=Math.imul(seed^(seed>>>16),0x7feb352d);
+  return Math.imul(seed^(seed>>>15),0x846ca68b)>>>0;
+}
+
+export function supportsGroundPlants(material:number|undefined):boolean {
+  return material===LAND_SURFACE_IDS.GRASS || material===LAND_SURFACE_IDS.SCRUB ||
+    material===LAND_SURFACE_IDS.WOOD || material===LAND_SURFACE_IDS.ORCHARD;
+}
+
+/** A fine shared lattice yields packed XYZ and species/variation for local plants.
+ * Hard surfaces are tested against the actual meshes as well as the cover map. */
+export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTexture | null | undefined,
+  buildings: BuildingPacket | null | undefined, surfaces: readonly Surface[], clearApproach: (point: Point) => boolean): Float32Array {
+  const synthetic=terrain.sourceId==='synthetic-district-v1';
+  if (terrain.id.level<19 || (!synthetic && cover?.cellKey!==packetCellKey(terrain))) return new Float32Array();
+  const resolution=2**Math.max(26,terrain.id.level), scale=2**terrain.id.level;
+  const plotsPerSide=resolution/scale;
+  const west=terrain.id.x*plotsPerSide,north=terrain.id.y*plotsPerSide;
+  if (cover && !cover.materialIds.some(supportsGroundPlants)) return new Float32Array();
+  const base=groundQuery(terrain);
+  const blocked=surfaces.filter(surface=>surface.indices.length).map(surface=>surfaceExclusion(terrain,surface));
+  const footprints=buildings?.buildings.map(building=>{
+    const east=building.outer.map(point=>point[0]), south=building.outer.map(point=>point[2]);
+    return {building,left:Math.min(...east)-.19,right:Math.max(...east)+.19,
+      near:Math.min(...south)-.19,far:Math.max(...south)+.19};
+  })??[];
+  const placement: number[]=[];
+  for (let row=north;row<north+plotsPerSide;row++) for (let column=west;column<west+plotsPerSide;column++) {
+    const seed=groundPlantSeed(column,row);
+    const u=(column+.08+.84*(seed&255)/255)/resolution;
+    const v=(row+.08+.84*((seed>>>8)&255)/255)/resolution;
+    let species=0;
+    if (cover) {
+      const x=Math.floor((u*scale-terrain.id.x)*cover.size), y=Math.floor((v*scale-terrain.id.y)*cover.size);
+      const material=cover.materialIds[(cover.size-1-y)*cover.size+x];
+      if (!supportsGroundPlants(material)) continue;
+      species=material===LAND_SURFACE_IDS.GRASS ? 0 : material===LAND_SURFACE_IDS.SCRUB ? 1 : 2;
+    }
+    // Alternate connected dense clumps and short ground. Vary individual shoots inside those clumps.
+    const stand=.30+.18*Math.sin(column*.295+row*.135)+.15*Math.sin(column*.435-row*.325);
+    if (((seed>>>16)&255)/255 > stand*(species===1 ? 1.24 : species===2 ? .72 : 1)) continue;
+    const root=base([u,v]);
+    if (!root || !clearApproach(root) || footprints.some(({building,left,right,near,far})=>
+        root[0]>=left&&root[0]<=right&&root[2]>=near&&root[2]<=far&&buildingOccupies(root,.19,building)) ||
+        blocked.some(excludes=>excludes(root,.17))) continue;
+    placement.push(root[0],root[1]-.014,root[2],species+(seed>>>24)/256);
+  }
+  return new Float32Array(placement);
 }
 
 /** A source coordinate belongs to exactly one terrain cell, independently of load order. */
@@ -503,13 +563,8 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   const exclusions = options.exclusions?.map(surface => surfaceExclusion(terrain, surface)) ?? [];
   const sampleGround = groundQuery(terrain);
   const envelopes = buildings?.terrainSourceId === terrain.sourceId ? buildings.buildings : [];
-  const blocked = ([x, , z]: Point, radius: number): boolean =>
-    envelopes.some(b => touchesRing(x, z, radius, b.outer)
-      && !b.holes?.some(hole => touchesRing(x, z, 0, hole) && !hole.some((p, i) => {
-        const q = hole[(i + 1) % hole.length]!;
-        return pointSegmentDistanceSquared(x, z, p[0], p[2], q[0], q[2]) <= radius ** 2;
-      })))
-    || exclusions.some(exclude => exclude([x, 0, z], radius));
+  const blocked = (point: Point, radius: number): boolean =>
+    envelopes.some(building => buildingOccupies(point,radius,building)) || exclusions.some(exclude => exclude(point,radius));
   const acceptsDressing = (point: MapPoint):boolean => owned(point)&&!haramPavingAt(...point)&&!makkahClockBaseAt(...point);
   const position = (point: MapPoint, radius: number, checked = false): Point | undefined => {
     if (!acceptsDressing(point) || !checked && classifications(point).some(a => a.water === 'WATER_AREA')) return undefined;

@@ -13,8 +13,31 @@ import { LAND_SURFACE_IDS } from '../dist/generation/environment/land-cover.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
-import { districtStreetDressing, realStreetDressing, validateStreetDressingPacket } from '../dist/generation/dressing/street-greenery.js';
+import { districtStreetDressing, groundPlantPlots, realStreetDressing, validateStreetDressingPacket } from '../dist/generation/dressing/street-greenery.js';
 import { position } from './helpers.mjs';
+
+test('low plants follow the vegetation mask and keep paving, footprints and entrances clear', () => {
+  const id=new MercatorCellScheme().getCellAt(position([1.949,47.932,0]),19);
+  const terrain=buildTerrainCell(id,new TerrainSampler(syntheticElevation('flat')),8);
+  const cover={cellKey:`web-mercator/${id.level}/${id.x}/${id.y}`,size:64,materialIds:new Uint8Array(64*64)};
+  for (let i=0;i<cover.materialIds.length;i++) cover.materialIds[i]=i%64<32 ? LAND_SURFACE_IDS.GRASS : LAND_SURFACE_IDS.PAVERS;
+  const plants=groundPlantPlots(terrain,cover,null,[],()=>true);
+  assert.ok(plants.length>=6000 && plants.length<16384);
+  assert.deepEqual(plants,groundPlantPlots(terrain,cover,null,[],()=>true));
+  const [x,y,z]=plants;
+  const rectangle=(cx,cz)=>[[cx-2,y,cz-2],[cx+2,y,cz-2],[cx+2,y,cz+2],[cx-2,y,cz+2]];
+  const second=380;
+  const sx=plants[second], sz=plants[second+2];
+  const paving={positions:Float32Array.from(rectangle(sx,sz).flat()),indices:new Uint16Array([0,1,2,0,2,3])};
+  const buildings={buildings:[{outer:rectangle(x,z),holes:[]}]};
+  const placed=groundPlantPlots(terrain,cover,buildings,[paving],p=>p[2]<z+30);
+  assert.ok(placed.length>0&&placed.length<plants.length);
+  for (let i=0;i<placed.length;i+=4) {
+    assert.ok(placed[i]<.002 && placed[i+2]<z+30);
+    assert.ok(Math.abs(placed[i]-x)>1.99 || Math.abs(placed[i+2]-z)>1.99);
+    assert.ok(Math.abs(placed[i]-sx)>1.99 || Math.abs(placed[i+2]-sz)>1.99);
+  }
+});
 
 test('district trees and lamps keep stable ownership and respect known obstacles', () => {
   const scheme = new MercatorCellScheme();
