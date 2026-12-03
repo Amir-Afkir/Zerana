@@ -101,9 +101,9 @@ function addWaterReflection(shader, water, weight) {
     `);
 }
 
-function maskMaterial(material, coverage, facades = false, water) {
+function maskMaterial(material, coverage, facades = false, water, quayElevation) {
   material.customProgramCacheKey = () => water ? `scenery-water-cover/${Number(!!water.sky)}` :
-    facades ? 'scenery-window-grid' : 'relief-coverage';
+    facades ? 'scenery-window-grid' : quayElevation!==undefined ? 'scenery-quay-stone' : 'relief-coverage';
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
     shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
@@ -134,6 +134,27 @@ function maskMaterial(material, coverage, facades = false, water) {
           diffuseColor.rgb=mix(diffuseColor.rgb,glazing,glass.x*glass.y*facing*.87);
         `);
     }
+    if(quayElevation!==undefined){
+      shader.uniforms.quayElevation={value:quayElevation};
+      shader.vertexShader='attribute vec2 sceneryQuay; uniform float quayElevation; varying vec3 vSceneryQuay;\n'+shader.vertexShader
+        .replace('#include <begin_vertex>',`#include <begin_vertex>
+          vSceneryQuay=vec3(sceneryQuay.x,position.y+quayElevation,sceneryQuay.y*(1.-step(.65,abs(normal.y))));`);
+      shader.fragmentShader='varying vec3 vSceneryQuay;\n'+shader.fragmentShader
+        .replace('#include <color_fragment>',`#include <color_fragment>
+          vec2 course=vSceneryQuay.xy/vec2(.88,.39);
+          vec2 phaseWidth=fwidth(course);
+          if(vSceneryQuay.z>.5){
+            float row=floor(course.y);
+            course.x+=.5*mod(row,2.)+.13*sin(row*1.61);
+            vec2 edge=min(fract(course),1.-fract(course));
+            vec2 joint=smoothstep(vec2(.025),vec2(.025)+clamp(phaseWidth,vec2(.004),vec2(.2)),edge);
+            float grain=fract(sin(dot(floor(course),vec2(17.37,61.29)))*4199.7);
+            float detail=1.-smoothstep(.20,.65,max(phaseWidth.x,phaseWidth.y));
+            float footing=1.-smoothstep(0.,.68,vSceneryQuay.z-1.);
+            diffuseColor.rgb*=mix(1.,mix(.69,.88+.23*grain,joint.x*joint.y),detail)*mix(1.,.86,footing);
+          }
+        `);
+    }
   };
   return material;
 }
@@ -144,7 +165,7 @@ function reliefMaterial(packet, coverage) {
   }), coverage);
 }
 
-function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water) {
+function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor) {
   if (layer.canopies!==undefined) {
     if (layer.kind!=='trees') return null;
     const record=coverageRecord(id,cells,emptyMask);
@@ -154,7 +175,7 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water) {
     mesh.name='scenery-trees';
     return {...record,kind:'trees',mesh,trees:mesh.count,triangles:mesh.count*mesh.geometry.index.count/3};
   }
-  const {kind,positions,normals,uvs,indices,colors,map,facades} = layer;
+  const {kind,positions,normals,uvs,indices,colors,map,facades,quay} = layer;
   const count = positions?.length / 3;
   if (!Object.hasOwn(SCENERY_COVERAGE, kind) || !(positions instanceof Float32Array) ||
       !(normals instanceof Float32Array) || !(uvs instanceof Float32Array) || !(colors instanceof Uint8Array) ||
@@ -164,12 +185,14 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water) {
   if (map && (kind !== 'cover' || !Number.isInteger(map.size) || map.size < 1 || map.size > 256 ||
     !(map.rgba instanceof Uint8Array) || map.rgba.length !== map.size ** 2 * 4)) return null;
   if(facades && (kind!=='buildings' || !(facades instanceof Float32Array) || facades.length!==positions.length)) return null;
+  if(quay && (kind!=='road' || !(quay instanceof Float32Array) || quay.length!==count*2)) return null;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3, true));
   if(facades)geometry.setAttribute('sceneryFacade',new THREE.BufferAttribute(facades,3));
+  if(quay)geometry.setAttribute('sceneryQuay',new THREE.BufferAttribute(quay,2));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();
   geometry.computeBoundingBox();
@@ -184,7 +207,7 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water) {
   const material = kind === 'water' ? waterMaterial({packet:{id}},coverage,{daySky:water.sky}) : maskMaterial(new THREE.MeshLambertMaterial({
       color: 0xffffff, map: texture, vertexColors: true, side: THREE.DoubleSide,
       ...(kind === 'cover' ? {polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1} : {}),
-    }), coverage, !!facades, waterCover ? water : undefined);
+    }), coverage, !!facades, waterCover ? water : undefined, quay ? anchor.geodetic.ellipsoidHeightMeters : undefined);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = `scenery-${kind}`;
   const complete = kind === 'cover' && layer.complete === true;
@@ -446,7 +469,7 @@ export class ReliefHorizon {
       if (old?.revision === packet.revision) continue;
       const bytes = packet.layers.reduce((sum, layer) => sum + (layer.positions?.byteLength ?? 0) +
         (layer.normals?.byteLength ?? 0) + (layer.indices?.byteLength ?? 0) + (layer.colors?.byteLength ?? 0) +
-        (layer.uvs?.byteLength ?? 0) + (layer.map?.rgba?.byteLength ?? 0) + (layer.facades?.byteLength ?? 0) +
+        (layer.uvs?.byteLength ?? 0) + (layer.map?.rgba?.byteLength ?? 0) + (layer.facades?.byteLength ?? 0) + (layer.quay?.byteLength ?? 0) +
         // Instance matrices, colours and ownership replace the transferred placement rows.
         (layer.canopies instanceof Float32Array ? CANOPY_CARD_BYTES+layer.canopies.length/CANOPY_STRIDE*CANOPY_INSTANCE_BYTES : 0), 0);
       if (bytes <= 0 || bytes > MAX_SCENERY_BYTES || new Set(packet.layers.map(layer => layer.kind)).size !== packet.layers.length) continue;
@@ -458,7 +481,7 @@ export class ReliefHorizon {
       place(group, packet.anchor, world);
       for (const layer of packet.layers) {
         const cells = this.sceneryCoverage.get(SCENERY_COVERAGE[layer.kind])?.cells ?? [];
-        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask, this.canopies,this.waterCover);
+        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask, this.canopies,this.waterCover,packet.anchor);
         if (!record) break;
         this.haze?.apply(record.mesh.material,record.waterCover);
         if (record.kind === 'water') setWaterLighting(record.mesh.material.uniforms,this.sceneryLighting);

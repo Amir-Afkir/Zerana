@@ -207,7 +207,10 @@ const ROAD = district => /* glsl */`
   float antialias = clamp(fwidth(vZeranaRoad.y), .001, .08);
   float alongAA = fwidth(vZeranaRoad.x);
   float paintRange = 1.0 - smoothstep(80.0, 160.0, distanceMeters);
-  if (mode == ${ROAD_MATERIAL_MODE.steppingStones}.) {
+  if (stoneWall) {
+    float dampStone=1.-smoothstep(.20+.08*zeranaDetail.r,.63+.12*zeranaDetail.g,vZeranaRoad.y);
+    diffuseColor.rgb*=mix(vec3(1.),vec3(.67,.69,.59),dampStone)*mix(.91,1.08,zeranaDetail.g);
+  } else if (mode == ${ROAD_MATERIAL_MODE.steppingStones}.) {
     float station=vZeranaRoad.x/.77;
     float joint=1.-smoothstep(.078,.078+clamp(fwidth(station),.006,.17),abs(fract(station+.5)-.5));
     float wear=.93+.15*fract(sin(floor(station+.5)*14.674)*879.53);
@@ -268,10 +271,11 @@ const ROAD = district => /* glsl */`
 const ROAD_CLASSIFICATION = district => /* glsl */`
   float mode = floor(vZeranaRoad.z+.5);
   bool earth = mode==${ROAD_MATERIAL_MODE.earth}.;
+  bool stoneWall = mode==${ROAD_MATERIAL_MODE.stoneWall}.;
   // Mode zero also carries the structure-only bridge faces.
   bool concrete = mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}. || mode==${ROAD_MATERIAL_MODE.steppingStones}.
     || (mode<.5 && dot(diffuseColor.rgb,vec3(.333))>.14) ${district ? '' : '|| (mode==3. && abs(vZeranaRoad.y)>.76)'};
-  bool asphalt = !earth && !concrete && vZeranaRoadUp>.58;
+  bool asphalt = !earth && !concrete && !stoneWall && vZeranaRoadUp>.58;
 `;
 const DISTRICT_GROUND = paths => /* glsl */`
   ${GROUND}
@@ -327,6 +331,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     ${road ? `
       if(concrete){scanLayer=${SCAN.concrete}.; scanPeriod=2.;}
       if(earth){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
+      if(stoneWall){scanLayer=${SCAN.stone}.; scanPeriod=4.;}
     ` : shore ? `
       scanLayer=${SCAN.stone}.; scanPeriod=4.;
     ` : district ? `

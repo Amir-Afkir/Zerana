@@ -13,6 +13,7 @@ import { CANOPY_STRIDE, SECTOR_CANOPY_LIMIT } from '../../demo/hydro/canopy-prev
 import { loadLandscapeSurvey } from '../../demo/regional/landscape-survey.mjs';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { buildRetainingWallGeometry } from '../../src/generation/bridges/retaining-wall-mesh.ts';
 import pasteur from '../../demo/regional/catalog/pasteur-landscape.json';
 import loire from '../../demo/regional/catalog/loire-landscape.json';
 
@@ -100,6 +101,23 @@ test('distant sector uses common terrain, real layers and one ownership UV per b
   const copy = structuredClone(sector,{transfer});
   assert.ok(copy.layers.every(layer=>(layer.canopies??layer.positions).byteLength>0));
   assert.ok(relief[0].positions.byteLength>0,'moving scenery buffers does not detach the relief');
+});
+
+test('a surveyed quay shares wall geometry with the street layer and the road coverage mask', () => {
+  const wall={key:'quay',thicknessMeters:.55,material:'stone',stations:[[-.03,.5],[1.1,.5]].map(uv=>{
+    const [u,v]=ll(uv);
+    return {u,v,bottomMeters:31,topMeters:35,guardHeightMeters:0};
+  })};
+  const [sector]=buildSceneryPreview({tiles:[roadTile([])],revision:'quay',source:{...source,quayWalls:[wall]},relief});
+  const [layer]=sector.layers;
+  assert.equal(layer.kind,'road');
+  const shared=buildRetainingWallGeometry(sector,[wall]);
+  assert.ok(shared.indices.length>0);
+  assert.deepEqual(layer.positions,Float32Array.from(shared.positions));
+  assert.deepEqual(layer.indices,Uint16Array.from(shared.indices));
+  assert.ok(layer.uvs.every((v,i)=>Math.abs(v-(i%2===0?shared.uvs[i]:1-shared.uvs[i]))<1e-6));
+  assert.ok(layer.quay.some((v,i)=>i%2===0&&v>0));
+  assert.ok(sceneryTransfer([sector]).includes(layer.quay.buffer));
 });
 
 test('wide mapped rivers use the continuous cover and narrow channels keep an outline', () => {

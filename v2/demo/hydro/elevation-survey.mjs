@@ -93,7 +93,7 @@ export function compileElevationSurvey(survey,{key,featherMeters}){
     const offsets=samples.map((p,i)=>Number(base.heightAt(p))-sample(...anchors[i])).sort((a,b)=>a-b);
     const middle=(offsets.length-1)/2,offset=(offsets[Math.floor(middle)]+offsets[Math.ceil(middle)])/2;
     const evidenceId=`${key}/${revision}/${[...tiles].sort().map(([,digest])=>digest).join('/')}`;
-    return {...base,id:`${base.id}/${evidenceId}`,evidenceId,
+    return {...base,id:`${base.id}/${evidenceId}`,evidenceId,surveyDatumOffsetMeters:offset,
       heightAt(position){
         const {longitudeRad,latitudeRad}=position;
         if(longitudeRad<=westRad||longitudeRad>=eastRad||latitudeRad<=southRad||latitudeRad>=northRad)

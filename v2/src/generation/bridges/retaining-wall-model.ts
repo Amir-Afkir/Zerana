@@ -30,6 +30,7 @@ export interface RetainingWallStation {
 export interface RetainingWall {
   readonly key: string;
   readonly thicknessMeters: number;
+  readonly material?: 'stone';
   readonly stations: readonly RetainingWallStation[];
 }
 

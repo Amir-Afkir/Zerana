@@ -762,7 +762,7 @@ test('park elevation uses the same fit in adjacent raster contexts and bounds th
 });
 
 test('Loire terrain corrects a high river ramp with the same datum fit in neighbouring tiles',async t=>{
-  const {applyLoireElevation,loireReliefTouches}=await import('../../demo/hydro/loire-elevation.mjs');
+  const {applyLoireElevation,loireQuaysInCell,loireReliefTouches}=await import('../../demo/hydro/loire-elevation.mjs');
   const {default:loire}=await import('../../demo/regional/catalog/loire-elevation.json');
   const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json(loire));
   const tile=(x,y)=>({layer:'elevation',tile:`15/${x}/${y}`,sha256:'c'.repeat(64)});
@@ -785,6 +785,11 @@ test('Loire terrain corrects a high river ramp with the same datum fit in neighb
   assert.equal(a.heightAt(southernQuay),b.heightAt(southernQuay));
   assert.equal(a.heightAt(geodeticDegrees(1.897,47.8963,0)),103);
   assert.ok(a.refinedReliefTiles.has(south.tile));
+  const resurveyed=loireQuaysInCell(a,{level:16,x:33114,y:22809});
+  assert.ok(resurveyed.length>0&&resurveyed.some(wall=>wall.stations.some(station=>station.topMeters-station.bottomMeters>3)));
+  assert.deepEqual(resurveyed,loireQuaysInCell(b,{level:16,x:33114,y:22809}));
+  assert.equal(loireQuaysInCell(raw,{level:16,x:33114,y:22809}).length,0);
+  assert.equal(loireQuaysInCell(a,{level:16,x:33114,y:22818}).length,0);
   const mercator=(lon,lat)=>{
     const p=geodeticDegrees(lon,lat,0);
     return projectMercator(p.longitudeRad,p.latitudeRad);

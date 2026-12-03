@@ -34,7 +34,7 @@ import { cutShore, mappedBanks, shoreFace } from './shore-mesh.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
-import { applyLoireElevation, LOIRE_ELEVATION_CREDIT, loireReliefTouches } from './loire-elevation.mjs';
+import { applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches } from './loire-elevation.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
 import { loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
@@ -171,7 +171,8 @@ export class HydroSource {
         ...(pasteur!==loaded.source?[{id:pasteur.evidenceId,touches:pasteurReliefTouches,credit:PASTEUR_ELEVATION_CREDIT}]:[]),
         ...(source!==pasteur?[{id:source.evidenceId,touches:loireReliefTouches,credit:LOIRE_ELEVATION_CREDIT}]:[]),
       ];
-      const raw={...loaded,source,surveys,attributions:[...loaded.attributions,...surveys.map(survey=>survey.credit)]};
+      const raw={...loaded,source,surveys,attributions:[...loaded.attributions,...surveys.map(survey=>survey.credit),
+        ...(source.quayWalls?.length?[LOIRE_QUAYS_CREDIT]:[])]};
       const relief={key,source:raw.source,evidence:raw.evidence,attributions:raw.attributions,elevationZoom:raw.elevationZoom};
       onRelief?.(relief);
       return {raw,relief};
@@ -240,7 +241,8 @@ export class HydroSource {
     const rampEdges=new Set(bridgeProfiles.flatMap(bridge=>bridge.rampSourceKeys||[]));
     const drapedGraph=rampEdges.size?{...graph,edges:graph.edges.filter(edge=>!rampEdges.has(edge.key))}:graph;
     const bridgeEstimate=baseBytes+(bridgeProfiles.length?bridgeBytes:0);
-    const wallCandidates=planRetainingWalls(bridgeProfiles,graphContext,source,roadCut?.shoulders);
+    const wallCandidates=[...planRetainingWalls(bridgeProfiles,graphContext,source,roadCut?.shoulders),
+      ...loireQuaysInCell(raw.source,regionId)];
     const wallBytes=wallCandidates.reduce((bytes,wall)=>bytes+128+wall.key.length*2+wall.stations.length*96,0);
     const retainingWalls=bridgeEstimate+wallBytes<=WATER_LIMITS.regionBytes?wallCandidates:[];
     const estimate=bridgeEstimate+(retainingWalls.length?wallBytes:0);

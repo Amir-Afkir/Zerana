@@ -21,6 +21,8 @@ import { haramPavingAt, makkahClockBaseAt, nearMakkah } from '../../src/generati
 import { DEFAULT_ROAD_WIDTHS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { ROAD_SIDEWALK_WIDTH_METERS } from '../../src/generation/roads/street-layout.ts';
+import { buildRetainingWallGeometry } from '../../src/generation/bridges/retaining-wall-mesh.ts';
+import { loireQuaysInCell } from './loire-elevation.mjs';
 import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
 import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
@@ -250,8 +252,28 @@ function ribbon(a,b,width,metric) {
     [b[0]-side[0],b[1]-side[1]],[b[0]+side[0],b[1]+side[1]]];
 }
 
-function roadLayer(frame, tile, bridgeProfiles, cover) {
-  const road = layerBuilder('road',false,LAYER_VERTICES.road*(frame.steps>16?2:1));
+function roadLayer(frame, tile, bridgeProfiles, cover, quays) {
+  const walls=quays.length ? buildRetainingWallGeometry(frame,quays) : null;
+  const wallVertices=walls ? walls.positions.length/3 : 0;
+  const road = layerBuilder('road',false,LAYER_VERTICES.road*(frame.steps>16?2:1)+wallVertices);
+  if(walls){
+    for(let i=0;i<wallVertices;i++){
+      const xyz=i*3,uv=i*2;
+      road.vertex(walls.positions.slice(xyz,xyz+3),[walls.uvs[uv],1-walls.uvs[uv+1]],
+        walls.colors.slice(xyz,xyz+3),walls.normals.slice(xyz,xyz+3));
+    }
+    for(const index of walls.indices)road.indices.push(index);
+  }
+  const finish=()=>{
+    const layer=road.finish();
+    if(!wallVertices)return layer;
+    const quay=new Float32Array(layer.positions.length/3*2);
+    for(let i=0;i<wallVertices;i++){
+      quay[2*i]=walls.paintCoordinates[3*i];
+      quay[2*i+1]=1+walls.paintCoordinates[3*i+1];
+    }
+    return {...layer,quay};
+  };
   for (const {stations,widthMeters,thicknessMeters} of bridgeProfiles) for (let i = 1; i < stations.length; i++) {
     const endpoints = [stations[i-1],stations[i]].map(s => frame.toUV(s.u,s.v));
     const strip = ribbon(...endpoints,widthMeters,frame.metric);
@@ -277,7 +299,7 @@ function roadLayer(frame, tile, bridgeProfiles, cover) {
     .filter(({style,attributes}) => style && ROAD_CATEGORIES.includes(attributes.category))
     .sort((a,b) => ROAD_CATEGORIES.indexOf(a.attributes.category)-ROAD_CATEGORIES.indexOf(b.attributes.category));
   for (const { lines, style, attributes } of usable) for (const line of lines) for (let i = 1; i < line.length; i++) {
-    if (!road.room(12)) return road.finish();
+    if (!road.room(12)) return finish();
     const a = line[i-1].map(v=>v/tile.extent), b = line[i].map(v=>v/tile.extent);
     const strip = ribbon(a,b,style.widthMeters,frame.metric);
     if (!strip) continue;
@@ -293,7 +315,7 @@ function roadLayer(frame, tile, bridgeProfiles, cover) {
       drape(road,frame,ring,style.color,lift);
     }
   }
-  return road.finish();
+  return finish();
 }
 
 function triangulate(rings) {
@@ -536,7 +558,7 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const cover = urbanGround(frame,environment ? buildLandCover(environment,id,[],[],[],undefined,survey?.surfaces) : null,footprints);
     const ground = cover&&groundCover(frame,cover);
     const streets=tile.roofSurveyRevision ? frontageSegments(frame,tile) : [];
-    const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover),waterLayer(frame,profile,ground?.map),
+    const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover,loireQuaysInCell(source,id)),waterLayer(frame,profile,ground?.map),
       buildingLayer(frame,footprints,profile?.footprints,false,streets),treeLayer(frame,cover,survey,tile.dressingFeatures??[],environment)].filter(Boolean);
     if (layers.length) packets.push({ id, revision: tile.sceneryRevision??revision, anchor: frame.anchor, layers });
   }
@@ -595,5 +617,5 @@ export function buildDistrictScenery(id) {
 export function sceneryTransfer(packets) {
   return packets.flatMap(packet=>packet.layers.flatMap(layer=>layer.canopies?[layer.canopies.buffer]:[layer.positions.buffer,layer.normals.buffer,
     layer.uvs.buffer,layer.colors.buffer,layer.indices.buffer,...(layer.map?[layer.map.rgba.buffer]:[]),
-    ...(layer.facades?[layer.facades.buffer]:[])]));
+    ...(layer.facades?[layer.facades.buffer]:[]),...(layer.quay?[layer.quay.buffer]:[])]));
 }
