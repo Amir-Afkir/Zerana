@@ -44,6 +44,7 @@ import { buildDryRoadCuts } from '../../src/generation/bridges/road-cut.ts';
 import { appendRetainingWalls } from '../../src/generation/bridges/retaining-wall-mesh.ts';
 import { planRetainingWalls } from '../../src/generation/bridges/retaining-wall-plan.ts';
 import { resolveRegionalBridgeStyles } from './bridge-styles.mjs';
+import { hydroSourceRegion } from './region-address.mjs';
 
 /** Keep full canonical edges and all incident joins capable of contributing to
  * this fixed REGION. This is not per-WorldCell clipping or a width reduction.
@@ -61,11 +62,9 @@ export function retainHydroRoadContext(graph,id,extraMeters=0){
 
 const abort = signal => { if (signal.aborted) throw new DOMException('Cancelled','AbortError'); };
 const sourceTileKey = ({z,x,y}) => `${z}/${x}/${y}`;
-const SOURCE_REGION_LEVEL = 16;
 function regionAddress(id,includeBuildings,engineering){
-  const level=SOURCE_REGION_LEVEL,scale=2**(id.level-level);
-  const x=Math.floor(id.x/scale),y=Math.floor(id.y/scale),key=`${level}/${x}/${y}`;
-  return {id:cellId(level,x,y),key,cacheKey:`${key}:${Number(includeBuildings)}:${Number(engineering)}`};
+  const address=hydroSourceRegion(id);
+  return {...address,cacheKey:`${address.key}:${Number(includeBuildings)}:${Number(engineering)}`};
 }
 const BRIDGE_VERSION='procedural-bridges-v11';
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(v=>v.toString(16).padStart(2,'0')).join('');

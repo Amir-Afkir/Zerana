@@ -60,13 +60,16 @@ export class CellScheduler<T> {
     for (const entry of this.entries.values()) if (entry.wanted && entry.phase === 'QUEUED') return true;
     return false;
   }
-  next(now: number): {ticket: CellTicket; interest: CellInterest} | null {
+  next(now: number, prefer?: (candidate:CellInterest,nearest:CellInterest)=>boolean):
+    {ticket: CellTicket; interest: CellInterest} | null {
     if (!Number.isFinite(now) || now < 0) throw new RangeError('INVALID_SCHEDULER_TIME');
     if (this.inFlight >= STREAM_LIMITS.maxInFlight ||
       this.queued + this.reservedBytes + STREAM_LIMITS.reservedCellBytes > STREAM_LIMITS.maxQueuedBytes) return null;
-    const entry = this.firstMatching(e => e.wanted && (e.phase === 'QUEUED' ||
-      (e.phase === 'ERROR' && e.attempts < STREAM_LIMITS.maxAttempts && e.nextRetry <= now)));
-    if (!entry) return null;
+    const ready = (e:Entry<T>)=>e.wanted&&(e.phase==='QUEUED'||
+      (e.phase==='ERROR'&&e.attempts<STREAM_LIMITS.maxAttempts&&e.nextRetry<=now));
+    const nearest=this.firstMatching(ready);
+    if(!nearest)return null;
+    const entry=prefer?this.firstMatching(e=>ready(e)&&prefer(e.interest,nearest.interest))??nearest:nearest;
     entry.ticket = this.ticket(entry.ticket.key); entry.phase = 'GENERATING'; entry.attempts++;
     return {ticket:entry.ticket, interest:entry.interest};
   }

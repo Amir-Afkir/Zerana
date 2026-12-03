@@ -67,6 +67,30 @@ function tick(session) {
   }
 }
 
+test('hydro batches the active startup window by sector and keeps collision priority during play', () => {
+  const interest=(x,y,priority)=> {
+    const id=cellId(level,x,y);
+    return {id,key:streamCellKey(id),priority,distanceMeters:priority,
+      visible:priority<4,physics:priority<4};
+  };
+  const inner=interest(264921,182471,1),outer=interest(264923,182474,2);
+  const upcoming=interest(264921,182475,4);
+  const wanted=[inner,outer,upcoming],activeKeys=new Set([inner.key,outer.key]);
+  function session(active,waiting=true){
+    const scheduler=new CellScheduler(),plan={wanted,activeKeys,retained:new Set(wanted.map(cell=>cell.key))};
+    scheduler.reconcile(plan,new Set());
+    return Object.assign(Object.create(StreamSession.prototype),{
+      config:{hydro:true,completeVisuals:true},scheduler,plan,player:{active},waiting,
+      sliding:true,warmHydroRegion:'16/33115/22809',now:0,
+    });
+  }
+  const startup=session(false);
+  assert.equal(startup.nextTerrainJob().ticket.key,outer.key);
+  assert.equal(startup.nextTerrainJob().ticket.key,inner.key);
+  assert.equal(session(true).nextTerrainJob().ticket.key,inner.key);
+  assert.equal(session(false,false).nextTerrainJob().ticket.key,inner.key);
+});
+
 test('a terminal outer-cell failure keeps the rest of the window playable and can recover', () => {
   const {session, scheduler, loaded, published, reconcile, ticket} = fixture();
   scheduler.fail(ticket, 'HYDRO_COHORT_CONTRACT', 0, false);

@@ -1,6 +1,7 @@
 import { probeWaterView } from '../../src/generation/hydro/view-probe.ts';
 import { HYDRO_VERSION } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { admitHydroCohort } from '../hydro/cohort.mjs';
+import { hydroSourceRegion } from '../hydro/region-address.mjs';
 import { assertReadSetsCompatible } from '../../src/generation/roads/snapshot-readset.ts';
 import { ROAD_SURFACE_LIMITS,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import './stream.css';
@@ -183,6 +184,8 @@ export class StreamSession {
     this.scheduler=new CellScheduler();this.cache=new WeightedLru(STREAM_LIMITS.cacheBytes,STREAM_LIMITS.cacheEntries);
     const seed=this.seedPool;this.seedPool=null;
     this.pool=seed?.pool||new StreamWorkerPool(this.config.source==='mapbox'?1:Math.max(1,Math.min(2,(navigator.hardwareConcurrency||2)-2)));
+    const seededHydro=seed?.bundles.at(-1)?.hydro;
+    this.warmHydroRegion=seededHydro?.region??null;
     this.admission=null;this.imageFlight?.controller.abort();
     if(!this.imageFlight||this.imageFlight.pool!==this.imagePool)this.disposeImageryPool();
     this.maxStageMs={};this.maxCellWorkMs=0;this.currentCellWorkMs=0;
@@ -321,6 +324,7 @@ export class StreamSession {
     }
     const controller=new AbortController();this.controllers.set(ticket.revision,controller);
     const input={...this.config,id:interest.id,persistent:this.persistent,httpGrant:grant,layer:'terrain'};
+    if(input.hydro)this.warmHydroRegion=hydroSourceRegion(interest.id).key;
     if(input.sceneryPreview)input.sceneryResident=this.sceneryResident?.();
     const account=attempts=>{
       // On crash/termination, retain the whole reservation: never reset a hidden quota.
@@ -346,6 +350,15 @@ export class StreamSession {
       if(input.hydro&&code==='HYDRO_CLEARANCE_LIMIT'&&this.plan?.activeKeys.has(ticket.key))this.onHydroClearance?.(this.httpCharged,this.requestLimit);
       if(['PROVIDER_AUTH','ROAD_PROVIDER_AUTH'].includes(code))this.stop(code);
     }).finally(()=>{if(epoch===this.epoch)this.controllers.delete(ticket.revision);});
+  }
+  nextTerrainJob(){
+    const {plan,config,scheduler,warmHydroRegion,player}=this;
+    if(!config.hydro||!config.completeVisuals||!this.sliding||!this.waiting||!warmHydroRegion)return scheduler.next(this.now);
+    // The full view appears atomically. Finish the active cells using the
+    // worker's current relief recipe before moving to the next source sector.
+    // A moving player still needs higher-priority collision support first.
+    return scheduler.next(this.now,(candidate,nearest)=>plan.activeKeys.has(candidate.key)&&
+      (!player.active||candidate.priority===nearest.priority)&&hydroSourceRegion(candidate.id).key===warmHydroRegion);
   }
   measureStage(stage,ms){
     if(stage==='imagery'||stage.endsWith('upload'))this.didGpuWork=true;
@@ -517,7 +530,7 @@ export class StreamSession {
         const imageReservation=(this.imageFlight||this.imageReady)?STREAM_LIMITS.reservedCellBytes:0;
         if(this.scheduler.queuedBytes+this.scheduler.reservedBytes+imageReservation+STREAM_LIMITS.reservedCellBytes>STREAM_LIMITS.maxQueuedBytes)break;
         if(this.config.source==='mapbox'&&this.imageFlight&&this.httpCharged>=this.requestLimit)break;
-        const job=this.scheduler.next(this.now);if(!job)break;this.dispatch(job);
+        const job=this.nextTerrainJob();if(!job)break;this.dispatch(job);
       }
       if(this.active){
         // Finish images for retained cells so they are usable on the return
