@@ -7,11 +7,13 @@ const coreActions = [
   ['jump', 'Sauter', ['Space']],
   ['pause', 'Pause', ['Escape']],
 ];
-const inventoryActions = [
+const extraActions = [
   ['quickSelect', 'Roue rapide', ['KeyX']],
   ['inventory', 'Sac', ['KeyB']],
+  ['strike', 'Frapper', ['KeyF']],
+  ['interact', 'Ouvrir ou fermer une porte', ['KeyE']],
 ];
-export const actions = [...coreActions, ...inventoryActions];
+export const actions = [...coreActions, ...extraActions];
 
 export const movementActions = ['forward', 'back', 'left', 'right'];
 export const defaultBindings = Object.fromEntries(actions.map(([id, , codes]) => [id, codes]));
@@ -26,10 +28,11 @@ export function resolveBindings(overrides) {
   const bindings = Object.fromEntries(actions.map(([id, , codes]) => [id, overrides[id] ? [overrides[id].code] : codes]));
   // Keep old custom bindings when a newly added action would claim their key.
   const occupied = new Set(coreActions.flatMap(([id]) => bindings[id]));
-  for (const [id] of inventoryActions) if (overrides[id]) occupied.add(overrides[id].code);
-  for (const [id, , [preferred]] of inventoryActions) {
+  for (const [id] of extraActions) if (overrides[id]) occupied.add(overrides[id].code);
+  for (const [id, , [preferred]] of extraActions) {
     if (overrides[id]) continue;
-    const code = [preferred, 'KeyV', 'KeyN', 'KeyH', 'KeyM', 'KeyG', 'KeyC', 'KeyR', 'KeyT'].find(key => !occupied.has(key));
+    const code = [preferred, 'KeyV', 'KeyN', 'KeyH', 'KeyM', 'KeyG', 'KeyC', 'KeyR', 'KeyT', 'KeyJ', 'KeyP']
+      .find(key => !occupied.has(key));
     bindings[id] = [code];
     occupied.add(code);
   }

@@ -5,13 +5,15 @@ const slots = [
   { id: 'radio', label: 'Radio', item: 'radio', name: 'Radio de Nadir', detail: 'Canal 7' },
 ];
 
+export const SUPPLIES = Object.freeze({ water: { label:'Bouteille d’eau', health:8 }, cannedFood: { label:'Boîte de conserve', health:16 } });
+
 export function normalizeInventory(saved) {
-  const items = Object.fromEntries(slots.flatMap(({ item }) => {
+  const items = Object.fromEntries([...slots.map(slot=>slot.item),...Object.keys(SUPPLIES)].flatMap(item => {
     const quantity = saved?.items?.[item];
     return Number.isSafeInteger(quantity) && quantity > 0 ? [[item, quantity]] : [];
   }));
   if (!saved) items.radio = 1;
-  const equipped = Object.hasOwn(items, saved?.equipped) ? saved.equipped : Object.keys(items)[0] ?? null;
+  const equipped = slots.some(slot=>slot.item===saved?.equipped && items[slot.item]) ? saved.equipped : slots.find(slot=>items[slot.item])?.item ?? null;
   return { items, equipped };
 }
 
@@ -22,10 +24,11 @@ export function directionSlot(x, y) {
 }
 
 export class InventoryView {
-  constructor({ wheel, title, toggle, activeIcon, activeName, activeDetail, count, list, status, onEquip }) {
+  constructor({ wheel, title, toggle, activeIcon, activeName, activeDetail, count, list, status, onEquip, onConsume }) {
     Object.assign(this, { wheel, title, toggle, activeIcon, activeName, activeDetail, count, status });
     this.sectors = new Map(Array.from(wheel.querySelectorAll('[data-slot]'), button => [button.dataset.slot, button]));
     this.rows = new Map();
+    this.supplies = new Map();
     for (const slot of slots) {
       const { id } = slot;
       const row = document.createElement('li');
@@ -36,6 +39,17 @@ export class InventoryView {
       button.addEventListener('click', () => onEquip(id));
       this.rows.set(id, row);
       list.append(row);
+    }
+    for (const [id,{label}] of Object.entries(SUPPLIES)) {
+      const row=document.createElement('li');
+      row.innerHTML='<span class="game-item-icon" data-icon="supply" aria-hidden="true"></span><div><small>Vivres</small><strong></strong><span></span></div><button type="button" class="game-secondary">Utiliser</button>';
+      row.querySelector('strong').textContent=label;
+      const button=row.querySelector('button');
+      button.setAttribute('aria-label',`Utiliser ${label}`);
+      button.addEventListener('click',()=>onConsume(id));
+      row.hidden=true;
+      list.append(row);
+      this.supplies.set(id,row);
     }
   }
 
@@ -66,6 +80,11 @@ export class InventoryView {
       button.textContent = equipped ? 'Équipé' : 'Équiper';
       button.setAttribute('aria-label', equipped ? `${name} · objet équipé` : `Équiper ${name}`);
       button.setAttribute('aria-pressed', String(equipped));
+    }
+    for (const [id,row] of this.supplies) {
+      const quantity=inventory.items[id]??0;
+      row.hidden=!quantity;
+      row.querySelector('div > span').textContent=`×${quantity}`;
     }
   }
 

@@ -1,17 +1,8 @@
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
+import { doorKey, insideBuilding } from '../buildings/portal-plan.mjs';
 
 const DIRECTIONS = [[1, 0], [-1, 0], [0, 1], [0, -1], [Math.SQRT1_2, Math.SQRT1_2],
   [-Math.SQRT1_2, Math.SQRT1_2], [Math.SQRT1_2, -Math.SQRT1_2], [-Math.SQRT1_2, -Math.SQRT1_2]];
-
-function withinRing(x, z, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [ax, , az] = ring[i];
-    const [bx, , bz] = ring[j];
-    if ((az > z) !== (bz > z) && x < (bx - ax) * (z - az) / (bz - az) + ax) inside = !inside;
-  }
-  return inside;
-}
 
 function overWater(x, z, surface) {
   if (!surface) return false;
@@ -29,13 +20,13 @@ function overWater(x, z, surface) {
   return false;
 }
 
-export function spawnOrigins(frame, bundles = []) {
+export function spawnOrigins(frame, bundles = [], interior) {
   const offsets = [[0, 0], ...[5, 12, 24].flatMap(distance => DIRECTIONS.map(([x, z]) => [x * distance, z * distance]))];
-  return offsets.map(([x, z]) => threeLocalToEcef([x, 0, z], frame)).filter(origin => {
+  return offsets.map(([x, z]) => threeLocalToEcef([x, 0, z], frame)).filter((origin,index) => {
     for (const { packet, buildings, water } of bundles) {
       const [x, , z] = ecefToThreeLocal(origin, packet.anchor);
       if (overWater(x, z, water)) return false;
-      if (buildings?.buildings.some(b => withinRing(x, z, b.outer) && !b.holes.some(hole => withinRing(x, z, hole)))) return false;
+      if (buildings?.buildings.some(b => insideBuilding(x,z,b) && !(index===0 && interior===doorKey(b)))) return false;
     }
     return true;
   });

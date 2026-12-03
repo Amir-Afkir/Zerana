@@ -8,6 +8,15 @@ const CAPSULE_CLEARANCE_METERS = .35;
 const CAPSULE_HEIGHT_METERS = 1.8;
 const FOUNDATION_OVERLAP_METERS = .02;
 
+export interface BuildingEntry {
+  readonly edge: number;
+  readonly left: number;
+  readonly right: number;
+  readonly floor: number;
+  readonly top: number;
+  readonly solids: readonly Vec3[];
+}
+
 function ringContact([x, , z]: Vec3, ring: readonly BuildingVertex[]): { inside: boolean; near: boolean } {
   let inside = false, near = false;
   for (let i = 0; i < ring.length; i++) {
@@ -34,7 +43,8 @@ function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
 
 /** A bounded, double-sided outer/courtyard shell. The building render mesh
  * can add visual detail without changing the movement surface. */
-export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: BuildingPacket, avoidFoot?: Vec3, spawnFoot?: Vec3): TriangleIndex | null {
+export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: BuildingPacket, avoidFoot?: Vec3,
+  spawnFoot?: Vec3, entries?: ReadonlyMap<string, BuildingEntry | readonly BuildingEntry[]>): TriangleIndex | null {
   if (packet.schema!==BUILDING_VERSION || packet.terrainSourceId!==terrain.sourceId ||
       packet.buildings.length>BUILDING_LIMITS.maxBuildingsPerCell || [avoidFoot,spawnFoot].some(foot => foot && !foot.every(Number.isFinite)))
     throw new Error('INVALID_BUILDING_WALLS');
@@ -52,16 +62,47 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
       if (ring.length<3 || points>BUILDING_LIMITS.maxCellPoints ||
           ring.some(point => point.length!==3 || !point.every(Number.isFinite))) throw new Error('INVALID_BUILDING_WALLS');
     }
-    if ((avoidFoot && wouldEncloseCapsule(building, avoidFoot)) || (spawnFoot && wouldEncloseCapsule(building, spawnFoot))) continue;
+    const supplied = entries?.get(building.id);
+    const openings = supplied ? ('edge' in supplied ? [supplied] : [...supplied]) : [];
+    if (openings.length>2 || openings.some(entry=>!Number.isInteger(entry.edge) || entry.edge < 0 || entry.edge >= building.outer.length ||
+        ![entry.left, entry.right, entry.floor, entry.top].every(Number.isFinite) || entry.left < 0 ||
+        entry.left >= entry.right || entry.right > 1 || entry.floor >= entry.top || entry.top > top + .0001 ||
+        entry.solids.length % 3 || entry.solids.length > 3 * (2*BUILDING_LIMITS.maxFootprintPoints + 12 + BUILDING_LIMITS.maxStairCollisionTrianglesPerCell) ||
+        entry.solids.some(point => !point.every(Number.isFinite)))) throw new Error('INVALID_BUILDING_ENTRY');
+    openings.sort((a,b)=>a.edge-b.edge||a.left-b.left);
+    if(openings[1]&&openings[0]!.edge===openings[1].edge&&openings[0]!.right>openings[1].left)
+      throw new Error('INVALID_BUILDING_ENTRY');
+    // An enterable building retains an exit even when a saved player is inside.
+    if (!openings.length && ((avoidFoot && wouldEncloseCapsule(building, avoidFoot)) ||
+        (spawnFoot && wouldEncloseCapsule(building, spawnFoot)))) continue;
     for (const [ringIndex, ring] of rings.entries()) for (let i=0; i<ring.length; i++) {
       const [ax, ay, az] = ring[i]!;
       const [bx, by, bz] = ring[(i+1)%ring.length]!;
       if (Math.fround(ax)===Math.fround(bx) && Math.fround(az)===Math.fround(bz)) continue;
-      const offset = positions.length/3;
       const bottomA = buildingFoundationBottom(building, ringIndex, i, ay, FOUNDATION_OVERLAP_METERS);
       const bottomB = buildingFoundationBottom(building, ringIndex, i, by, FOUNDATION_OVERLAP_METERS);
-      positions.push(ax,bottomA,az, ax,top,az, bx,bottomB,bz, bx,top,bz);
-      indices.push(offset,offset+2,offset+1,offset+1,offset+2,offset+3);
+      const bottom = (t: number) => bottomA + (bottomB - bottomA) * t;
+      const panel = (from: number, to: number, lowA: number, lowB: number, high: number) => {
+        if (to <= from || high <= Math.min(lowA, lowB)) return;
+        const x1=ax+(bx-ax)*from, x2=ax+(bx-ax)*to;
+        const z1=az+(bz-az)*from, z2=az+(bz-az)*to;
+        const offset=positions.length/3;
+        positions.push(x1,Math.min(lowA,high),z1, x1,high,z1, x2,Math.min(lowB,high),z2, x2,high,z2);
+        indices.push(offset,offset+2,offset+1,offset+1,offset+2,offset+3);
+      };
+      let end=0;
+      if(ringIndex===0)for(const entry of openings)if(entry.edge===i){
+        const {left,right,floor,top:lintel}=entry;
+        panel(end,left,bottom(end),bottom(left),top);
+        panel(left,right,bottom(left),bottom(right),floor);
+        panel(left,right,lintel,lintel,top);
+        end=right;
+      }
+      panel(end,1,bottom(end),bottomB,top);
+    }
+    for (const entry of openings) for(const point of entry.solids) {
+      indices.push(positions.length/3);
+      positions.push(...point);
     }
   }
   if (!indices.length) return null;

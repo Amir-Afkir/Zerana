@@ -9,15 +9,14 @@ export const SCAN = Object.freeze({ plaster:0, stone:1, tile:2, gravel:3, brick:
 
 export function createScannedMaterials(anisotropy) {
   const uniforms = { streetColor:{value:null}, streetNormalRough:{value:null}, streetScansReady:{value:0}, biomeScansReady:{value:0} };
-  let requested=false, disposed=false, extraRequested=false, extraImage;
+  let loading, extraLoading, disposed=false, extraImage;
   const total=LAYERS+3;
   function load() {
-    if (requested || disposed) return;
-    requested=true;
+    if (loading || disposed) return loading;
     const image=new Image();
     image.decoding='async';
     image.src=new URL('../assets/streets/street-materials.webp',import.meta.url).href;
-    image.decode().then(()=>{
+    loading=image.decode().then(()=>{
       if(disposed || image.width!==SIZE*LAYERS || image.height!==SIZE*2)return;
       const canvas=document.createElement('canvas');
       canvas.width=SIZE; canvas.height=SIZE*LAYERS;
@@ -40,6 +39,7 @@ export function createScannedMaterials(anisotropy) {
       uniforms.streetScansReady.value=1;
       applyExtra();
     }).catch(()=>{/* The procedural materials remain available during image decoding failures. */});
+    return loading;
   }
   function applyExtra() {
     if(disposed || !extraImage || !uniforms.streetScansReady.value)return;
@@ -59,15 +59,15 @@ export function createScannedMaterials(anisotropy) {
     extraImage=null;
   }
   function loadBiomes() {
-    if(extraRequested || disposed)return;
-    extraRequested=true;
+    if(extraLoading || disposed)return extraLoading;
     const image=new Image();
     image.decoding='async';
     image.src=new URL('../assets/streets/biome-materials.webp',import.meta.url).href;
-    image.decode().then(()=>{
+    extraLoading=image.decode().then(()=>{
       if(disposed || image.width!==SIZE*3 || image.height!==SIZE*2)return;
       extraImage=image; applyExtra();
     }).catch(()=>{});
+    return extraLoading;
   }
   return {uniforms,load,loadBiomes,dispose(){
     disposed=true;

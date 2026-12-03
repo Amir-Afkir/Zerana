@@ -111,6 +111,32 @@ test('a late outer cell keeps the old full window until the next one can swap on
   assert.deepEqual(published.colliders, published.visible);
 });
 
+test('gameplay keeps the previous street visible until entering cells have finished their scenery', () => {
+  const {session, scheduler, loaded, published, ticket} = fixture();
+  session.config.completeVisuals = true;
+  const prepared = new Set(initial.activeKeys);
+  session.visualReadiness = key => prepared.has(key) ? null : 'nearby-details';
+  const bundle = {packet: {id: missing.id}};
+  assert.equal(scheduler.complete(ticket, bundle, 1), true);
+  scheduler.installed(ticket);
+  loaded.set(missing.key, bundle);
+
+  tick(session);
+  assert.equal(session.waiting, true);
+  assert.equal(session.presentationBlock.reason, 'nearby-details');
+  assert.equal(session.windowSwitches, 0);
+  assert.deepEqual(published.visible, initial.activeKeys);
+  assert.deepEqual(published.colliders, initial.activeKeys);
+
+  for (const key of next.activeKeys) prepared.add(key);
+  tick(session);
+  assert.equal(session.waiting, false);
+  assert.equal(session.presentationBlock, null);
+  assert.equal(session.windowSwitches, 1);
+  assert.deepEqual(published.visible, next.activeKeys);
+  assert.deepEqual(published.colliders, next.activeKeys);
+});
+
 test('the window follows the route towards the Haram when an off-route cell is unavailable', () => {
   const eastLon = 39.83715064316549;
   const routePosition = lon => geodeticToEcef(geodeticDegrees(degrees(lon), degrees(21.422569699953582), meters(0)));

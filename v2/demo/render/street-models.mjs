@@ -1,4 +1,17 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+export function foliageWind(strength) {
+  return `
+    float windPhase = .0;
+    #ifdef USE_INSTANCING
+      windPhase = dot(instanceMatrix[3].xz,vec2(.109,.151)) + instanceMatrix[0].z;
+    #endif
+    float flex = clamp(transformed.y,0.,1.);
+    float sway = .62*sin(streetWindTime*1.14+windPhase) + .38*sin(streetWindTime*2.7+windPhase*.74);
+    transformed.xz += vec2(sway,.58*sin(streetWindTime*1.38+windPhase+1.6))*flex*flex*${strength};
+  `;
+}
 
 // Three orthographic views of the source tree, each cut into three depth
 // slices. The slices keep holes between branches and give parallax as the
@@ -26,8 +39,8 @@ function treeSlices() {
 
 // A whole crown per view keeps the trunk connected at oblique angles. Eight
 // horizontal views and an overhead view share one texture and one instanced draw.
-async function loadWoodlandCanopy() {
-  const map = await new THREE.TextureLoader().loadAsync(new URL('../assets/streets/woodland-canopy.webp',import.meta.url).href);
+async function loadWoodlandCanopy(url, wind) {
+  const map = await new THREE.TextureLoader().loadAsync(url.href);
   map.colorSpace = THREE.SRGBColorSpace;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.Float32BufferAttribute([
@@ -44,6 +57,8 @@ async function loadWoodlandCanopy() {
   const depthMaterial = new THREE.MeshDepthMaterial({ ...cutout, depthPacking: THREE.RGBADepthPacking });
   material.shadowSide = THREE.DoubleSide;
   const projectCanopy = shader => {
+    shader.uniforms.streetWindTime=wind;
+    shader.vertexShader='uniform float streetWindTime;\n'+shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `
       #include <begin_vertex>
       mat4 frame = modelViewMatrix;
@@ -58,6 +73,7 @@ async function loadWoodlandCanopy() {
       float index=overhead ? 8. : mod(floor(angle*1.27323954+.5)+8.,8.);
       vMapUv=(uv+vec2(mod(index,3.),2.-floor(index/3.)))/3.;
       if (!topFace) transformed.xz=position.x*vec2(cos(angle),-sin(angle));
+      ${foliageWind(.046)}
     `).replace('#include <project_vertex>', `
       #include <project_vertex>
       if (topFace!=overhead) gl_Position=vec4(2.,2.,2.,1.);
@@ -65,14 +81,26 @@ async function loadWoodlandCanopy() {
   };
   // The sun's orthographic pass reads the same silhouette from its own angle.
   for (const pass of [material, depthMaterial]) {
-    pass.customProgramCacheKey = () => 'zerana-woodland-canopy-v2';
+    pass.customProgramCacheKey = () => 'zerana-woodland-canopy-v3';
     pass.onBeforeCompile = projectCanopy;
   }
   return { geometry, material, depthMaterial };
 }
 
-export async function loadStreetFoliage(kind) {
-  if (kind === 'woodland') return loadWoodlandCanopy();
+export async function loadStreetFoliage(kind, wind = {value:0}) {
+  const urls = {
+    'oak-canopy': new URL('../assets/streets/oak-canopy.webp', import.meta.url),
+    'pine-canopy': new URL('../assets/streets/pine-canopy.webp', import.meta.url),
+    'oak-mesh': new URL('../assets/streets/oak-tree.glb', import.meta.url),
+    'pine-mesh': new URL('../assets/streets/pine-tree.glb', import.meta.url),
+    'fern-mesh': new URL('../assets/streets/forest-fern.glb', import.meta.url),
+  };
+  if (kind.endsWith('-canopy')) return loadWoodlandCanopy(urls[kind], wind);
+  if (kind.endsWith('-mesh')) {
+    const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+    const { scene } = await new GLTFLoader().loadAsync(urls[kind].href);
+    return prepareVegetation(scene, kind === 'fern-mesh', wind);
+  }
   const url = kind === 'fern' ? new URL('../assets/streets/fern.webp', import.meta.url) : kind === 'shrub'
     ? new URL('../assets/streets/shrub.webp', import.meta.url)
     : new URL('../assets/streets/tree-crown.webp', import.meta.url);
@@ -80,8 +108,9 @@ export async function loadStreetFoliage(kind) {
   map.colorSpace=THREE.SRGBColorSpace;
   const material=new THREE.MeshLambertMaterial({map,side:THREE.DoubleSide,alphaTest:.28});
   material.shadowSide=THREE.DoubleSide;
-  material.customProgramCacheKey=()=>kind === 'fern' ? 'zerana-fern-four-forms' : 'zerana-tree-slices-v1';
+  material.customProgramCacheKey=()=>`zerana-animated-slices/${kind}`;
   material.onBeforeCompile=shader=>{
+    shader.uniforms.streetWindTime=wind;
     if (kind === 'fern') shader.vertexShader = shader.vertexShader.replace('#include <uv_vertex>', `
       #include <uv_vertex>
       #ifdef USE_INSTANCING
@@ -92,7 +121,9 @@ export async function loadStreetFoliage(kind) {
         vMapUv*=.5;
       #endif
     `);
-    shader.vertexShader='attribute float sliceAxis;\n'+shader.vertexShader.replace('#include <project_vertex>',`
+    shader.vertexShader='attribute float sliceAxis; uniform float streetWindTime;\n'+shader.vertexShader
+      .replace('#include <begin_vertex>',`#include <begin_vertex>\n${foliageWind(kind==='fern'?.081:.058)}`)
+      .replace('#include <project_vertex>',`
       #include <project_vertex>
       mat4 treeFrame=modelViewMatrix;
       #ifdef USE_INSTANCING
@@ -115,23 +146,119 @@ export async function loadStreetFoliage(kind) {
   return { geometry, hedgeGeometry, material };
 }
 
-export async function loadStreetBench() {
-  const { GLTFLoader }=await import('three/addons/loaders/GLTFLoader.js');
-  const { scene }=await new GLTFLoader().loadAsync(new URL('../assets/streets/park-bench.glb',import.meta.url).href);
-  const mesh=scene.getObjectByProperty('isMesh',true), geometry=mesh.geometry;
-  // Furnishing instances specify depth along X, height along Y and length along Z.
-  geometry.rotateY(Math.PI/2);
+function prepareVegetation(scene, fern, wind) {
+  const parts = [], surfaces = [];
+  const bounds = new THREE.Box3();
+  scene.updateMatrixWorld(true);
+  scene.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    // Expand quantized scan attributes before applying the GLTF node transforms.
+    const geometry = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'uv']) {
+      const source = mesh.geometry.getAttribute(name);
+      const values = new Float32Array(source.count * source.itemSize);
+      for (let i = 0; i < source.count; i++) {
+        for (let c = 0; c < source.itemSize; c++) values[i * source.itemSize + c] = source.getComponent(i, c);
+      }
+      geometry.setAttribute(name, new THREE.BufferAttribute(values, source.itemSize));
+    }
+    geometry.setIndex(mesh.geometry.index.clone());
+    geometry.applyMatrix4(mesh.matrixWorld);
+    geometry.computeBoundingBox();
+    bounds.union(geometry.boundingBox);
+    parts.push(geometry);
+    surfaces.push(mesh.material);
+    mesh.geometry.dispose();
+  });
+  const center = fern ? bounds.getCenter(new THREE.Vector3()) : new THREE.Vector3();
+  const height = bounds.max.y - bounds.min.y;
+  let radius = 0;
+  for (const part of parts) {
+    const position = part.getAttribute('position');
+    for (let i = 0; i < position.count; i++) {
+      radius = Math.max(radius, Math.hypot(position.getX(i) - center.x, position.getZ(i) - center.z));
+    }
+  }
+  const materials = [...new Set(surfaces)];
+  const grouped = materials.length > 1;
+  const geometry = mergeGeometries(parts, grouped);
+  for (const part of parts) part.dispose();
+  geometry.translate(-center.x, -bounds.min.y, -center.z).scale(1 / radius, 1 / height, 1 / radius);
   geometry.computeBoundingBox();
-  const box=geometry.boundingBox, size=box.getSize(new THREE.Vector3()), centre=box.getCenter(new THREE.Vector3());
-  geometry.translate(-centre.x,-box.min.y,-centre.z);
-  geometry.scale(1/size.x,1/size.y,1/size.z);
-  return {geometry,material:mesh.material};
+  geometry.computeBoundingSphere();
+  if (grouped) geometry.groups.forEach((group, i) => { group.materialIndex = materials.indexOf(surfaces[i]); });
+  for (const material of materials) {
+    if (!material.alphaTest) continue;
+    material.customProgramCacheKey = () => `zerana-imported-foliage/${fern}`;
+    material.onBeforeCompile = shader => {
+      shader.uniforms.streetWindTime = wind;
+      shader.vertexShader = 'uniform float streetWindTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+        #include <begin_vertex>
+        ${foliageWind(fern ? .071 : .032)}
+      `);
+    };
+  }
+  return { geometry, material: grouped ? materials : materials[0] };
 }
 
-export function disposeStreetModel(model) {
+export const STREET_FURNITURE_MODELS = new Set([
+  'bench','bus_stop','soccer_goal','basket','lamp','bin','bollard','bus_shelter','memorial','fence','wood_fence','swing',
+]);
+
+export async function loadStreetFurniture() {
+  const { GLTFLoader }=await import('three/addons/loaders/GLTFLoader.js');
+  const { scene }=await new GLTFLoader().loadAsync(new URL('../assets/streets/street-furniture.glb',import.meta.url).href);
+  return prepareStreetFurniture(scene);
+}
+
+export function prepareStreetFurniture(scene) {
+  const models=new Map();
+  const sourceGeometries=new Set(), sourceMaterials=new Set();
+  scene.updateMatrixWorld(true);
+  scene.traverse(mesh=>{
+    if(!mesh.isMesh)return;
+    sourceGeometries.add(mesh.geometry);
+    for(const material of [mesh.material].flat())sourceMaterials.add(material);
+  });
+  try{
+    for(const kind of STREET_FURNITURE_MODELS){
+      const parts=[],material=[];
+      scene.getObjectByName(kind)?.traverse(mesh=>{
+        if(!mesh.isMesh)return;
+        if(Array.isArray(mesh.material))throw new Error('STREET_FURNITURE_MATERIAL');
+        parts.push(mesh.geometry.clone().applyMatrix4(mesh.matrixWorld));
+        material.push(mesh.material);
+      });
+      if(!parts.length)throw new Error('STREET_FURNITURE_MODEL');
+      const geometry=mergeGeometries(parts,true);
+      for(const part of parts)part.dispose();
+      if(!geometry)throw new Error('STREET_FURNITURE_GEOMETRY');
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+      for(const surface of material)if(surface.transparent)surface.depthWrite=false;
+      models.set(kind,{geometry,material});
+    }
+    return models;
+  }catch(error){
+    for(const model of models.values())model.geometry.dispose();
+    for(const material of sourceMaterials)material.dispose();
+    throw error;
+  }finally{
+    for(const geometry of sourceGeometries)geometry.dispose();
+  }
+}
+
+export function disposeStreetModel(model, released = new Set()) {
   if(!model)return;
-  for(const map of new Set(Object.values(model.material).filter(value=>value?.isTexture)))map.dispose();
+  for(const material of [model.material].flat()){
+    if(released.has(material))continue;
+    released.add(material);
+    for(const map of Object.values(material).filter(value=>value?.isTexture)){
+      if(!released.has(map)){map.dispose();released.add(map);}
+    }
+    material.dispose();
+  }
   model.hedgeGeometry?.dispose();
   model.depthMaterial?.dispose();
-  model.geometry.dispose();model.material.dispose();
+  model.geometry.dispose();
 }

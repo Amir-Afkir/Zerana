@@ -36,6 +36,8 @@ interface RoadLine {
   readonly street: boolean;
   readonly service: boolean;
   readonly approachEnds: readonly BuildingPoint[];
+  readonly drivewayEnds: readonly BuildingPoint[];
+  readonly garageStreet: boolean;
 }
 interface Bounds {
   readonly west: number;
@@ -270,17 +272,23 @@ function roadContext(graph: RoadGraph | undefined, terrain: TerrainCellPacket): 
     const a: BuildingPoint=[unwrap(value(edge.a.u),midpoint),value(edge.a.v)];
     const b: BuildingPoint=[unwrap(value(edge.b.u),a[0]),value(edge.b.v)];
     if (!overlaps(box,bounds([a,b]))) continue;
-    const {category,access,structure,pedestrianRole,sourceClass}=edge.attributes;
+    const {category,access,structure,pedestrianRole,sourceClass,sourceType}=edge.attributes;
     const frontage=structure==='ground' && access!=='restricted' && !sourceClass.endsWith('_link') &&
       !['MOTORWAY','TRUNK','RAILWAY','CONSTRUCTION','UNKNOWN'].includes(category);
     const street=['PRIMARY','SECONDARY','TERTIARY','STREET','PEDESTRIAN'].includes(category) || pedestrianRole==='sidewalk';
     const approachEnds: BuildingPoint[]=[];
     const ends=pathEnds.get(edge.key);
+    const drivewayEnds: BuildingPoint[]=[];
     if (frontage && ends && ['FOOTWAY','PEDESTRIAN','STEPS'].includes(category) && !pedestrianRole) {
       if (ends.has(pointKey(edge.a))) approachEnds.push(a);
       if (ends.has(pointKey(edge.b))) approachEnds.push(b);
     }
-    roads.push({a,b,vehicleRoute:vehicleRoutes.has(category),frontage,street,service:category==='SERVICE'||category==='TRACK',approachEnds});
+    if(frontage&&ends&&category==='SERVICE'&&(sourceType==='driveway'||sourceClass==='driveway')){
+      if(ends.has(pointKey(edge.a)))drivewayEnds.push(a);
+      if(ends.has(pointKey(edge.b)))drivewayEnds.push(b);
+    }
+    roads.push({a,b,vehicleRoute:vehicleRoutes.has(category),frontage,street,service:category==='SERVICE'||category==='TRACK',approachEnds,
+      drivewayEnds,garageStreet:frontage&&category==='STREET'});
   }
   return roads;
 }
@@ -349,7 +357,8 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
 interface NearbyBuilding { readonly id:string; readonly outer:readonly BuildingPoint[]; readonly holes:BuildingFootprint['holes']; readonly box:Bounds }
 
 function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[], m: BuildingPoint,
-  neighbours:readonly NearbyBuilding[], groundFloor:GroundFloorUse, pedestrianAreas:readonly PedestrianArea[]) {
+  neighbours:readonly NearbyBuilding[], groundFloor:GroundFloorUse, pedestrianAreas:readonly PedestrianArea[],
+  footprint:BuildingFootprint, garageEligible:boolean) {
   const origin = outer[0]!;
   const winding = Math.sign(outer.reduce((sum,a,i) => {
     const b = outer[(i + 1) % outer.length]!;
@@ -358,6 +367,9 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
   let best = Infinity, entryEdge = 0, entryFraction: number | undefined;
   let bestMidpoint: BuildingPoint = [Infinity,Infinity];
   const streetEdges:number[]=[];
+  const partyWallEdges:number[]=[];
+  const garageCandidates:{edge:number; fraction:number; length:number; cost:number}[]=[];
+  const inferredGarage=garageEligible&&buildingSeed(`${footprint.id}/garage`)%5===0;
   const loading=groundFloor==='loading'||groundFloor==='service';
   for (let i=0;i<outer.length;i++) {
     const a=outer[i]!, b=outer[(i+1)%outer.length]!;
@@ -365,9 +377,21 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     if (length<1.35) continue;
     const mid: BuildingPoint=[(a[0]+b[0])/2,(a[1]+b[1])/2];
     const tx=dx/length, tz=dz/length, nx=winding*tz, nz=-winding*tx;
-    const outside: BuildingPoint=[mid[0]+nx*.27/m[0],mid[1]+nz*.27/m[1]];
-    // A wall shared with another mapped building cannot host a street entrance.
-    if (neighbours.some(n=>inRing(outside,n.outer) && !n.holes.some(hole=>inRing(outside,hole)))) continue;
+    const sample=(fraction:number,depth:number):BuildingPoint=>[
+      a[0]+(b[0]-a[0])*fraction+nx*depth/m[0],a[1]+(b[1]-a[1])*fraction+nz*depth/m[1]];
+    const blocked=(point:BuildingPoint)=>neighbours.some(n=>inRing(point,n.outer)&&!n.holes.some(hole=>inRing(point,hole)));
+    if([.2,.5,.8].filter(f=>blocked(sample(f,.27))).length>=2){partyWallEdges.push(i);continue;}
+    // Keep an approach clear on both sides of the leaf and check that a car can fit inside.
+    const offerGarage=(fraction:number,cost:number)=>{
+      if(length<3.6||fraction*length<1.6||(1-fraction)*length<1.6)return;
+      if(![-1.28,1.28].every(offset=>{
+        const f=fraction+offset/length;
+        const interior=sample(f,-4.6);
+        return inRing(interior,outer)&&
+          ![.27,1.5,3].some(depth=>blocked(sample(f,depth)));
+      }))return;
+      garageCandidates.push({edge:i,fraction,length,cost});
+    };
     let distance=65, access: number | undefined, alongStreet=false;
     // Require the forecourt in front of several bays. Touching the end of a
     // wall around a corner gives little evidence about its principal facade.
@@ -396,6 +420,16 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
           (road.service && !loading ? 12 : road.street || road.service ? 0 : 4);
         if (score<distance) { distance=score; access=undefined; }
         if (road.street && alignment>.77 && setback<=20 && lateral<length*.35) alongStreet=true;
+        if(inferredGarage&&road.garageStreet&&alignment>.84&&outward>=3&&setback<=15&&lateral<length*.25){
+          const fraction=(buildingSeed(footprint.id)&1) ? .26 : .74;
+          offerGarage(length>=6.4 ? fraction : .5,setback+15);
+        }
+      }
+      if(garageEligible&&alignment<.74)for(const end of road.drivewayEnds){
+        const ex=(end[0]-a[0])*m[0],ez=(end[1]-a[1])*m[1],gap=ex*nx+ez*nz;
+        const other=end===road.a?road.b:road.a;
+        if(gap>=-.25&&gap<=4&&(other[0]-end[0])*m[0]*nx+(other[1]-end[1])*m[1]*nz>0)
+          offerGarage((ex*tx+ez*tz)/length,Math.abs(gap));
       }
       if (!road.approachEnds.length || alignment>.91) continue;
       for (const end of road.approachEnds) {
@@ -415,10 +449,15 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       best=score; entryEdge=i; entryFraction=access; bestMidpoint=mid;
     }
   }
+  if(footprint.entryEdge!==undefined){entryEdge=footprint.entryEdge;entryFraction=undefined;}
   // A corner shop can wrap its display along a second street while keeping one door.
   const sides=groundFloor==='retail' ? streetEdges.filter(i=>Math.abs(i-entryEdge)===1 ||
     Math.abs(i-entryEdge)===outer.length-1) : [];
-  return {entryEdge,...(entryFraction === undefined ? {} : {entryFraction}),...(sides.length ? {shopFrontEdges:sides} : {})};
+  const garage=garageCandidates.filter(candidate=>candidate.edge===entryEdge ? candidate.length>=6.4 :
+    candidate.cost<15 || [1,outer.length-1].includes(Math.abs(candidate.edge-entryEdge)))
+    .sort((a,b)=>a.cost-b.cost||a.edge-b.edge||a.fraction-b.fraction)[0];
+  return {entryEdge,...(entryFraction === undefined ? {} : {entryFraction}),...(sides.length ? {shopFrontEdges:sides} : {}),
+    ...(partyWallEdges.length ? {partyWallEdges} : {}),...(garage ? {garageAccess:{edge:garage.edge,fraction:garage.fraction}} : {})};
 }
 
 function makeBuilding(
@@ -447,8 +486,9 @@ function makeBuilding(
     id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY:high+.03,
     ...style,
     ...(hasDepression ? {foundationFloors:floorsByEdge} : {}),
-    ...(footprint.entryEdge === undefined ? chooseEntry(rings[0]!,roads,m,neighbours,
-      style.groundFloorUse,pedestrianAreas) : {entryEdge:footprint.entryEdge}),
+    ...chooseEntry(rings[0]!,roads,m,neighbours,style.groundFloorUse,pedestrianAreas,footprint,
+      style.kind==='residential'&&style.groundFloorUse==='residential'&&
+      ['house','terraced'].includes(style.typology)&&style.height>=2.46&&!footprint.holes.length),
   };
 }
 
@@ -519,8 +559,9 @@ export function buildBuildingPacket(
     // and pedestrian paths can connect directly to an entrance.
     if (roads.some(line=>line.vehicleRoute&&(inRing(line.a,outer)||inRing(line.b,outer)||outer.some((a,i)=>
       crosses(a,outer[(i+1)%outer.length]!,line.a,line.b))))) continue;
-    const touch={west:box.west-.3/m[0],east:box.east+.3/m[0],north:box.north-.3/m[1],south:box.south+.3/m[1]};
-    const adjacent=footprint.entryEdge===undefined ? neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch)) : [];
+    const clearance=footprint.kind==='residential' ? 3.2 : .3;
+    const touch={west:box.west-clearance/m[0],east:box.east+clearance/m[0],north:box.north-clearance/m[1],south:box.south+clearance/m[1]};
+    const adjacent=neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch));
     const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,context.pedestrianAreas??[]);
     if (!result) continue;
     buildings.push(result); points+=total;

@@ -419,6 +419,12 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   for (const area of areas) if (area.attrs.cover === 'WOOD') {
     for (const poly of area.polygons) for (const ring of poly) addWoodlandEdge(ring, sourceGrid);
   }
+  const woodlandDepth = (point:MapPoint):number => {
+    const x=(point[0]-west)*cellMx,z=(point[1]-north)*cellMz;
+    const squared=woodlandEdges.reduce((distance,[a,b,c,d]) =>
+      Math.min(distance,pointSegmentDistanceSquared(x,z,a,b,c,d)),64);
+    return Math.sqrt(squared)/8;
+  };
   const inWoodland = (point: MapPoint): boolean => {
     if (!acceptsDressing(point)) return false;
     const surface = materialAt(point);
@@ -436,10 +442,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     if (variant === 'woodland' || variant === 'conifer') {
       const age = random(buildingSeed(id + '/age'));
       height = age < .24 ? 3.8 + variation * 4.5 : age > .8 ? 19 + variation * 8 : 9 + variation * 9;
-      const x = (point[0] - west) * cellMx, z = (point[1] - north) * cellMz;
-      const edgeDistance = woodlandEdges.reduce((distance, [a,b,c,d]) =>
-        Math.min(distance, pointSegmentDistanceSquared(x,z,a,b,c,d)), 64);
-      height *= .66 + .34 * Math.sqrt(edgeDistance) / 8;
+      height *= .66 + .34 * woodlandDepth(point);
     }
     const heightMeters = scalar(source?.heightMeters, height, .8, 45);
     const radiusMeters = scalar(source?.radiusMeters, heightMeters * (variant === 'scrub' ? .55 : variant==='orchard' ? .48 : variant === 'woodland' ? .36 : .26), .3, 9);
@@ -684,8 +687,11 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   if (woodland.length || land?.fragments.some(f => f.shape.attributes.cover === 'WOOD')) {
     for (let row=Math.floor(north*TREE_GRID);row<Math.ceil(south*TREE_GRID);row++) {
       for (let col=Math.floor(west*TREE_GRID);col<Math.ceil(east*TREE_GRID);col++) {
+        const centre:MapPoint=[(col+.5)/TREE_GRID,(row+.5)/TREE_GRID];
+        const depth=woodlandDepth(centre),stand=woodlandStand(centre);
         const cluster = `understory/${row}/${col}`;
-        if (trees.length < STREET_DRESSING_LIMITS.trees && random(buildingSeed(cluster + '/chance')) < .43) {
+        const brushChance=.28+.24*(1-depth)+.21*stand;
+        if (trees.length < STREET_DRESSING_LIMITS.trees && random(buildingSeed(cluster + '/chance')) < brushChance) {
           const u = .28 + .44 * random(buildingSeed(cluster + '/u'));
           const v = .28 + .44 * random(buildingSeed(cluster + '/v'));
           const turn = random(buildingSeed(cluster + '/angle')) * 2 * Math.PI;
@@ -697,7 +703,8 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
           }
         }
         const group='fern/'+row+'/'+col;
-        if (ferns.length>=STREET_DRESSING_LIMITS.ferns || random(buildingSeed(group+'/chance'))>.69) continue;
+        const fernChance=.46+.23*depth+.18*stand;
+        if (ferns.length>=STREET_DRESSING_LIMITS.ferns || random(buildingSeed(group+'/chance'))>fernChance) continue;
         const u=.26+.48*random(buildingSeed(group+'/u')), v=.26+.48*random(buildingSeed(group+'/v'));
         for (let i=0;i<4 && ferns.length<STREET_DRESSING_LIMITS.ferns;i++) {
           const id=group+'/'+i, phase=random(buildingSeed(id+'/angle'))*2*Math.PI;

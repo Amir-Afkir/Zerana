@@ -120,6 +120,7 @@ export class RoadSurfaceLayer {
     } finally {if(stage!=='waiting')this.stageMax[stage]=Math.max(this.stageMax[stage]||0,performance.now()-started);}
   }
   update(deadline,allowGpu=true) {
+    let didWork=false;
     // Purge metadata as soon as the owning terrain is evicted/replaced.
     for(const [key,record] of this.records)if(!this.current(record))this.release(key);
     for(const [key,bundle] of this.failures)if(this.stream.loaded.get(key)!==bundle)this.failures.delete(key);
@@ -146,7 +147,10 @@ export class RoadSurfaceLayer {
     if(!this.enabled||!this.stream.active||!this.session.getConfig()||document.hidden){
       if(this.flight||this.pending)this.cancel();
     } else {
-      if(this.pending&&allowGpu&&performance.now()<deadline)this.advance();
+      if(this.pending&&(this.pending.stage!=='waiting'||this.pending.failed)&&allowGpu&&performance.now()<deadline){
+        this.advance();
+        didWork=true;
+      }
       if(!this.suspended&&!this.flight&&!this.pending&&!this.session.active&&performance.now()<deadline&&(!this.session.pool||this.session.pool.available)){
         const wanted=[...(this.stream.plan?.wanted||[])].sort((a,b)=>Number(shown.has(b.key))-Number(shown.has(a.key))||a.priority-b.priority);
         const interest=wanted.find(i=>this.stream.loaded.has(i.key)&&!this.stream.loaded.get(i.key).engineering&&!this.stream.loaded.get(i.key).hydro&&!this.records.has(i.key)&&this.failures.get(i.key)!==this.stream.loaded.get(i.key));
@@ -157,6 +161,7 @@ export class RoadSurfaceLayer {
       }
     }
     if(performance.now()>=this.nextReport){this.report();this.nextReport=performance.now()+200;}
+    return didWork;
   }
   report() {
     const cells=[...this.records].map(([key,r])=>({key,triangles:r.packet.triangleCount,walkableTriangles:r.bundle.streetIndex?.triangleCount||0,bytes:r.bytes,

@@ -18,6 +18,7 @@ export type RoofOrientation = 'along' | 'across';
 export const BUILDING_VERSION = 'procedural-buildings-v1';
 export const BUILDING_LIMITS = Object.freeze({
   maxOuterPoints: 64, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
+  maxStairCollisionTrianglesPerCell: 3072,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
 });
 
@@ -80,6 +81,8 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly entryEdge: number;
   readonly entryFraction?: number;
   readonly shopFrontEdges?: readonly number[];
+  readonly partyWallEdges?: readonly number[];
+  readonly garageAccess?: { readonly edge: number; readonly fraction: number };
   readonly wallMaterialAuthority?: 'tagged' | 'estimated';
   readonly roofMaterialAuthority?: 'tagged' | 'estimated';
   readonly heightAuthority: 'mapped' | 'levels' | 'estimated';
@@ -99,7 +102,8 @@ export function buildingSeed(value: string): number {
 }
 
 function buildingBytes(b: GeneratedBuilding): number {
-  return 512 + (b.shopFrontEdges?.length ?? 0) * 8 + (b.id.length + b.sourceKey.length) * 2
+  return 512 + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
+    (b.garageAccess ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -143,6 +147,13 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
         b.groundFloorUse!=='retail'||new Set(b.shopFrontEdges).size!==b.shopFrontEdges.length||
         b.shopFrontEdges.some((edge:number)=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length||
           ![1,b.outer.length-1].includes(Math.abs(edge-b.entryEdge)))))||
+      (b.partyWallEdges!==undefined && (!Array.isArray(b.partyWallEdges)||b.partyWallEdges.length>b.outer.length||
+        new Set(b.partyWallEdges).size!==b.partyWallEdges.length||
+        b.partyWallEdges.some(edge=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length)))||
+      (b.garageAccess!==undefined && (!b.garageAccess||b.kind!=='residential'||
+        !Number.isInteger(b.garageAccess.edge)||b.garageAccess.edge<0||b.garageAccess.edge>=b.outer.length||
+        b.partyWallEdges?.includes(b.garageAccess.edge)||!Number.isFinite(b.garageAccess.fraction)||
+        b.garageAccess.fraction<=0||b.garageAccess.fraction>=1))||
       (b.venue!==undefined&&!['town-hall','hospital'].includes(b.venue))||
       !Number.isInteger(b.floors)||b.floors<1||b.floors>30||
       !Number.isFinite(b.baseY)||!Number.isFinite(b.height)||b.height<1.8||b.height>350||

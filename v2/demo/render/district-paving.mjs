@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import { DISTRICT_GRID, syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
+import { DISTRICT_GRID } from '../../src/generation/buildings/synthetic.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { DEFAULT_ROAD_WIDTHS } from '../../src/generation/roads/surface-style.ts';
+import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
+import { ecefToGeodetic } from '../../src/geo/ecef.ts';
+import { projectMercator } from '../../src/geo/mercator.ts';
 
 const BLOCKS = DISTRICT_GRID.extent * 2 ** DISTRICT_GRID.sourceLevel / DISTRICT_GRID.step;
 const ARTERIAL_EVERY = DISTRICT_GRID.arterialStep / DISTRICT_GRID.step;
@@ -26,42 +29,85 @@ export function districtPaving(packet) {
     arterialEvery: ARTERIAL_EVERY,
     halfWidths: new THREE.Vector2(STREET_HALF_WIDTH, ARTERIAL_HALF_WIDTH),
     sidewalkWidth: SIDEWALK_METERS,
-    paths: approachPaths(packet, scale, west, north),
+    paths: approachTexture(),
   };
 }
 
-function approachPaths(packet, scale, west, north) {
-  const bounds = [];
-  for (const { outer, entryEdge } of syntheticBuildingFootprints(packet.id)) {
-    const start = outer[entryEdge], end = outer[(entryEdge + 1) % outer.length];
-    const u = (start[0] + end[0]) / 2, v = (start[1] + end[1]) / 2;
-    const row = Math.round(v * BLOCKS), street = row / BLOCKS;
-    const [metresU, metresV] = metricAt([u, street]);
-    const halfRoad = row % ARTERIAL_EVERY === 0 ? ARTERIAL_HALF_WIDTH : STREET_HALF_WIDTH;
-    const foot = street + Math.sign(v - street) * (halfRoad + SIDEWALK_METERS - .3) / metresV;
-    const halfPath = .75 / metresU;
-    bounds.push([
-      (u - halfPath - west) * scale, (u + halfPath - west) * scale,
-      1 - (Math.max(foot, v) - north) * scale, 1 - (Math.min(foot, v) - north) * scale,
-    ]);
-  }
-  if (!bounds.length) return null;
+function approachTexture() {
   const size = PATH_MASK_SIZE;
-  const data = new Uint8Array(size * size);
-  for (const [left, right, bottom, top] of bounds) {
-    for (let y = Math.max(0, Math.floor(bottom * size)); y < Math.min(size, Math.ceil(top * size)); y++) {
-      const overlapY = Math.min(y + 1, top * size) - Math.max(y, bottom * size);
-      for (let x = Math.max(0, Math.floor(left * size)); x < Math.min(size, Math.ceil(right * size)); x++) {
-        const overlapX = Math.min(x + 1, right * size) - Math.max(x, left * size);
-        data[y * size + x] = Math.max(data[y * size + x], Math.round(Math.min(overlapX, overlapY) * 255));
-      }
-    }
-  }
-  const texture = new THREE.DataTexture(data, size, size, THREE.RedFormat);
+  const texture = new THREE.DataTexture(new Uint8Array(size * size * 4), size, size);
   texture.name = 'district-approach-paths';
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
   return texture;
+}
+
+/** Paint to the threshold that was actually built, including corner garages. */
+export function updateDistrictApproaches(texture,packet,approaches,buildings=[]) {
+  const size=texture.image.width,data=texture.image.data;
+  const scale=2**packet.id.level,west=packet.id.x/scale,north=packet.id.y/scale;
+  const mapPoint=point=>{
+    const position=ecefToGeodetic(threeLocalToEcef(point,packet.anchor));
+    const {u,v}=projectMercator(position.longitudeRad,position.latitudeRad);
+    return [u+Math.round(west-u),v];
+  };
+  data.fill(0);
+  for(const {center,outward,width,garage} of approaches){
+    const [u,v]=mapPoint(center);
+    const [metersU,metersV]=metricAt([u,v]);
+    const alongX=Math.abs(outward[0])>Math.abs(outward[1]);
+    const axis=alongX ? u : v;
+    const meters=alongX ? metersU : metersV;
+    const direction=Math.sign(outward[alongX ? 0 : 1]);
+    const row=Math.round(axis*BLOCKS);
+    const halfRoad=row%ARTERIAL_EVERY===0 ? ARTERIAL_HALF_WIDTH : STREET_HALF_WIDTH;
+    const curb=row/BLOCKS-direction*(halfRoad+(garage ? .10 : SIDEWALK_METERS-.28))/meters;
+    const distance=(curb-axis)*direction*meters;
+    if(distance<=.08||distance>14)continue;
+    const halfPath=Math.max(.56,width*.5+.12);
+    const du=halfPath/metersU,dv=halfPath/metersV;
+    const [left,right]=alongX ? [Math.min(curb,u),Math.max(curb,u)] : [u-du,u+du];
+    const [near,far]=alongX ? [v-dv,v+dv] : [Math.min(curb,v),Math.max(curb,v)];
+    const col0=(left-west)*scale,col1=(right-west)*scale;
+    const row0=1-(far-north)*scale,row1=1-(near-north)*scale;
+    const channel=Number(garage);
+    for (let y = Math.max(0, Math.floor(row0 * size)); y < Math.min(size, Math.ceil(row1 * size)); y++) {
+      const overlapY = Math.min(y + 1, row1 * size) - Math.max(y, row0 * size);
+      for (let x = Math.max(0, Math.floor(col0 * size)); x < Math.min(size, Math.ceil(col1 * size)); x++) {
+        const overlapX = Math.min(x + 1, col1 * size) - Math.max(x, col0 * size);
+        const index=(y*size+x)*4+channel;
+        data[index]=Math.max(data[index],Math.round(Math.min(overlapX,overlapY)*255));
+      }
+    }
+  }
+  const [metersU,metersV]=metricAt([west,north]);
+  const pixelX=metersU/(size*scale), pixelY=metersV/(size*scale);
+  const radius=1.15,radius2=radius*radius;
+  for(const building of buildings)for(const ring of [building.outer,...building.holes]){
+    const points=ring.map(point=>{
+      const [u,v]=mapPoint(point);
+      return [(u-west)*metersU,(north+1/scale-v)*metersV];
+    });
+    for(let i=0;i<points.length;i++){
+      const [ax,ay]=points[i],[bx,by]=points[(i+1)%points.length];
+      const dx=bx-ax,dy=by-ay,length2=dx*dx+dy*dy;
+      if(length2<.001)continue;
+      const left=Math.max(0,Math.floor((Math.min(ax,bx)-radius)/pixelX));
+      const right=Math.min(size,Math.ceil((Math.max(ax,bx)+radius)/pixelX));
+      const bottom=Math.max(0,Math.floor((Math.min(ay,by)-radius)/pixelY));
+      const top=Math.min(size,Math.ceil((Math.max(ay,by)+radius)/pixelY));
+      for(let y=bottom;y<top;y++)for(let x=left;x<right;x++){
+        const px=(x+.5)*pixelX-ax,py=(y+.5)*pixelY-ay;
+        const t=Math.max(0,Math.min(1,(px*dx+py*dy)/length2));
+        const distance=(px-t*dx)**2+(py-t*dy)**2;
+        if(distance>=radius2)continue;
+        const value=Math.round(255*(1-distance/radius2)**2);
+        const index=(y*size+x)*4+2;
+        data[index]=Math.max(data[index],value);
+      }
+    }
+  }
+  texture.needsUpdate=true;
 }

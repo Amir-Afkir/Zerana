@@ -5,10 +5,11 @@ import { isPublicMapboxToken } from '../site-token.mjs';
 import { actions, canBind, conflictingAction, keyName, loadControls, resolveBindings, saveControls } from '../runtime/controls.mjs';
 import { IntroAmbience } from './ambience.mjs';
 import { IntroArt } from './art.mjs';
-import { directionSlot, InventoryView, normalizeInventory } from './inventory.mjs';
+import { directionSlot, InventoryView, normalizeInventory, SUPPLIES } from './inventory.mjs';
 import { Minimap } from './minimap.mjs';
 import { ARRIVAL, INTRO } from './story.mjs';
 import { loadSave, MAX_PLAYER_HEALTH, MAX_PLAYER_NAME_LENGTH, validatePlayerName, writeSave } from './save.mjs';
+import { newShelter } from './shelter-state.mjs';
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -38,11 +39,15 @@ function startGame() {
   const bag = $('game-bag');
   const wheelToggle = $('game-wheel-toggle');
   const bagToggle = $('game-bag-toggle');
+  const strikeButton = $('game-strike');
+  const doorButton = $('game-door');
+  const combatStatus = $('game-combat-status');
+  const shelterCard = $('game-shelter');
   const inventory = new InventoryView({
     wheel: $('game-wheel'), title: $('game-wheel-title'), toggle: wheelToggle,
     activeIcon: $('game-equipped-icon'), activeName: $('game-equipped-name'), activeDetail: $('game-equipped-detail'),
     count: $('game-equipped-count'), list: $('game-bag-items'),
-    status: $('game-inventory-status'), onEquip: equipItem,
+    status: $('game-inventory-status'), onEquip: equipItem, onConsume: consumeSupply,
   });
   const controls = $('game-controls-settings');
   const bindingStatus = $('game-binding-status');
@@ -75,7 +80,8 @@ function startGame() {
   const token = String(import.meta.env.VITE_MAPBOX_API_KEY || '').trim();
   const offline = { source: 'district', longitude: 1.949214, latitude: 47.932406 };
   let state, scene, track, timer, deadline, worldModule, runtime, preparation, nextAction, modalAction, modalOtherAction;
-  let ambienceScene, handoffTimer, wheelInput;
+  let ambienceScene, handoffTimer, wheelInput, combatTimer;
+  let doorAction, shelterAction, previousPhase, completedFirstNight;
   let skipIntro = false;
   let remaining = null;
   let beat = 0, attempt = 0, name = '', homeQuery = '', destination, candidate, record;
@@ -114,6 +120,8 @@ function startGame() {
     if (nextState !== 'playing') {
       closeWheel(false, false);
       if (bag.open) bag.close();
+      clearTimeout(combatTimer);
+      combatStatus.textContent = '';
     }
     clearTimeout(timer);
     timer = undefined;
@@ -239,34 +247,37 @@ function startGame() {
     renderBeat('intro');
   }
 
-  function prepareWorld(point) {
+  function prepareWorld(point, continuing = false) {
     const revision = ++attempt;
     layout.hidden = false;
     const outcome = (async () => {
-      worldModule ??= import('../main.mjs');
+      worldModule ??= import('../main.mjs').catch(error => {
+        worldModule = undefined;
+        throw error;
+      });
       runtime = await worldModule;
       if (revision !== attempt) return;
-      await runtime.loadGameWorld(point);
+      doorAction=undefined;
+      shelterAction=undefined;
+      previousPhase=undefined;
+      completedFirstNight=Boolean(point.shelter?.complete);
+      await runtime.loadGameWorld({ ...point, continuing, shelter:continuing ? point.shelter : newShelter(),
+        onDamage: takeDamage, onDoorPrompt: showDoorAction, onShelterUpdate: showShelter });
       if (revision !== attempt) return;
-      return runtime.waitForGameView({ timeoutMs: 4800 });
+      return runtime.waitForGameView();
     })().then(view => ({ view }), error => ({ error }));
     return { revision, outcome };
   }
 
   async function loadWorld(point, continuing) {
-    const pending = preparation ?? prepareWorld(point);
+    const pending = preparation ?? prepareWorld(point, continuing);
     preparation = undefined;
     show('loading', continuing ? undefined : ARRIVAL[0].scene, continuing ? null : 'arrival');
     setLine('', 'Chargement des environs…');
     $('game-back').textContent = 'Annuler';
     let { view, error } = await pending.outcome;
     if (pending.revision !== attempt) return;
-    if (view?.timedOut) {
-      ({ view, error } = await runtime.waitForGameView({ timeoutMs: 2200 })
-        .then(view => ({ view }), error => ({ error })));
-      if (pending.revision !== attempt) return;
-    }
-    if (!error && !view?.playable) error = new Error('Le quartier n’est pas encore accessible. Réessayez.');
+    if (!error && !view?.ready) error = new Error('Le quartier n’est pas encore prêt. Réessayez.');
     if (error) {
       show('error', continuing ? undefined : ARRIVAL[0].scene);
       setLine('', runtime ? error.message : 'Le moteur de jeu n’a pas pu être chargé.');
@@ -276,7 +287,7 @@ function startGame() {
     } else if (continuing) {
       handOff(false);
     } else {
-      record = { name, homeQuery, health: MAX_PLAYER_HEALTH, inventory: normalizeInventory() };
+      record = { name, homeQuery, health: MAX_PLAYER_HEALTH, inventory: normalizeInventory(), shelter:runtime.gameShelterSnapshot() };
       if (skipIntro) handOff(false);
       else {
         beat = 0;
@@ -291,24 +302,35 @@ function startGame() {
   }
 
   function save() {
-    if (!record) return;
+    if (!record?.health) return;
     record.checkpoint = runtime?.gameCheckpoint() ?? record.checkpoint;
     if (!record.checkpoint) return;
+    record.shelter = runtime?.gameShelterSnapshot() ?? record.shelter;
+    const zombie = runtime?.gameZombieSnapshot();
+    record.zombie = record.shelter ? zombie : zombie ?? record.zombie;
+    record.doors = runtime?.gameDoorSnapshot() ?? record.doors;
     const saved = writeSave(record);
     const label = $('game-save-status');
     label.hidden = saved;
     if (!saved) label.textContent = 'Sauvegarde locale indisponible.';
   }
 
-  function play(openingDoor = false) {
-    inventory.render(record.inventory);
+  function renderHealth() {
     const health = $('game-health');
     const healthPercent = record.health / MAX_PLAYER_HEALTH * 100;
     health.setAttribute('aria-valuenow', String(record.health));
     health.setAttribute('aria-valuemax', String(MAX_PLAYER_HEALTH));
     health.style.setProperty('--health-percent', `${healthPercent}%`);
     health.toggleAttribute('data-critical', healthPercent <= 25);
+  }
+
+  function play(openingDoor = false) {
+    inventory.render(record.inventory);
+    renderHealth();
     show('playing');
+    shelterCard.hidden=!record.shelter;
+    strikeButton.hidden=Boolean(record.shelter && previousPhase!=='night');
+    refreshInteraction();
     if (openingDoor) {
       handoffFrame.dataset.transition = 'door';
       handoffFrame.hidden = false;
@@ -323,12 +345,124 @@ function startGame() {
     save();
   }
 
+  function takeDamage(amount) {
+    record.health = Math.max(0, record.health - amount);
+    renderHealth();
+    combatMessage(`Touché. Vie : ${record.health}.`);
+    if (record.health) return;
+    runtime.setGameControls(false);
+    show('defeated');
+    showModal('Vous avez succombé', {
+      primary: 'Réessayer',
+      action: () => {
+        modal.close();
+        resumeCheckpoint();
+      },
+      secondary: 'Menu principal',
+      other: showMenu,
+    });
+  }
+
+  function combatMessage(message) {
+    combatStatus.textContent = message;
+    clearTimeout(combatTimer);
+    combatTimer = setTimeout(() => { combatStatus.textContent = ''; }, 1300);
+  }
+
+  function strike() {
+    if (state !== 'playing' || bag.open || wheelInput) return;
+    if (!runtime.strikeGameZombie()) return;
+    const health = runtime.gameZombieSnapshot().health;
+    combatMessage(health ? 'Zombie touché.' : 'Zombie à terre.');
+    save();
+  }
+
+  function showDoorAction(action) {
+    doorAction=action;
+    refreshInteraction();
+  }
+
+  function refreshInteraction() {
+    const doorLabel=doorAction ? doorAction==='open' ? 'Ouvrir la porte' : 'Fermer la porte' : '';
+    const label=shelterAction==='Reposer l’objet à sa place' && doorLabel ? doorLabel : shelterAction || doorLabel;
+    doorButton.hidden=!label || state!=='playing';
+    if (label && $('game-door-label').textContent!==label) $('game-door-label').textContent=label;
+  }
+
+  function showShelter(status) {
+    if (state!=='playing') return;
+    const {phase,seconds,room,remaining,refuge,secured,complete,sheltered,carrying}=status;
+    strikeButton.hidden=phase!=='night';
+    const label=phase==='night'?'Aube dans':'Nuit dans';
+    const clock=`${label} ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
+    if ($('game-shelter-clock').textContent!==clock) $('game-shelter-clock').textContent=clock;
+    shelterCard.dataset.phase=phase;
+    shelterCard.toggleAttribute('data-complete',complete);
+    const objective=complete ? 'Première nuit passée. Ton refuge est prêt.' :
+      !refuge ? !room ? 'Entre dans une maison pour chercher un refuge.' :
+        carrying ? 'Pose l’objet dans un espace libre, hors du tapis de repos.' :
+        remaining ? `Déplace les objets qui encombrent le tapis de repos (${remaining}).` : 'Approche-toi du tapis pour établir ton refuge.' :
+      room!==refuge ? 'Retourne dans ton refuge avant l’aube.' :
+      remaining ? 'Dégage le coin de repos.' : !secured ? 'Ferme toutes les portes du refuge.' :
+      phase==='night' ? sheltered<30 ? 'Reste à l’abri. Évite de faire du bruit.' : 'Tiens jusqu’à l’aube.' :
+      'Le refuge est prêt. Reste à l’intérieur cette nuit.';
+    if ($('game-shelter-objective').textContent!==objective) $('game-shelter-objective').textContent=objective;
+    shelterAction=status.action;
+    refreshInteraction();
+    if (phase!==previousPhase || track!==(phase==='night'?'night':'outdoors')) {
+      track=phase==='night'?'night':'outdoors';
+      syncAmbience();
+      if (phase==='night' && phase!==previousPhase && ambienceScene) ambience.cue('night');
+      previousPhase=phase;
+    }
+    if (complete && !completedFirstNight) {
+      completedFirstNight=true;
+      combatMessage('Mission accomplie · Un toit avant la nuit');
+      save();
+    }
+  }
+
+  function interactDoor() {
+    if (state !== 'playing' || bag.open || wheelInput) return;
+    const interaction = runtime.interactShelter();
+    const door = interaction ? null : runtime.toggleGameDoor();
+    const result = interaction ?? (!door ? runtime.interactShelter(true) : null);
+    if (result) {
+      if (result.loot) {
+        record.inventory.items[result.loot]=(record.inventory.items[result.loot]??0)+1;
+        inventory.render(record.inventory);
+      }
+      if (result.noise && ambienceScene) ambience.cue('scrape');
+      combatMessage(result.message);
+      save();
+    } else if (door === 'blocked') combatMessage('Écarte-toi de la porte.');
+    else if (door) {
+      if ($('game-sound').checked) ambience.cue('door');
+      save();
+    }
+  }
+
   function updateMinimap() {
     if (state === 'playing' && !document.hidden) minimap.draw(runtime.gameMapView());
   }
 
   function equipItem(id) {
     if (inventory.equip(id)) save();
+  }
+
+  function consumeSupply(id) {
+    const supply=SUPPLIES[id];
+    if (!supply || !record?.inventory.items[id]) return;
+    if (record.health>=MAX_PLAYER_HEALTH) {
+      $('game-inventory-status').textContent='Ta vie est déjà au maximum.';
+      return;
+    }
+    if (--record.inventory.items[id]<=0) delete record.inventory.items[id];
+    record.health=Math.min(MAX_PLAYER_HEALTH,record.health+supply.health);
+    $('game-inventory-status').textContent=`${supply.label} utilisée.`;
+    inventory.render(record.inventory);
+    renderHealth();
+    save();
   }
 
   function openWheel(input) {
@@ -381,6 +515,8 @@ function startGame() {
       ['pause', 'game-pause-key', $('game-pause')],
       ['quickSelect', 'game-wheel-key', wheelToggle],
       ['inventory', 'game-bag-key', bagToggle],
+      ['strike', 'game-strike-key', strikeButton],
+      ['interact', 'game-door-key', doorButton],
     ]) {
       const code = bindings[id][0];
       const label = overrides[id]?.label ?? keyName(code);
@@ -425,6 +561,12 @@ function startGame() {
     play();
   }
 
+  function resumeCheckpoint() {
+    if (!record?.checkpoint) return showMenu();
+    if (!record.health) record.health = MAX_PLAYER_HEALTH;
+    void loadWorld({ ...record.checkpoint, zombie: record.zombie, doors: record.doors, shelter:record.shelter }, true);
+  }
+
   function setDestination(point, query) {
     if (state !== 'intro' || activeBeat()?.action !== 'address') return;
     destination = point;
@@ -445,7 +587,7 @@ function startGame() {
     record = loadSave();
     if (record) {
       if ($('game-sound').checked) ambience.unlock();
-      void loadWorld(record.checkpoint, true);
+      resumeCheckpoint();
     }
     else showMenu();
   });
@@ -465,6 +607,7 @@ function startGame() {
   $('game-modal-primary').addEventListener('click', () => modalAction());
   $('game-modal-secondary').addEventListener('click', () => modalOtherAction?.());
   modal.addEventListener('cancel', event => {
+    if (state === 'defeated') event.preventDefault();
     if (state !== 'paused') return;
     event.preventDefault();
     if (controls.hidden) resume();
@@ -510,6 +653,8 @@ function startGame() {
   });
   $('game-offline').addEventListener('click', () => setDestination(offline, 'Semoy'));
   $('game-pause').addEventListener('click', pause);
+  strikeButton.addEventListener('click', strike);
+  doorButton.addEventListener('click', interactDoor);
   wheelToggle.addEventListener('click', () => wheelInput ? closeWheel(false) : openWheel('pointer'));
   bagToggle.addEventListener('click', openBag);
   bag.addEventListener('close', () => {
@@ -572,13 +717,15 @@ function startGame() {
       else if (directions[event.code] && event.code !== wheelInput) inventory.select(directions[event.code]);
       return;
     }
-    const action = ['pause', 'quickSelect', 'inventory'].find(id => bindings[id].includes(event.code));
+    const action = ['pause', 'quickSelect', 'inventory', 'strike', 'interact'].find(id => bindings[id].includes(event.code));
     if (!action) return;
     event.stopImmediatePropagation();
     event.preventDefault();
     if (event.repeat) return;
     if (action === 'pause') pause();
     else if (action === 'inventory') openBag();
+    else if (action === 'strike') strike();
+    else if (action === 'interact') interactDoor();
     else openWheel(event.code);
   }, { capture: true });
   window.addEventListener('keyup', event => {

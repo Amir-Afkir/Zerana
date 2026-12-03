@@ -162,6 +162,10 @@
       </div>
     </section>
     <section id="game-hud" class="game-hud" aria-label="Interface de jeu" hidden>
+      <section id="game-shelter" class="game-shelter" aria-label="Mission" hidden>
+        <div><strong>Un toit avant la nuit</strong><span id="game-shelter-clock"></span></div>
+        <p id="game-shelter-objective" aria-live="polite"></p>
+      </section>
       <div id="game-touch-stick" class="game-touch-stick" role="group" aria-label="Joystick de déplacement. Poussez à fond pour courir."><span></span></div>
       <button id="game-touch-jump" class="game-touch-jump" type="button" aria-label="Sauter">↑</button>
       <div class="game-player-hud">
@@ -206,6 +210,14 @@
       <button id="game-pause" class="game-pause-control" type="button" aria-label="Pause" aria-haspopup="dialog" aria-controls="game-modal" aria-keyshortcuts="Escape">
         <span class="game-pause-icon" aria-hidden="true"></span><kbd id="game-pause-key" aria-hidden="true">Échap</kbd>
       </button>
+      <button id="game-strike" class="game-strike-control" type="button" aria-label="Frapper" aria-keyshortcuts="F">
+        <kbd id="game-strike-key" aria-hidden="true">F</kbd><span>Frapper</span>
+      </button>
+      <span class="game-aim" aria-hidden="true"></span>
+      <button id="game-door" class="game-door-control" type="button" aria-keyshortcuts="E" hidden>
+        <kbd id="game-door-key" aria-hidden="true">E</kbd><span id="game-door-label">Ouvrir la porte</span>
+      </button>
+      <span id="game-combat-status" role="status"></span>
       <button id="game-provider-continue" type="button" hidden>Autoriser 256 requêtes Mapbox</button>
       <p id="game-save-status" role="status" hidden></p>
     </section>
@@ -218,9 +230,12 @@
     <dialog id="game-modal" class="game-modal" aria-labelledby="game-modal-title">
       <h2 id="game-modal-title"></h2>
       <p id="game-modal-description" hidden></p>
-      <section id="game-credits" class="game-credits" aria-label="Sources cartographiques" hidden>
+      <section id="game-credits" class="game-credits" aria-label="Sources et crédits" hidden>
         <a class="mapbox-logo" href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer"><img src="./assets/mapbox-logo.svg" width="88" height="23" alt="Mapbox" /></a>
         <div id="game-provider-credits"></div>
+        <p>Zombie adapté de <a href="https://sketchfab.com/3d-models/realistic-zombie-3d-model-e34b789544d94a098c3984ce9390517f" target="_blank" rel="noopener noreferrer">Realistic Zombie 3D Model</a> par vladvoinictm01, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Maillage, textures, squelette et animations adaptés pour Zerana.</p>
+        <p>Chêne et pin adaptés de <a href="https://vinish.dev/free-3d-models/trees" target="_blank" rel="noopener noreferrer">Oak Tree et Pine Tree</a> par vinish.dev, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Maillages simplifiés et silhouettes de distance créées pour Zerana.</p>
+        <p>Fougère <a href="https://scenecrate.com/" target="_blank" rel="noopener noreferrer">Woodland Bracken Fern</a> de SceneCrate, d’après <a href="https://polyhaven.com/a/fern_02" target="_blank" rel="noopener noreferrer">Fern 02</a> de Rob Tuytel et Rico Cilliers, <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0</a>.</p>
       </section>
       <label id="game-auto-label" hidden><input id="game-auto" type="checkbox" checked /> Défilement automatique de l’introduction</label>
       <label id="game-sound-label" hidden><input id="game-sound" type="checkbox" checked /> Son d’ambiance</label>

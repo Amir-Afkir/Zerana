@@ -40,15 +40,25 @@ export class MetricPlayer {
   private jumpHeld=false;
   frame: GeoAnchor;
   readonly physics: PhysicsWorld;
-  constructor(origin: EcefPosition,frame: GeoAnchor,physics: PhysicsWorld){
+  constructor(origin: EcefPosition,frame: GeoAnchor,physics: PhysicsWorld,nearSurface=false){
     this.frame=frame;this.physics=physics;
     const base=ecefToThreeLocal(origin,frame),basis=this.basis(origin,0),up=basis.up;
-    const floor=physics.raycast(add(base,scale(up,10)),scale(up,-1),128);
+    const height=nearSurface ? .35 : 10;
+    const floor=physics.raycast(add(base,scale(up,height)),scale(up,-1),nearSurface ? 2*height : 128);
     if(!floor || dot(floor.normal,up)<Math.cos(PLAYER.maxSlopeRadians)) throw new Error('SPAWN_REQUIRES_WALKABLE_TERRAIN');
-    const floorPoint=add(base,scale(up,10-floor.distance));
+    const floorPoint=add(base,scale(up,height-floor.distance));
     if(!physics.hasSupport(floorPoint,up,PLAYER.radiusMeters)) throw new Error('SPAWN_OUTSIDE_SAFE_PATCH');
-    const seated=physics.move(this.capsule(add(floorPoint,scale(up,1)),up),scale(up,-1.5));
-    if(seated.limited || !seated.normals.some(n=>dot(n,up)>=Math.cos(PLAYER.maxSlopeRadians))) throw new Error('SPAWN_COLLISION_UNRESOLVED');
+    let seated: Motion | undefined;
+    for (const lift of [1,PLAYER.groundSnapMeters]) {
+      // The usual drop can start inside a ceiling even if the standing
+      // capsule fits below it. A shorter drop still verifies floor contact.
+      const probe = physics.move(this.capsule(add(floorPoint,scale(up,lift)),up),scale(up,-lift-.5));
+      if (!probe.limited && probe.normals.some(n=>dot(n,up)>=Math.cos(PLAYER.maxSlopeRadians))) {
+        seated=probe;
+        break;
+      }
+    }
+    if(!seated) throw new Error('SPAWN_COLLISION_UNRESOLVED');
     const position=threeLocalToEcef(seated.position,frame);
     this.current=Object.freeze({ecefPosition:position,velocityEcefMetersPerSecond:vector(0,0,0),
       headingRad:radians(0),pitchRad:radians(.35),grounded:true,boundaryBlocked:false,collisionLimited:false});

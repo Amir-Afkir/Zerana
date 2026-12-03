@@ -2,26 +2,11 @@ import { SCAN, scanUniforms, sampleScan, scanNormal } from './scanned-materials.
 import * as THREE from 'three';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { sportPaint, sportPaintFunctions } from './sport-paint.mjs';
+import { randomSample, seamlessNoise } from './tile-noise.mjs';
 
 const PERIOD_METERS = 16;
 const TEXTURE_SIZE = 256;
 const wrap = (n, period) => ((n % period) + period) % period;
-
-function randomSample(x, y, seed) {
-  let hash = Math.imul(x + seed, 374761393) ^ Math.imul(y + seed, 668265263);
-  hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
-  return ((hash ^ (hash >>> 16)) >>> 0) / 0xffffffff;
-}
-
-function seamlessNoise(u, v, period, seed) {
-  const x = Math.floor(u * period), y = Math.floor(v * period);
-  const dx = u * period - x, dy = v * period - y;
-  const s = dx * dx * (3 - 2 * dx), t = dy * dy * (3 - 2 * dy);
-  const nextX = (x + 1) % period, nextY = (y + 1) % period;
-  const a = randomSample(x, y, seed), b = randomSample(nextX, y, seed);
-  const c = randomSample(x, nextY, seed), d = randomSample(nextX, nextY, seed);
-  return (a + (b - a) * s) * (1 - t) + (c + (d - c) * s) * t;
-}
 
 /** One reusable linear RG texture packs cover variation and fine aggregate. */
 export function createSurfaceDetailTexture(maxAnisotropy) {
@@ -83,10 +68,13 @@ const COVER_GROUND = /* glsl */`
   float coverRoughness = .95;
   float relief = .012;
   if (coverId == ${id('WOOD')}) {
-    float moss = smoothstep(.48, .67, zeranaDetail.r + .12 * microGrain);
-    tint = mix(vec3(1.08, .93, .78), vec3(.75, 1.04, .68), moss) * (.92 + .25 * zeranaDetail.g);
-    coverRoughness = mix(.98, .89, moss);
-    relief = .028;
+    vec2 forestFloor=texture2D(zeranaDetailMap,surfacePosition.xz*.78+vec2(.31,.17)).rg;
+    float moss=smoothstep(.43,.64,.65*forestFloor.r+.35*zeranaDetail.r+.09*microGrain);
+    float litter=smoothstep(.39,.66,zeranaDetail.r+.21*macroGrain);
+    vec3 leaves=mix(vec3(.82,.74,.66),vec3(1.25,1.02,.76),litter);
+    tint=mix(leaves,vec3(.69,1.12,.70),moss) * (.88+.27*zeranaDetail.g);
+    coverRoughness=mix(.98,.85,moss);
+    relief=mix(.025,.037,litter);
   } else if (coverId == ${id('GRASS')} || coverId == ${id('SCRUB')}) {
     tint += macroGrain * vec3(.34, .49, .15) + microGrain * vec3(.10, .15, .08);
     relief = .021;
@@ -225,7 +213,7 @@ const DISTRICT_GROUND = paths => /* glsl */`
   float edgeAA = clamp(max(fwidth(margins.x), fwidth(margins.y)), .012, .16);
   float sidewalk = 1.0 - smoothstep(zeranaSidewalkWidth - edgeAA, zeranaSidewalkWidth + edgeAA, edge);
   float pavement = smoothstep(-.09 - edgeAA, -.09 + edgeAA, edge) * sidewalk;
-  float path = ${paths ? 'texture2D(zeranaPathMap, vZeranaTileUv).r' : '0.0'};
+  vec3 frontage = ${paths ? 'texture2D(zeranaPathMap, vZeranaTileUv).rgb' : 'vec3(0.)'};
 
   // Square slabs on the sidewalk, a lighter border at the asphalt seam.
   vec2 slabs = grid * axisMetric * 1.75;
@@ -236,7 +224,9 @@ const DISTRICT_GROUND = paths => /* glsl */`
   vec3 slab = vec3(.37, .36, .327) * (.85 + .30 * zeranaDetail.r + .13 * zeranaDetail.g);
   slab *= mix(.72, 1.0, min(joint.x, joint.y));
   slab = mix(slab, vec3(.52, .49, .42), curb * .72);
-  diffuseColor.rgb = mix(diffuseColor.rgb, slab, max(pavement, path));
+  diffuseColor.rgb = mix(diffuseColor.rgb, slab, max(pavement, frontage.r));
+  vec3 driveway = vec3(.245,.224,.194) * (.81 + .26 * zeranaDetail.r + .18 * zeranaDetail.g);
+  diffuseColor.rgb = mix(diffuseColor.rgb, driveway, frontage.g);
 `;
 
 /** Project in ECEF for stable depth and phase at boundaries and floating-origin
@@ -285,7 +275,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const offset = new THREE.Vector3(
     wrap(ecef.xMeters, PERIOD_METERS), wrap(ecef.yMeters, PERIOD_METERS), wrap(ecef.zMeters, PERIOD_METERS));
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v7/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v9/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     shader.uniforms.zeranaDetailMap = { value: detail };
@@ -319,6 +309,11 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       ${cover ? 'vZeranaSlope=normal.y;' : ''}
       ${road ? 'vZeranaRoad = roadPaint;' : ''}
       ${tileUv ? 'vZeranaTileUv = uv;' : ''}
+    `);
+    if(paths)shader.fragmentShader=shader.fragmentShader.replace('#include <aomap_fragment>',`
+      #include <aomap_fragment>
+      reflectedLight.indirectDiffuse *= 1. - .48 * frontage.b;
+      reflectedLight.indirectSpecular *= 1. - .55 * frontage.b;
     `);
     shader.fragmentShader = /* glsl */`
       ${scanned ? scanUniforms : ''}

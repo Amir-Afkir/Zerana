@@ -136,6 +136,7 @@ export class PlayerSession {
       for (const candidate of origins) {
         try {
           this.player = new MetricPlayer(candidate, frame, this.physics);
+          this.nearSurfaceOrigin = false;
           this.origin = candidate;
           break;
         } catch (error) {
@@ -194,10 +195,23 @@ export class PlayerSession {
     this.pause();
     try {
       this.beforeRespawn?.();
-      this.player = new MetricPlayer(this.origin, this.player.frame, this.physics);
+      this.player = new MetricPlayer(this.origin, this.player.frame, this.physics,this.nearSurfaceOrigin);
       this.applySpawnLook();
       this.start();
     } catch (error) { this.runtimeError = error.message; this.$('player-status').textContent = error.message; }
+  }
+  reseatArrival(origins = [this.player?.state.ecefPosition], nearSurface = false) {
+    if (!this.player || this.active) return false;
+    for (const origin of origins) {
+      try { this.player = new MetricPlayer(origin,this.player.frame,this.physics,nearSurface); }
+      catch { continue; }
+      this.origin = origin;
+      this.nearSurfaceOrigin = nearSurface;
+      this.applySpawnLook();
+      this.prepareWalkView();
+      return true;
+    }
+    return false;
   }
   rebase(next) {
     this.player?.rebase(next); this.rebases++;

@@ -1,0 +1,255 @@
+"""Verify the cold and warm resume and a street crossing in the playable game."""
+import asyncio
+import functools
+import http.server
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
+import threading
+
+from playwright.async_api import async_playwright
+from provider_smoke import QuietHandler
+
+
+ROOT = Path(__file__).resolve().parents[2]
+HOUSE = 'zerana-synthetic-district/v1/zerana-synthetic-district/v1/264982/182397/0/1'
+INTERIOR = dict(longitude=1.9489434165248045, latitude=47.932332261388716, heading=0, interior=HOUSE)
+# The centreline of the staircase in the same synthetic house, facing uphill.
+STAIR = dict(longitude=1.94892244874105, latitude=47.93237483457862, heading=-3.14159134854, interior=HOUSE)
+# Start less than two metres before the east edge of the current terrain cell,
+# on the east-west street that crosses it.
+STREET = dict(longitude=1.9493645966796875, latitude=47.9324465364409, heading=math.pi / 2)
+
+
+async def setup(browser, url, location, delay_material=None, *, extra_save=None):
+    context = await browser.new_context(viewport={'width': 800, 'height': 540})
+    save = dict(version=1, introComplete=True, name='Camille', homeQuery='Quartier de test', health=100,
+                checkpoint={'source':'district','pitch':0,**location}, **(extra_save or {}))
+    await context.add_init_script(f'localStorage.setItem("zerana.save",{json.dumps(json.dumps(save))})')
+    await context.route('https://api.mapbox.com/**', lambda route: route.abort())
+    if delay_material:
+        await context.route('**/assets/street-materials-*.webp', delay_material)
+    page = await context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    await page.goto(url, wait_until='domcontentloaded')
+    return context, page, errors
+
+
+async def playing(page):
+    await page.locator('#game[data-state="playing"]').wait_for(timeout=40000)
+    result = await page.evaluate('window.__ZERANA_GAME_VIEW_DEBUG__')
+    assert result['ready'] and result['cellCount'] == 9, result
+    assert await page.evaluate('window.__ZERANA_PLAYER_DEBUG__.state.grounded')
+    return result
+
+
+async def verify_resume(browser, url):
+    requested, release = asyncio.Event(), asyncio.Event()
+
+    async def delay_material(route):
+        requested.set()
+        await release.wait()
+        await route.continue_()
+
+    context, page, errors = await setup(browser, url, INTERIOR, delay_material)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await asyncio.wait_for(requested.wait(), 20)
+        await page.wait_for_function('window.__ZERANA_STREAM_DEBUG__?.active')
+        assert await page.locator('#game').get_attribute('data-state') == 'loading'
+        assert await page.locator('#viewport').evaluate('el => getComputedStyle(el).visibility') == 'hidden'
+        release.set()
+        cold = await playing(page)
+        assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.importedFurnitureModels >= 12')
+        checkpoint = await page.evaluate("JSON.parse(localStorage.getItem('zerana.save')).checkpoint")
+        assert checkpoint['interior'] == HOUSE
+        assert abs(checkpoint['latitude'] - INTERIOR['latitude']) < 1e-8
+        await page.keyboard.press('Escape')
+        await page.get_by_role('button', name='Menu principal', exact=True).click()
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        warm = await playing(page)
+        assert warm['revision'] == cold['revision'], (warm, cold)
+        assert not errors, errors
+    finally:
+        release.set()
+        await context.close()
+
+
+async def verify_crossing(browser, url):
+    context, page, errors = await setup(browser, url, STREET)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        await page.wait_for_function('''() => {
+          const stream=window.__ZERANA_STREAM_DEBUG__, ready=window.__ZERANA_DISTRICT_DEBUG__.prefetchedKeys;
+          return stream.prefetchKeys.length===3 && stream.prefetchKeys.every(key=>ready.includes(key));
+        }''', timeout=20000)
+        before = await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
+        await page.keyboard.down('ArrowUp')
+        try:
+            await page.wait_for_function('''count => window.__ZERANA_STREAM_DEBUG__.windowSwitches>count''',
+                                         arg=before['windowSwitches'], timeout=20000)
+        finally:
+            await page.keyboard.up('ArrowUp')
+        after = await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
+        entering = set(after['shownKeys']) - set(before['shownKeys'])
+        assert len(after['shownKeys']) == 9 and len(entering) == 3, after
+        assert entering == set(before['prefetchKeys'])
+        assert await page.evaluate('''() => {
+          const details=window.__ZERANA_DISTRICT_DEBUG__.cells;
+          return window.__ZERANA_STREAM_DEBUG__.shownKeys.every(key=>details.some(cell=>cell.key===key&&cell.stage==='ready'));
+        }''')
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_stairs(browser, url):
+    position = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
+    context, page, errors = await setup(browser, url, STAIR)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        ground = await page.evaluate(position)
+        await page.keyboard.down('ArrowUp')
+        try:
+            await page.wait_for_function(f'''ground => {{
+                const foot = {position}, keys = ['xMeters','yMeters','zMeters'];
+                return Math.hypot(...keys.map(k=>foot[k]-ground[k])) > 5.5 &&
+                    Math.hypot(...keys.map(k=>foot[k]))-Math.hypot(...keys.map(k=>ground[k])) > 2.55;
+            }}''',arg=ground,timeout=14000)
+        finally:
+            await page.keyboard.up('ArrowUp')
+        await page.keyboard.press('Escape')
+        checkpoint = await page.evaluate("JSON.parse(localStorage.getItem('zerana.save')).checkpoint")
+        assert checkpoint['interior'] == HOUSE and 2.6 < checkpoint['interiorHeight'] < 2.75, checkpoint
+        assert not errors, errors
+    finally:
+        await context.close()
+
+    location = {key:value for key,value in checkpoint.items() if key not in ('source','pitch')}
+    context, page, errors = await setup(browser, url, location)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        resumed = await page.evaluate("JSON.parse(localStorage.getItem('zerana.save')).checkpoint")
+        assert resumed['interior'] == HOUSE and abs(resumed['interiorHeight']-checkpoint['interiorHeight']) < .04, resumed
+        await page.keyboard.down('ArrowDown')
+        try:
+            await page.wait_for_function(f'''ground => {{
+                const foot = {position}, keys = ['xMeters','yMeters','zMeters'];
+                return Math.hypot(...keys.map(k=>foot[k]))-Math.hypot(...keys.map(k=>ground[k])) < .1;
+            }}''',arg=ground,timeout=14000)
+        finally:
+            await page.keyboard.up('ArrowDown')
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_shelter(browser, url):
+    # Two viewpoints in the same fixture house, facing the objects on the mat.
+    box = dict(longitude=1.94893679104697, latitude=47.93234733623239, heading=0, pitch=.8935021986, interior=HOUSE)
+    chair = dict(box, longitude=1.9489483002409205, latitude=47.93234580730427)
+    read_save = "JSON.parse(localStorage.getItem('zerana.save'))"
+    actor = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
+
+    async def open_room(location, extra):
+        context, page, errors = await setup(browser, url, location, extra_save=extra)
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        return context, page, errors
+
+    async def use(page, label):
+        await page.get_by_role('button', name=label, exact=True).wait_for(timeout=5000)
+        await page.keyboard.press('KeyE')
+
+    async def move(page, key, distance):
+        origin = await page.evaluate(actor)
+        await page.keyboard.down(key)
+        try:
+            await page.wait_for_function(f'origin=>Math.hypot(...Object.keys(origin).map(k=>origin[k]-{actor}[k]))>{distance}',
+                                         arg=origin, timeout=8000)
+        finally:
+            await page.keyboard.up(key)
+
+    context, page, errors = await open_room(box, {'shelter': {'seed':42,'elapsed':0,'changes':[]}})
+    try:
+        await use(page,'Fouiller le carton')
+        assert (await page.evaluate(read_save))['inventory']['items']['bat'] == 1
+        await use(page,'Prendre le carton')
+        assert (await page.evaluate(read_save))['shelter']['carried']['item'] == 0
+        await move(page,'ArrowRight',2.12)
+        await use(page,'Poser le carton')
+        record = await page.evaluate(read_save)
+        assert 'carried' not in record['shelter'] and record['shelter']['changes'][0]['position']
+        assert not errors, errors
+    finally:
+        await context.close()
+
+    extra = {key:record[key] for key in ('shelter','inventory')}
+    context, page, errors = await open_room(chair, extra)
+    try:
+        await page.wait_for_function("document.getElementById('game-shelter-objective').textContent.endsWith('(1).')")
+        await use(page,'Prendre la chaise')
+        await move(page,'ArrowRight',2.18)
+        await use(page,'Poser la chaise')
+        await move(page,'ArrowLeft',1.56)
+        await use(page,'Établir le refuge')
+        record = await page.evaluate(read_save)
+        assert record['shelter']['refuge'] == HOUSE and len(record['shelter']['changes']) == 2
+        assert not errors, errors
+    finally:
+        await context.close()
+
+    extra = {'shelter': dict(record['shelter'], elapsed=479.25), 'inventory': record['inventory']}
+    context, page, errors = await open_room(record['checkpoint'], extra)
+    try:
+        assert not (await page.evaluate(read_save)).get('zombie')
+        await page.locator('#game-shelter[data-phase="night"]').wait_for(timeout=7000)
+        await page.wait_for_function(f'Boolean(({read_save}).zombie)',timeout=14000)
+        assert not errors, errors
+    finally:
+        await context.close()
+
+    extra['shelter'] = dict(record['shelter'], elapsed=584.1, sheltered=31)
+    context, page, errors = await open_room(record['checkpoint'], extra)
+    try:
+        await page.locator('#game-shelter[data-complete]').wait_for(timeout=7000)
+        assert (await page.evaluate(read_save))['shelter']['complete']
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def run(url):
+    async with async_playwright() as playwright:
+        options = dict(headless=True, args=['--no-sandbox', '--use-gl=angle',
+                        '--use-angle=' + os.getenv('ZERANA_TEST_ANGLE', 'swiftshader'), '--enable-unsafe-swiftshader'])
+        if os.getenv('CHROMIUM_PATH'):
+            options['executable_path'] = os.environ['CHROMIUM_PATH']
+        browser = await playwright.chromium.launch(**options)
+        try:
+            await verify_resume(browser, url)
+            await verify_crossing(browser, url)
+            await verify_stairs(browser, url)
+            await verify_shelter(browser, url)
+        finally:
+            await browser.close()
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder) / 'Zerana'
+        base.mkdir()
+        (base / 'v2').symlink_to(ROOT / 'demo-dist', target_is_directory=True)
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(QuietHandler, directory=folder))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            asyncio.run(run(f'http://127.0.0.1:{server.server_port}/Zerana/v2/'))
+            print('Cold and warm resume, street crossing, upstairs resume, and the first shelter mission passed.')
+        finally:
+            server.shutdown()

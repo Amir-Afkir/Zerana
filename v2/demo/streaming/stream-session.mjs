@@ -112,6 +112,7 @@ export class StreamSession {
     this.httpLimit=bootstrap?.httpLimit??HTTP_LIMIT;
     this.httpCharged=this.httpActual=bootstrap?.httpActual||0;this.sourceCacheBytes=bootstrap?.sourceCacheBytes||0;
     this.sliding=false;this.recycling=null;this.plan=null;this.config=Object.freeze({...config,imagery:config.source==='mapbox'&&config.imagery===true});this.loaded.clear();
+    this.presentationBlock=null;
     for(const packet of packets)this.loaded.set(streamCellKey(packet.id),{packet,
       texture:this.config.imagery?textures?.get(`${packet.id.level}/${packet.id.x}/${packet.id.y}`)||null:null,evidence:[],attributions:[]});
     if(bootstrap){
@@ -193,7 +194,17 @@ export class StreamSession {
     this.message(this.config.source==='mapbox'?`Chargement Mapbox actif. ${this.requestLimit} requêtes autorisées.`:this.sliding?'Préparation des cellules voisines.':'Streaming métrique synthétique actif.');
     this.buttons();this.report();
   }
-  select(position){return this.sliding?selectSlidingWindow(position,this.velocity,this.config.level,this.windowSide===5?5:3):selectStreamCells(position,this.velocity,this.settings);}
+  select(position){
+    if(!this.sliding)return selectStreamCells(position,this.velocity,this.settings);
+    let direction=this.velocity;
+    if(this.config.completeVisuals&&Math.hypot(...direction)<.25){
+      const {headingRad}=this.player.player.state;
+      const [ex,ey,ez,nx,ny,nz]=this.player.player.frame.ecefToEnu;
+      const east=Math.sin(headingRad),north=Math.cos(headingRad);
+      direction=[east*ex+north*nx,east*ey+north*ny,east*ez+north*nz];
+    }
+    return selectSlidingWindow(position,direction,this.config.level,this.windowSide===5?5:3);
+  }
   visibleWindow(position){
     return new Set(terrainPatchCells(ecefToGeodetic(position),this.config.level,this.windowSide,true).map(streamCellKey));
   }
@@ -221,6 +232,13 @@ export class StreamSession {
     const sameView=keys.size===this.shown.size&&[...keys].every(k=>this.shown.has(k));
     const sameSupport=support.size===this.supported.size&&[...support].every(k=>this.supported.has(k));
     if(sameView&&sameSupport){this.shown=keys;this.supported=support;return true;}
+    if(this.config?.completeVisuals&&!sameView){
+      for(const key of keys){
+        if(this.shown.has(key))continue;
+        const reason=this.visualReadiness(key,this.loaded.get(key));
+        if(reason){this.presentationBlock={key,reason};return false;}
+      }
+    }
     const start=performance.now(),ids=set=>[...set].map(k=>this.loaded.get(k).packet.id);
     if(!sameSupport)this.player.physics.setActiveCells(ids(support));
     try{if(!sameView)this.view.setVisibleCells(ids(keys));}catch(error){if(!sameSupport)this.player.physics.setActiveCells(ids(this.supported));throw error;}
@@ -489,8 +507,9 @@ export class StreamSession {
       if(this.sliding){
         const displayPosition=(this.player.active?this.player.lastPose?.footEcef:null)??state.ecefPosition;
         const visible=this.windowSide>=3?this.plan.activeKeys:this.visibleWindow(displayPosition);
+        this.presentationBlock=null;
         this.waiting=!this.present(visible,this.plan.activeKeys);
-        if(this.waiting&&this.windowSide===5)this.presentAvailableWindow();
+        if(this.waiting&&this.windowSide===5&&!this.config.completeVisuals)this.presentAvailableWindow();
         this.trimRecycled();
       }
       // Generation may not outrun the small byte-bounded CPU-ready/upload queue.
@@ -519,6 +538,7 @@ export class StreamSession {
       activeKeys:[...(this.plan?.activeKeys||[])],prefetchKeys:[...(this.plan?.prefetchKeys||[])],
       recycledKeys:[...this.loaded.keys()].filter(k=>!this.shown?.has(k)&&!this.plan?.wanted.some(i=>i.key===k)&&!this.pinned?.has(k)),
       reused:this.reused||0,windowSwitches:this.windowSwitches||0,waitingForWindow:this.waiting||false,
+      presentationBlock:this.presentationBlock,
       maxSwitchMs:this.maxSwitchMs||0,residentPayloadBytes:this.recycling?.bytes||0,maxResidentPayloadBytes:this.recycling?.maxBytes||32*1048576,maxRecycled:12,
       trackedResidentKeys:this.seen?.size||0,bvhBuildCount:this.player.physics?.bvhBuildCount||0,
       mainThreadBvhBuildCount:this.player.physics?.mainThreadBvhBuildCount||0,

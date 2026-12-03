@@ -92,7 +92,7 @@ export const ARRIVAL = [
     scene: 'van-arrival',
     ambience: 'arrival',
     speaker: 'Nadir',
-    text: 'On y est. Regarde avant d’ouvrir.',
+    text: 'On y est. Trouve une maison où passer la nuit. Tu as encore un peu de jour.',
     button: 'Ouvrir la portière',
     hold: true,
   },

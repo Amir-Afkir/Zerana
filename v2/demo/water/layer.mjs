@@ -10,6 +10,7 @@ import { elevationReads } from './readset.mjs';
 export class WaterLayer {
   constructor(session,stream){
     this.session=session;this.stream=stream;this.view=session.view;this.records=new Map();this.bytes=0;this.error=null;this.reused=0;this.evicted=0;this.nextReport=0;this.maxStageMs={};this.cacheBytes=0;this.groundRevision='';
+    this.failures=new Map();
     this.requested=new URLSearchParams(location.search).get('water')!=='0';this.enabled=this.requested;
     const panel=document.createElement('section');panel.className='water-panel';
     panel.innerHTML='<h2>Surfaces d’eau</h2><label class="consent"><input id="water-visible" type="checkbox" /> Afficher l’eau</label><p class="footnote">Chargement automatique · niveaux estimés · reflets simplifiés. Pas encore de baignade ni de profondeur physique.</p><p id="water-status" class="footnote" role="status"></p>';
@@ -25,10 +26,11 @@ export class WaterLayer {
     for(const resource of [r.geometry,r.material])if(resource){if(r.cell.resources.has(resource)&&this.view.resources.has(resource))resource.dispose();r.cell.resources.delete(resource);this.view.resources.delete(resource);}
     this.records.delete(key);this.bytes-=r.bytes;this.evicted++;this.resize(r);
   }
-  reset(){for(const key of [...this.records.keys()])this.remove(key);this.error=null;this.reused=0;this.evicted=0;this.cacheBytes=0;this.maxStageMs={};this.groundRevision='';this.report();}
+  reset(){for(const key of [...this.records.keys()])this.remove(key);this.failures.clear();this.error=null;this.reused=0;this.evicted=0;this.cacheBytes=0;this.maxStageMs={};this.groundRevision='';this.report();}
+  fail(key,bundle,error){this.failures.set(key,bundle);this.error=error;}
   offer(key,bundle,cell,packet,error,cacheBytes){
     if(Number.isFinite(cacheBytes))this.cacheBytes=cacheBytes;
-    if(error){this.error=error;return;}if(!packet||this.records.has(key))return;
+    if(error){this.fail(key,bundle,error);return;}if(!packet||this.records.has(key))return;
     try{
       validateWaterPacket(packet,bundle.packet);
       assertWaterReadSets(packet.readSet,[...this.records.values()].filter(r=>this.current(r)).map(r=>r.packet.readSet));
@@ -37,10 +39,11 @@ export class WaterLayer {
       if(this.bytes+bytes>this.residentLimit||this.stream.recycling&&!this.stream.recycling.fits(bytes,0))throw new Error('WATER_RESIDENCY_BUDGET');
       const r={key,bundle,cell,packet,bytes,stage:packet.triangleCount?'data':'ready',mesh:null,geometry:null,material:null,everVisible:false,lastVisible:false};
       this.records.set(key,r);this.bytes+=bytes;try{this.resize(r);}catch(e){this.remove(key);throw e;}
-    }catch(e){this.error=/^WATER_[A-Z_]+$/.test(e.message)?e.message:'WATER_ADMISSION_FAILED';}
+    }catch(e){this.fail(key,bundle,/^WATER_[A-Z_]+$/.test(e.message)?e.message:'WATER_ADMISSION_FAILED');}
   }
   update(deadline,allowGpu){
     const time=performance.now()/1000;
+    for(const [key,bundle] of this.failures)if(this.stream.loaded.get(key)!==bundle)this.failures.delete(key);
     // Already admitted as an indivisible physical cohort. Only adopt ownership
     // metadata: no late water build, HTTP, GPU upload or terrain replacement.
     for(const [key,bundle] of this.stream.loaded){
@@ -60,7 +63,7 @@ export class WaterLayer {
     if(revision!==this.groundRevision){
       this.groundRevision=revision;const reads=[...this.stream.loaded.values()].map(b=>elevationReads(b.evidence));
       for(const [key,r] of this.records)try{assertWaterReadSets(r.packet.readSet,reads);}
-      catch{this.remove(key);this.error='WATER_SOURCE_REVISION_CONFLICT';}
+      catch{this.remove(key);this.fail(key,r.bundle,'WATER_SOURCE_REVISION_CONFLICT');}
     }
     for(const [key,r] of this.records){
       if(!this.current(r)){this.remove(key);continue;}
@@ -76,10 +79,10 @@ export class WaterLayer {
           r.material=waterMaterial(r.cell);for(const resource of [r.geometry,r.material]){this.view.own(resource);r.cell.resources.add(resource);}
           r.mesh=new THREE.Mesh(r.geometry,r.material);r.mesh.name='water-surface-preview';r.mesh.visible=false;r.mesh.renderOrder=3;r.cell.root.add(r.mesh);r.stage='shader';
         }else if(r.stage==='shader'){
-          r.stage='waiting';Promise.resolve(this.view.renderer.compileAsync(r.mesh,this.view.camera,this.view.scene)).then(()=>{if(this.records.get(r.key)===r)r.stage='upload';}).catch(()=>{if(this.records.get(r.key)===r){this.remove(r.key);this.error='WATER_SHADER_FAILED';}});
+          r.stage='waiting';Promise.resolve(this.view.renderer.compileAsync(r.mesh,this.view.camera,this.view.scene)).then(()=>{if(this.records.get(r.key)===r)r.stage='upload';}).catch(()=>{if(this.records.get(r.key)===r){this.remove(r.key);this.fail(r.key,r.bundle,'WATER_SHADER_FAILED');}});
         }else if(r.stage==='upload'){this.view.warmMesh(r.mesh);r.stage='commit';}
         else{if(!this.current(r))throw new Error('WATER_STALE_CELL');r.stage='ready';r.mesh.visible=this.enabled;}
-      }catch{this.remove(r.key);this.error='WATER_RENDER_FAILED';}finally{this.maxStageMs[stage]=Math.max(this.maxStageMs[stage]||0,performance.now()-started);}}
+      }catch{this.remove(r.key);this.fail(r.key,r.bundle,'WATER_RENDER_FAILED');}finally{this.maxStageMs[stage]=Math.max(this.maxStageMs[stage]||0,performance.now()-started);}}
     }
     if(performance.now()>=this.nextReport){this.report();this.nextReport=performance.now()+200;}return didWork;
   }

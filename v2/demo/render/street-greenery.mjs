@@ -1,18 +1,20 @@
-import { loadStreetFoliage, loadStreetBench, disposeStreetModel } from './street-models.mjs';
+import { loadStreetFoliage, loadStreetFurniture, disposeStreetModel, STREET_FURNITURE_MODELS } from './street-models.mjs';
 import { woodlandTreeGeometry } from './woodland-tree.mjs';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 
 const leafTints = [0xd8ebbc, 0xb9d8a0, 0xe7deb0, 0xd6e5c0, 0xf0e4b3];
-const forestTints = [0xdce6ba, 0xb0c495, 0xe0d2a3, 0xc1d2a8, 0xd1daae];
+const forestTints = [0xe8edcf, 0xc4d4b8, 0xeadcaa, 0xd4e3bf, 0xdfe6d1];
 const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
 const CANOPY_LOD_OUT_METERS = 70;
 const CANOPY_LOD_UPDATE_MS = 125;
-const WOODLAND_LOD_IN_METERS = 30;
-const WOODLAND_LOD_OUT_METERS = 38;
-const WOODLAND_FORMS = 3;
+const PLANT_LOD = {
+  oak: { enter: 27, leave: 34, distance: Infinity },
+  pine: { enter: 24, leave: 31, distance: Infinity },
+  fern: { enter: 11, leave: 15, distance: 42 },
+};
 
 function mergeParts(parts) {
   const geometry = mergeGeometries(parts);
@@ -23,12 +25,13 @@ function mergeParts(parts) {
 
 function treeGeometry(variant = 'district', distant = false) {
   if (variant==='conifer') {
-    const layers=distant?2:5;
-    const parts=[[new THREE.CylinderGeometry(.07,.12,.78,7).translate(0,.39,0),new THREE.Color(0x705344)]];
-    for (let i=0;i<layers;i++) {
-      const k=i/layers;
-      parts.push([new THREE.ConeGeometry(1-.8*k,.58-.19*k,distant?6:11).rotateY(i*.8).translate(0,.38+.63*k,0),
-        new THREE.Color(i%2?0x526d52:0x3e5e48)]);
+    if (!distant) return coniferGeometry();
+    const bark = new THREE.Color(0x705344);
+    const parts = [[new THREE.CylinderGeometry(.035,.075,.94,6).translate(0,.47,0), bark]];
+    for (let i = 0; i < 4; i++) {
+      const k = i / 3;
+      parts.push([new THREE.ConeGeometry(.90-.70*k,.35-.11*k,7).rotateY(i*.8).translate(0,.39+.49*k,0),
+        new THREE.Color(i % 2 ? 0x526d52 : 0x3e5e48)]);
     }
     return paintedGeometry(parts);
   }
@@ -94,6 +97,57 @@ function paintedGeometry(parts) {
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     return geometry;
   }));
+}
+
+function coniferGeometry() {
+  const bark = new THREE.Color(0x695343);
+  const needles = [0x455842, 0x4e6547, 0x617450].map(color => new THREE.Color(color));
+  const parts = [[new THREE.CylinderGeometry(.007,.074,1,7).translate(0,.5,0), bark]];
+  const faces = needles.map(() => []);
+  function spray(base, angle, reach, width, rise, vertices) {
+    const direction = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
+    const lateral = new THREE.Vector3(-direction.z, 0, direction.x);
+    const tip = base.clone().addScaledVector(direction, reach).addScaledVector(up, rise);
+    for (const side of [-1, 1]) {
+      for (let stem = 0; stem < 7; stem++) {
+        const t = (stem + (side < 0 ? .4 : 0)) / 8;
+        const size = (.68 + .27*Math.sin(angle*5 + stem*1.6))*(1-.64*t);
+        const root = base.clone().lerp(tip,t).addScaledVector(lateral,-side*width*.17);
+        const end = base.clone().lerp(tip,t+.19);
+        const needle = end.clone().addScaledVector(lateral,side*(width*size))
+          .addScaledVector(up,(.021+.019*Math.sin(stem*2+angle))*size);
+        end.addScaledVector(lateral,side*width*.24);
+        // Needles read from both the canopy and the ground.
+        vertices.push(...root,...needle,...end,...root,...end,...needle);
+      }
+    }
+  }
+  for (let ring = 0; ring < 8; ring++) {
+    const count = ring < 5 ? 5 : 3;
+    for (let branch = 0; branch < count; branch++) {
+      const angle = ring * 2.4 + branch * 2 * Math.PI / count;
+      const reach = (.97 - .111 * ring) * (.81 + .19 * Math.sin(angle * 2.5));
+      const stem = new THREE.Vector3(0, .23 + ring*.099 + .038*Math.sin(angle*2.7), 0);
+      const split = stem.clone().add(new THREE.Vector3(reach*.40*Math.cos(angle), -.033, reach*.40*Math.sin(angle)));
+      const axis = split.clone().sub(stem);
+      const branchMesh = new THREE.CylinderGeometry(.008,.025-ring*.002,axis.length(),4,1,true)
+        .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up,axis.normalize()))
+        .translate(...stem.clone().lerp(split,.5));
+      parts.push([branchMesh, bark]);
+      spray(split,angle,reach*.64,reach*.18,.015+.035*Math.cos(angle),faces[(ring+branch)%3]);
+      for (const side of [-1, 1]) {
+        const fan = reach*(.47+.09*Math.sin(angle+side));
+        spray(split,angle+side*.82,fan,fan*.21,-.019+.026*Math.sin(angle*3+side),faces[(ring+branch+1)%3]);
+      }
+    }
+  }
+  for (const [i, positions] of faces.entries()) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    geometry.computeVertexNormals();
+    parts.push([geometry, needles[i]]);
+  }
+  return paintedGeometry(parts);
 }
 
 function lampGeometry() {
@@ -232,32 +286,34 @@ function treeBatches(trees, { min, max }) {
   return buckets.filter(bucket => bucket.length);
 }
 
-function updateWoodlandLod(lod, camera, force) {
-  const { trees, nearForTree, nearFlags, meshes, distant, matrices, colors } = lod;
+function updatePlantLod(lod, camera, force) {
+  const { entries, levels, bands, matrices, colors, range } = lod;
   let changed = force;
-  for (const [i, { position: [x, y, z] }] of trees.entries()) {
-    const limit = nearFlags[i] ? WOODLAND_LOD_OUT_METERS : WOODLAND_LOD_IN_METERS;
-    const near = Number((camera.x - x) ** 2 + (camera.y - y) ** 2 + (camera.z - z) ** 2 < limit ** 2);
-    if (near !== nearFlags[i]) changed = true;
-    nearFlags[i] = near;
+  for (const [i, { position: [x, y, z] }] of entries.entries()) {
+    const squared = (camera.x - x) ** 2 + (camera.y - y) ** 2 + (camera.z - z) ** 2;
+    const limit = bands[i] === 1 ? range.leave : range.enter;
+    const band = squared < limit ** 2 ? 1 : squared < range.distance ** 2 ? 0 : 2;
+    if (band !== bands[i]) changed = true;
+    bands[i] = band;
   }
   if (!changed) return false;
 
-  for (const mesh of meshes) mesh.count = 0;
-  for (const [i, nearMesh] of nearForTree.entries()) {
-    const mesh = nearFlags[i] ? nearMesh : distant;
+  for (const mesh of levels) mesh.count = 0;
+  for (const [i, band] of bands.entries()) {
+    if (band === 2) continue;
+    const mesh = levels[band];
     const slot = mesh.count++;
     mesh.instanceMatrix.array.set(matrices.subarray(i * 16, (i + 1) * 16), slot * 16);
-    mesh.instanceColor.array.set(colors.subarray(i * 3, (i + 1) * 3), slot * 3);
+    if (colors) mesh.instanceColor.array.set(colors.subarray(i * 3, (i + 1) * 3), slot * 3);
   }
-  for (const mesh of meshes) {
+  for (const mesh of levels) {
     mesh.visible = mesh.count > 0;
     if (!mesh.visible) continue;
     mesh.instanceMatrix.needsUpdate = true;
-    mesh.instanceColor.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
   }
-  return true;
+  return levels.some(mesh => mesh.castShadow);
 }
 
 /** The owning cell controls visibility and rebase for street scenery. */
@@ -268,44 +324,10 @@ export class StreetGreeneryView {
     this.geometries = new Map();
     this.materials = new Map();
     this.models = new Map();
-  }
-
-  woodlandMaterial() {
-    const current = this.materials.get('woodland');
-    if (current) return current;
-    const material = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: .94 });
-    this.materials.set('woodland', material);
-    const barkUrl = new URL('../assets/streets/woodland-bark.webp', import.meta.url).href;
-    new THREE.TextureLoader().loadAsync(barkUrl).then(texture => {
-      if (this.materials.get('woodland') !== material) {
-        texture.dispose();
-        return;
-      }
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.wrapS = texture.wrapT = THREE.MirroredRepeatWrapping;
-      texture.anisotropy = Math.min(4, this.view.renderer.capabilities.getMaxAnisotropy());
-      texture.needsUpdate = true;
-      material.userData.barkTexture = texture;
-      material.customProgramCacheKey = () => 'zerana-woodland-bark';
-      material.onBeforeCompile = shader => {
-        shader.uniforms.woodlandBarkMap = { value: texture };
-        shader.vertexShader = 'attribute vec2 woodlandBarkUv; attribute float woodlandBark; varying vec3 vWoodlandBark;\n'
-          + shader.vertexShader.replace('#include <begin_vertex>', `
-            #include <begin_vertex>
-            vWoodlandBark = vec3(woodlandBarkUv, woodlandBark);
-          `);
-        shader.fragmentShader = 'uniform sampler2D woodlandBarkMap; varying vec3 vWoodlandBark;\n'
-          + shader.fragmentShader.replace('#include <color_fragment>', `
-            #include <color_fragment>
-            if (vWoodlandBark.z > .5) {
-              vec3 bark = texture2D(woodlandBarkMap, vWoodlandBark.xy * vec2(2., 5.)).rgb;
-              diffuseColor.rgb = mix(diffuseColor.rgb, bark, .72);
-            }
-          `);
-      };
-      material.needsUpdate = true;
-    }, () => { /* Vertex colours give the mesh bark when the optional scan is unavailable. */ });
-    return material;
+    this.furniture = null;
+    this.disposed = false;
+    this.windTime = {value:0};
+    this.warmedModels = new WeakSet();
   }
 
   stage(cell, bundle) {
@@ -316,7 +338,7 @@ export class StreetGreeneryView {
     if (!trees.length && !lamps.length && !furnishings.length && !ferns.length) return null;
     const group = new THREE.Group();
     const meshes = [], resources = [], loadLevels = [];
-    let woodland = null;
+    const plants = [];
     group.visible = false;
     const geometryFor = (name, build) => {
       if (!this.geometries.has(name)) this.geometries.set(name, build());
@@ -336,10 +358,10 @@ export class StreetGreeneryView {
     const append = (name, build, entries, kind, shadows = true, distantBuild) => {
       if (!entries.length) return;
       const foliage = kind === 'tree' || kind === 'hedge' || kind === 'fern';
-      const mesh = streetInstances(name, geometryFor(name, build), defaultMaterial(foliage), entries, kind, shadows);
-      if (kind === 'fern') mesh.userData.streetModel = 'fern';
-      if (kind === 'bench') mesh.userData.streetModel = 'bench';
-      if (kind === 'tree' && !name.endsWith('conifer') && !name.endsWith('orchard')) mesh.userData.streetModel = name.endsWith('scrub') ? 'shrub' : 'tree';
+      const asset = this.furniture?.get(kind);
+      const mesh = streetInstances(name, asset?.geometry??geometryFor(name, build),asset?.material??defaultMaterial(foliage),entries,kind,shadows);
+      if(STREET_FURNITURE_MODELS.has(kind))mesh.userData.streetFurniture=kind;
+      if (name.endsWith('scrub')) mesh.userData.streetModel = 'shrub';
       if (kind === 'hedge') {
         mesh.userData.streetModel = 'shrub';
         mesh.userData.hedge = true;
@@ -355,45 +377,33 @@ export class StreetGreeneryView {
       attach(distant);
       loadLevels.push({ near: mesh, distant });
     };
+    const appendPlant = (species, entries, fallback, shadows) => {
+      if (!entries.length) return;
+      const kind = species === 'fern' ? 'fern' : 'tree';
+      const levels = [species === 'fern' ? 'fern' : `${species}-canopy`, `${species}-mesh`].map((model, band) => {
+        const name = `${species}-vegetation-${band}`;
+        const mesh = streetInstances(name, geometryFor(name, () => fallback(band)), defaultMaterial(true), entries, kind, shadows);
+        mesh.userData.streetModel = model;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.instanceColor?.setUsage(THREE.DynamicDrawUsage);
+        attach(mesh);
+        return mesh;
+      });
+      plants.push({ entries, levels, range: PLANT_LOD[species], bands: new Uint8Array(entries.length),
+        matrices: levels[0].instanceMatrix.array.slice(), colors: levels[0].instanceColor?.array.slice() });
+    };
     try {
+      appendPlant('oak', trees.filter(tree => !tree.variant || tree.variant === 'woodland' || tree.variant === 'street'),
+        band => band ? woodlandTreeGeometry(0) : treeGeometry('woodland', true), true);
+      appendPlant('pine', trees.filter(tree => tree.variant === 'conifer'), band => treeGeometry('conifer', !band), true);
+      appendPlant('fern', ferns, () => treeGeometry('scrub', true), false);
       if (bundle.dressing) {
-        const broadleaves = trees.filter(tree => tree.variant === 'woodland');
-        if (broadleaves.length) {
-          const material = this.woodlandMaterial();
-          const forms = broadleaves.map(tree => {
-            const turn = tree.bearingRad / (2 * Math.PI);
-            return Math.floor((turn - Math.floor(turn)) * WOODLAND_FORMS);
-          });
-          const nearByForm = Array.from({ length: WOODLAND_FORMS }, (_, form) => {
-            const entries = broadleaves.filter((_, index) => forms[index] === form);
-            if (!entries.length) return null;
-            const name = `woodland-tree-3d-${form}`;
-            return streetInstances(name, geometryFor(name, () => woodlandTreeGeometry(form)), material, entries, 'tree', true);
-          });
-          const distant = streetInstances('woodland-tree-distant', geometryFor('woodland-tree-distant', () => treeGeometry('woodland', true)),
-            defaultMaterial(true), broadleaves, 'tree', true);
-          distant.userData.streetModel = 'woodland';
-          const levels = [...nearByForm.filter(Boolean), distant];
-          for (const mesh of levels) {
-            mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-            mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-            attach(mesh);
-          }
-          woodland = { trees: broadleaves, nearForTree: forms.map(form => nearByForm[form]), distant,
-            nearFlags: new Uint8Array(broadleaves.length), meshes: levels,
-            matrices: distant.instanceMatrix.array.slice(), colors: distant.instanceColor.array.slice() };
-        }
-        for (const variant of ['street','scrub','conifer','orchard']) {
+        for (const variant of ['scrub','orchard']) {
           for (const batch of treeBatches(trees.filter(tree => tree.variant === variant), cell.packet.bounds)) {
-            append('procedural-trees-' + variant, () => treeGeometry(variant), batch, 'tree',
-              variant === 'street' || variant === 'conifer',
+            append('procedural-trees-' + variant, () => treeGeometry(variant), batch, 'tree', false,
               () => treeGeometry(variant, true));
           }
         }
-      } else append('procedural-street-trees', treeGeometry, trees, 'tree');
-      for (const batch of treeBatches(ferns,cell.packet.bounds)) {
-        append('forest-ferns', () => treeGeometry('scrub',true), batch, 'fern', false);
-        loadLevels.push({near:meshes.at(-1),distant:null});
       }
       append('procedural-street-lamps', lampGeometry, lamps, 'lamp');
       for (const kind of ['hedge','bench','bin','bollard','bus_shelter','bus_stop','memorial','fence','wood_fence','stump','boulder','vine','soccer_goal','basket','swing']) {
@@ -409,9 +419,10 @@ export class StreetGreeneryView {
         ...meshes.flatMap(mesh => [mesh.instanceMatrix, mesh.instanceColor].filter(Boolean)),
       ]);
       const bytes = [...attributes].reduce((sum, attribute) => sum + attribute.array.byteLength, 0);
-      const woodlandBytes = woodland ? woodland.nearFlags.byteLength + woodland.matrices.byteLength + woodland.colors.byteLength : 0;
-      return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, loadLevels, woodland, lastLodUpdate: -Infinity,
-        stats: { bytes: bytes + woodlandBytes }, disposed: false };
+      const plantBytes = plants.reduce((sum, { bands, matrices, colors }) =>
+        sum + bands.byteLength + matrices.byteLength + (colors?.byteLength ?? 0), 0);
+      return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, loadLevels, plants, lastLodUpdate: -Infinity,
+        stats: { bytes: bytes + plantBytes }, disposed: false };
     } catch (error) {
       group.removeFromParent();
       for (const resource of resources) resource.dispose();
@@ -436,8 +447,8 @@ export class StreetGreeneryView {
     if (!entry) {
       entry = { model: null, waiting: new Set() };
       this.models.set(kind, entry);
-      const loading = kind === 'bench' ? loadStreetBench() : loadStreetFoliage(kind);
-      loading.then(model => {
+      const loading = loadStreetFoliage(kind,this.windTime);
+      entry.loading = loading.then(model => {
         if (this.models.get(kind) !== entry) {
           disposeStreetModel(model);
           return;
@@ -449,19 +460,46 @@ export class StreetGreeneryView {
     }
     if (entry.model) this.applyModel(mesh, entry.model);
     else entry.waiting?.add(mesh);
+    return entry.loading;
   }
 
-  compile(handle) {
+  loadFurniture() {
+    this.furnitureLoading??=loadStreetFurniture().then(assets=>{
+      if(!this.disposed)return (this.furniture=assets);
+      const released=new Set();
+      for(const model of assets.values())disposeStreetModel(model,released);
+    },()=>null);
+    return this.furnitureLoading;
+  }
+
+  async compile(handle, waitForAssets = false) {
     if (!handle || handle.disposed) return;
-    // A slow decorative download must never hold a cell or its neighbours in staging.
-    for (const mesh of handle.meshes) this.requestModel(mesh);
-    return this.view.renderer.compileAsync(handle.group, this.view.camera, this.view.scene);
+    const models = handle.meshes.map(mesh => [mesh, this.requestModel(mesh)]);
+    const vegetation = new Set(handle.plants.flatMap(plant => plant.levels));
+    const furniture = handle.meshes.filter(mesh=>mesh.userData.streetFurniture);
+    if(furniture.length){
+      const assets=await this.loadFurniture();
+      if(assets&&!handle.disposed)for(const mesh of furniture){
+        const model=assets.get(mesh.userData.streetFurniture);
+        if(model&&mesh.geometry!==model.geometry)this.applyModel(mesh,model);
+      }
+    }
+    await Promise.all(models.filter(([mesh]) => waitForAssets || vegetation.has(mesh)).map(([, loading]) => loading));
+    if (!handle.disposed) await this.view.renderer.compileAsync(handle.group, this.view.camera, this.view.scene);
   }
 
   warm(handle) {
     if (!handle) return;
     const warmed = new Set();
     for (const mesh of handle.meshes) if (!warmed.has(mesh.geometry)) {
+      const kind = mesh.userData.streetModel;
+      if (kind?.endsWith('-mesh') && !this.warmedModels.has(mesh.geometry)) {
+        const { renderer } = this.view;
+        for (const surface of [mesh.material].flat()) {
+          for (const map of [surface.normalMap, surface.roughnessMap, surface.aoMap]) if (map) renderer.initTexture(map);
+        }
+        this.warmedModels.add(mesh.geometry);
+      }
       this.view.warmMesh(mesh);
       warmed.add(mesh.geometry);
     }
@@ -479,20 +517,20 @@ export class StreetGreeneryView {
   }
 
   updateLod(handle, force = false) {
-    if (!handle || handle.disposed || (!handle.woodland && !handle.loadLevels.length)) return;
+    if (!handle || handle.disposed || (!handle.plants.length && !handle.loadLevels.length)) return;
     const now = performance.now();
     if (!force && now - handle.lastLodUpdate < CANOPY_LOD_UPDATE_MS) return;
     handle.lastLodUpdate = now;
     const camera = this.view.camera.getWorldPosition(this.localCamera);
     handle.group.worldToLocal(camera);
-    if (handle.woodland && updateWoodlandLod(handle.woodland, camera, force)) {
+    for (const plant of handle.plants) if (updatePlantLod(plant, camera, force)) {
       this.view.renderer.shadowMap.needsUpdate = true;
     }
     for (const { near, distant } of handle.loadLevels) {
       const { center, radius } = near.boundingSphere;
       const distance = camera.distanceTo(center) - radius;
       const threshold = near.visible ? CANOPY_LOD_OUT_METERS : CANOPY_LOD_IN_METERS;
-      const visible = distance < (distant ? threshold : 40);
+      const visible = distance < threshold;
       if (visible !== near.visible && near.castShadow) this.view.renderer.shadowMap.needsUpdate = true;
       near.visible = visible;
       if (distant) distant.visible = !near.visible;
@@ -500,12 +538,15 @@ export class StreetGreeneryView {
   }
 
   dispose() {
-    this.materials.get('woodland')?.userData.barkTexture?.dispose();
+    this.disposed=true;
     for (const resource of [...this.geometries.values(), ...this.materials.values()]) resource.dispose();
     for (const entry of this.models.values()) {
       entry.waiting?.clear();
       disposeStreetModel(entry.model);
     }
+    const released=new Set();
+    for(const model of this.furniture?.values()??[])disposeStreetModel(model,released);
+    this.furniture=null;
     this.models.clear();
     this.geometries.clear();
     this.materials.clear();

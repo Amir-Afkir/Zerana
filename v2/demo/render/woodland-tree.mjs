@@ -3,10 +3,12 @@ import { BufferGeometry, Color, Float32BufferAttribute, Vector3 } from 'three';
 const TURN = Math.PI * (3 - Math.sqrt(5));
 const HEIGHT_PER_RADIUS = 2.8;
 const SHAPES = [
-  { spread: 1, height: .52, lift: .34, lean: .09, skew: .89, bark: 0x766454, leaves: [0x557136, 0x819651] },
-  { spread: .77, height: .59, lift: .29, lean: -.07, skew: .94, bark: 0x898375, leaves: [0x526a40, 0x8ca260] },
-  { spread: .91, height: .48, lift: .36, lean: .17, skew: .75, bark: 0x756653, leaves: [0x5b6837, 0x96a15a] },
+  { spread: 1, height: .52, lift: .34, lean: .09, skew: .89, bark: 0x766454, leaves: [0xa7ac87, 0xe9eccd] },
+  { spread: .77, height: .59, lift: .29, lean: -.07, skew: .94, bark: 0x898375, leaves: [0xa0ae9b, 0xe4efda] },
+  { spread: .91, height: .48, lift: .36, lean: .17, skew: .75, bark: 0x756653, leaves: [0xadb28b, 0xf3edc5] },
 ];
+const SPRAY_OUTLINE=[[-.86,-.52],[-.50,-.92],[.38,-.88],[.89,-.48],[.94,.39],
+  [.44,.89],[-.44,.91],[-.91,.37],[0,0]];
 
 function randomSequence(seed) {
   return () => {
@@ -16,7 +18,7 @@ function randomSequence(seed) {
 }
 
 /** A fixed, instanced mesh. X/Z use the crown radius, Y uses the tree height. */
-export function woodlandTreeGeometry(form) {
+export function woodlandTreeGeometry(form, street=false) {
   const shape = SHAPES[form];
   const random = randomSequence(149 + form * 71);
   const positions = [], colors = [], indices = [];
@@ -74,37 +76,34 @@ export function woodlandTreeGeometry(form) {
     }
   }
 
-  // Small folded leaves face different directions within each cluster. The open
-  // spaces between them give the crown depth and let the branch structure show.
+  // Curved, intersecting sprays carry scanned leaves at distinct depths. Each
+  // spray follows its branch instead of turning to face the camera.
   function foliage(centre, width, count) {
     const phase = random() * Math.PI * 2;
-    for (let leaf = 0; leaf < count; leaf++) {
-      const azimuth = phase + leaf * TURN + jitter(.24);
-      const up = 2 * (leaf + .5) / count - 1;
-      const radius = Math.sqrt(1 - up * up) * (.40 + .6 * Math.cbrt(random()));
+    for (let spray = 0; spray < count; spray++) {
+      const azimuth = phase + spray * TURN + jitter(.24);
+      const up = 2 * (spray + .5) / count - 1;
+      const radius = Math.sqrt(1 - up * up) * (.32 + .55 * Math.cbrt(random()));
       const root = centre.clone().add(new Vector3(
-        Math.cos(azimuth) * radius * width, up * width * .42, Math.sin(azimuth) * radius * width,
+        Math.cos(azimuth) * radius * width, up * width * .39, Math.sin(azimuth) * radius * width,
       ));
-      const yaw = random() * Math.PI * 2, pitch = jitter(.78), roll = jitter(1.4);
+      const yaw = azimuth+jitter(.95), pitch = jitter(.73), roll = jitter(1.1);
       const along = new Vector3(Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), Math.sin(yaw) * Math.cos(pitch));
       const across = new Vector3(-Math.sin(yaw), 0, Math.cos(yaw)).applyAxisAngle(along, roll);
       const normal = new Vector3().crossVectors(along, across);
-      const length = (.071 + random() * .062) * (.65 + .35 * width / .3);
-      const halfWidth = length * (.32 + random() * .18);
-      const point = (forward, lateral, fold = 0) => {
-        const offset = along.clone().multiplyScalar(forward * length)
-          .addScaledVector(across, lateral * halfWidth).addScaledVector(normal, fold * halfWidth);
-        offset.y *= .43;
-        return offset.add(root);
-      };
-      tint.copy(shadowLeaf).lerp(sunLeaf, Math.min(1, .12 + random() * .57 + (root.y - .5) * .65));
+      const length = width*(.55+random()*.32);
+      const halfWidth = length*(.50+random()*.4);
+      const mirror = spray%2 ? -1 : 1;
+      tint.copy(shadowLeaf).lerp(sunLeaf, Math.min(1, .22 + random() * .55 + (root.y - .5) * .5));
       const start = positions.length / 3;
-      vertex(point(-.57, 0), tint, .82);
-      vertex(point(-.12, -1), tint, 1.06);
-      vertex(point(.61, .14), tint, 1.12);
-      vertex(point(.07, 1), tint, .88);
-      vertex(point(.09, 0, .38), tint, 1.01);
-      for (let edge = 0; edge < 4; edge++) indices.push(start + edge, start + (edge + 1) % 4, start + 4);
+      for (const [u,w] of SPRAY_OUTLINE) {
+        const offset=along.clone().multiplyScalar(u*length).addScaledVector(across,w*halfWidth)
+          .addScaledVector(normal,(.30-.36*w*w-.18*u*u)*halfWidth);
+        offset.y*=.44;
+        // The bottom-right tile is the trunk-free top view of the scanned crown.
+        vertex(offset.add(root),tint,.94+.08*u,(2.5+.495*mirror*w)/3,(.5+.495*u)/3,0);
+      }
+      for (let edge=0;edge<8;edge++)indices.push(start+edge,start+(edge+1)%8,start+8);
     }
   }
 
@@ -121,23 +120,23 @@ export function woodlandTreeGeometry(form) {
     const rank = index / 6;
     const angle = index * TURN + form * .77 + jitter(.37);
     const direction = new Vector3(Math.cos(angle), 0, Math.sin(angle) * shape.skew);
-    const length = shape.spread * (.49 + jitter(.105)) * (1 - .57 * rank ** 1.5);
-    const start = trunkAt(.25 + rank * .47 + jitter(.025));
-    const tip = start.clone().addScaledVector(direction, length).setY(shape.height + rank * shape.lift + jitter(.028));
+    const length = shape.spread * (street ? .92 : 1) * (.49 + jitter(.105)) * (1 - .57 * rank ** 1.5);
+    const start = trunkAt((street ? .35 : .25) + rank * (street ? .37 : .47) + jitter(.025));
+    const tip = start.clone().addScaledVector(direction, length).setY(shape.height + (street ? .05 : 0) + rank * shape.lift + jitter(.028));
     const elbow = start.clone().lerp(tip, .54).setY(start.y + (tip.y - start.y) * .31);
     const thickness = .046 * (1 - .62 * rank);
     limb([start, elbow, tip], [thickness, thickness * .60, .004], 6);
-    foliage(tip, .23 + .06 * (1 - rank), 48);
+    foliage(tip, .23 + .06 * (1 - rank), 8);
 
     for (const side of [-1, 1]) {
       const forkAngle = angle + side * (.68 + jitter(.21));
       const fork = elbow.clone().add(new Vector3(Math.cos(forkAngle) * (.15 + length * .35),
         .11 + jitter(.045), Math.sin(forkAngle) * (.19 + length * .28)));
       limb([elbow, fork], [thickness * .42, .004], 5);
-      foliage(fork, .20 + jitter(.034), 44);
+      foliage(fork, .20 + jitter(.034), 7);
     }
   }
-  foliage(trunkAt(.88), .27, 56);
+  foliage(trunkAt(.88), .27, 10);
 
   // Keep all variants inside predictable per-instance bounds without changing their silhouette ratios.
   let height = 0, radius = 0;
@@ -154,7 +153,7 @@ export function woodlandTreeGeometry(form) {
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
-  geometry.setAttribute('woodlandBarkUv', new Float32BufferAttribute(barkUvs, 2));
+  geometry.setAttribute('woodlandPlantUv', new Float32BufferAttribute(barkUvs, 2));
   geometry.setAttribute('woodlandBark', new Float32BufferAttribute(woody, 1));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();

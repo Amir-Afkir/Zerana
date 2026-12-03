@@ -26,6 +26,38 @@ test('older saves resume at their checkpoint without retired mission data', () =
   assert.deepEqual(loadSave(storage), { version: 1, introComplete: true, ...save, health: 100, inventory: starterInventory });
 });
 
+test('a defeated zombie stays defeated after saving and resuming', () => {
+  const storage = memoryStorage();
+  const zombie = { longitude: 1.94931, latitude: 47.932406, yaw: Math.PI, health: 0 };
+  assert.equal(writeSave({ ...save, zombie }, storage), true);
+  assert.deepEqual(loadSave(storage).zombie, zombie);
+  assert.equal(writeSave({ ...save, zombie: { ...zombie, health: -1 } }, storage), true);
+  assert.equal(loadSave(storage).zombie, undefined);
+});
+
+test('open doors and an indoor checkpoint are restored from the same save', () => {
+  const storage = memoryStorage();
+  const id = 'zerana-synthetic-district/v1/building-47';
+  const interior = {...checkpoint,interior:id};
+  assert.equal(writeSave({...save,checkpoint:interior,doors:[id,id,null,'\n']},storage),true);
+  assert.deepEqual(loadSave(storage).doors,[id]);
+  assert.deepEqual(loadSave(storage).checkpoint,interior);
+  assert.equal(writeSave({...save,checkpoint:interior,doors:[]},storage),true);
+  assert.equal(loadSave(storage).doors,undefined);
+  assert.equal(loadSave(storage).checkpoint.interior,id);
+});
+
+test('an upstairs checkpoint keeps its elevation with its building identity', () => {
+  const storage=memoryStorage();
+  const upstairs={...checkpoint,interior:'district/house-2',interiorHeight:5.82};
+  assert.equal(writeSave({...save,checkpoint:upstairs},storage),true);
+  assert.deepEqual(loadSave(storage).checkpoint,upstairs);
+  for (const invalid of [{...upstairs,interior:undefined},{...upstairs,interiorHeight:-4},{...upstairs,interiorHeight:1000}]) {
+    assert.equal(writeSave({...save,checkpoint:invalid},storage),true);
+    assert.equal(loadSave(storage).checkpoint.interiorHeight,undefined);
+  }
+});
+
 test('inventory saves quantities and equipped item and ignores invalid entries', () => {
   const storage = memoryStorage();
   assert.equal(writeSave({ ...save, inventory: { items: { radio: 1, bandage: 3, bat: -1, invalid: 9 }, equipped: 'bandage' } }, storage), true);

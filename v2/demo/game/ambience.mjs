@@ -9,9 +9,13 @@ const SCENES = Object.freeze({
   radio: { cutoff: 365, air: .023, hum: 55, drone: .004 },
   arrival: { cutoff: 470, air: .018, hum: 48, drone: .002 },
   outdoors: { cutoff: 580, air: .027, hum: 47, drone: .002 },
+  night: { cutoff: 280, air: .035, hum: 39, drone: .009 },
 });
 
 const CUES = Object.freeze({
+  scrape: { bursts: [{ duration:.26, cutoff:490, gain:.16, type:'bandpass' }] },
+  night: { tones:[{ duration:.57, frequency:[85,54], gain:.065, type:'triangle' }],
+    bursts:[{ delay:.17, duration:.42, cutoff:220, gain:.085 }] },
   wake: { tones: [
     { duration: .11, frequency: [658, 650], gain: .043 },
     { delay: .26, duration: .095, frequency: [656, 650], gain: .033 },

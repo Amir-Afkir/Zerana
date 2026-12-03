@@ -8,7 +8,9 @@ import { ecefToThreeLocal, threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { degrees, meters } from '../dist/geo/units.js';
 import { BUILDING_VERSION } from '../dist/generation/buildings/model.js';
 import { buildBuildingWallIndex } from '../dist/physics/building-walls.js';
+import { TriangleIndex } from '../dist/physics/geometry.js';
 import { TerrainPhysics } from '../dist/physics/terrain-physics.js';
+import { MetricPlayer } from '../dist/runtime/metric-player.js';
 
 const anchor = createGeoAnchor(geodeticDegrees(degrees(0), degrees(0), meters(0)));
 const terrain = {
@@ -70,4 +72,47 @@ test('a late building skips its walls when they would trap the player', () => {
   assert.equal(buildBuildingWallIndex(terrain,packet,foot,[2,.015,0]),null);
   assert.equal(buildBuildingWallIndex(terrain,withCourtyard,[3,.015,0])?.triangleCount,16);
   assert.throws(() => buildBuildingWallIndex({...terrain,sourceId:'other'},packet),/INVALID_BUILDING_WALLS/);
+});
+
+test('a building entry lets the player cross only when its moving leaf clears the threshold', () => {
+  const house = { ...building, id:'house', baseY:.03 };
+  const entries = new Map([[house.id,{edge:3,left:.35,right:.65,floor:.045,top:2.1,solids:[]}]]);
+  const world = new TerrainPhysics([terrain],anchor);
+  const walls = buildBuildingWallIndex(terrain,{...packet,buildings:[house]},[2,.06,0],foot,entries);
+  const index = points => new TriangleIndex(new Float32Array(points.flat()),new Uint16Array([0,1,2,0,2,3]));
+  const floor = index([[1,.045,-2],[1,.045,2],[5,.045,2],[5,.045,-2]]);
+  const closed = index([[1,.045,-.6],[1,.045,.6],[1,2.1,.6],[1,2.1,-.6]]);
+  const open = index([[1,.045,.6],[2.2,.045,.6],[2.2,2.1,.6],[1,2.1,.6]]);
+  const approach = {...capsule,foot:[0,.061,0]};
+  assert.ok(world.setBuildingWalls(terrain,walls));
+  assert.ok(world.setBuildingPortals(terrain,floor,closed));
+  assert.ok(world.move(approach,[3,0,0]).position[0] < .7);
+
+  assert.ok(world.setBuildingPortals(terrain,floor,open));
+  assert.equal(world.move(approach,[3,0,0]).position[0],3);
+  assert.ok(world.move({...approach,foot:[0,.061,1.3]},[3,0,0]).position[0] < .7);
+  assert.ok(world.move({...approach,foot:[0,.65,0]},[3,0,0]).position[0] < 1);
+  assert.ok(Math.abs(world.raycast([3,3,0],[0,-1,0],6).distance-2.955)<.00001);
+  assert.equal(world.move({...approach,foot:[2,.061,0]},[-2,0,0]).position[0],0);
+
+  const replacement = {...terrain};
+  world.syncPackets([replacement]);
+  assert.equal(world.raycast([3,3,0],[0,-1,0],6).distance,3);
+  assert.equal(world.setBuildingPortals(terrain,floor,closed),false);
+});
+
+test('a saved player can stand on the interior floor beneath a residential ceiling', () => {
+  const house = {...building,id:'home',baseY:.03};
+  const a=[1,2.545,-2], b=[1,2.545,2], c=[5,2.545,2], d=[5,2.545,-2];
+  const walls = buildBuildingWallIndex(terrain,{...packet,buildings:[house]},undefined,undefined,
+    new Map([[house.id,{edge:3,left:.38,right:.62,floor:.045,top:2.103,solids:[a,c,b,a,d,c]}]]));
+  const floor = new TriangleIndex(new Float32Array([1,.045,-2,1,.045,2,5,.045,2,5,.045,-2]),
+    new Uint16Array([0,1,2,0,2,3]));
+  const world = new TerrainPhysics([terrain],anchor);
+  world.setBuildingWalls(terrain,walls);
+  world.setBuildingPortals(terrain,floor,null);
+  const player = new MetricPlayer(threeLocalToEcef([3,.06,0],anchor),anchor,world);
+  assert.equal(player.state.grounded,true);
+  const [x,y,z] = ecefToThreeLocal(player.state.ecefPosition,anchor);
+  assert.ok(Math.hypot(x-3,y-.06,z)<.00001);
 });

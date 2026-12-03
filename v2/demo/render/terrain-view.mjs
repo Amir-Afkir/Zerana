@@ -9,7 +9,7 @@ import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { addSurfaceDetail, createSurfaceDetailTexture } from './surface-detail.mjs';
-import { districtPaving } from './district-paving.mjs';
+import { districtPaving, updateDistrictApproaches } from './district-paving.mjs';
 import { sportPaintUniforms } from './sport-paint.mjs';
 
 const MARKER_HEIGHT_METERS=1.8;
@@ -49,6 +49,7 @@ function imageryTexture(image) {
 
 const coverIds = Symbol('ground material ids');
 const courtMask = Symbol('ground sport ownership mask');
+const frontageMask = Symbol('district frontage mask');
 function coverIdTexture({materialIds,size}) {
   if(!materialIds)return null;
   const texture=new THREE.DataTexture(materialIds,size,size,THREE.RedFormat);
@@ -165,13 +166,19 @@ export class TerrainView{
     const groundColor=nearMakkah(u,v,4500)?0x9b8876:0x737850;
     const material=own(new THREE.MeshStandardMaterial({map:texture,color:texture?0xffffff:groundColor,roughness:1,metalness:0}));
     const district=!texture&&packet.sourceId==='synthetic-district-v1'?districtPaving(packet):null;
-    if(district?.paths)own(district.paths);
+    if(district?.paths)material[frontageMask]=own(district.paths);
     if(ids)material[coverIds]=own(ids);
     const courts=cover?.sportCourts ? sportPaintUniforms(cover.sportCourts,cover.size,own) : null;
     if(courts)material[courtMask]=courts.zeranaCourtMask.value;
     return addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,ids,this.scans,courts);
   }
   makePhotoMaterial(texture){return new THREE.MeshBasicMaterial({map:texture,fog:false,toneMapped:false});}
+  paintDistrictFrontage(cell,building){
+    const texture=cell?.groundMaterial[frontageMask];
+    if(!texture||this.findCell(cell.packet.id)!==cell)return;
+    updateDistrictApproaches(texture,cell.packet,building?.approaches??[],building?.renderedBuildings??[]);
+    this.renderer.initTexture(texture);
+  }
   /** Prepare the actual material variant before any visibility switch. */
   compileCell(id){
     const cell=this.findCell(id);if(!cell)throw new Error('MISSING_RENDER_CELL');
@@ -243,7 +250,7 @@ export class TerrainView{
     this.applyCellMaterial(cell);this.releaseMaterial(cell,previous);
   }
   releaseMaterial(cell,material){
-    for(const resource of [material,material.map,material[coverIds],material[courtMask]])if(resource&&cell.resources.delete(resource)){
+    for(const resource of [material,material.map,material[coverIds],material[courtMask],material[frontageMask]])if(resource&&cell.resources.delete(resource)){
       this.resources.delete(resource);resource.dispose();
     }
   }
@@ -391,7 +398,7 @@ export class TerrainView{
     if(this.controls.enabled)this.controls.update();this.scene.updateMatrixWorld(true);
   }
   render(){
-    if(this.disposed)return;
+    if(this.disposed||this.deferRender)return;
     if(this.aerialDepth||this.camera.near!==.05)this.updateCameraDepth();
     if(!this.photoReference){this.renderer.render(this.scene,this.camera);return;}
     const hidden=[];
