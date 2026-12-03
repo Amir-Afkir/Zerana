@@ -593,6 +593,7 @@ try{
     void build({quickStart:true,hydroFallbackHttp:httpUsed,hydroFallbackLimit:httpLimit});
   });
   streamSession.sceneryResident=()=>[...(window.__ZERANA_SCENERY_DEBUG__?.loadedKeys??[]),...pendingScenery.keys()];
+  streamSession.preparingView=()=>gameMode&&!gameWorldReady;
   const playerFrame=view.onFrame;
   view.onFrame=dt=>{
     playerFrame(dt);streamSession.followPlayerWindow();
@@ -677,7 +678,8 @@ try{
       (pendingRelief.size||pendingScenery.size)&&performance.now()<deadline&&performance.now()>=nextHorizonInstall){
       stageScenery();
       const speed=playerSession.player?.state.velocityEcefMetersPerSecond;
-      nextHorizonInstall=performance.now()+(speed&&Math.hypot(...speed)>.25?160:65);
+      const interval=gameMode&&!gameWorldReady?0:speed&&Math.hypot(...speed)>.25?160:65;
+      nextHorizonInstall=performance.now()+interval;
     }
     if(districtLoading&&!busy){
       if(streamSession.error||roadSession.surfaceLayer.error||details.failedCells){
@@ -880,6 +882,7 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
       if(frame!==undefined)cancelAnimationFrame(frame);
       clearTimeout(timer);
       waitSignal.removeEventListener('abort',cancel);
+      if(gameLaunch===launch)view.prepareReflections=false;
     }
     function cancel(){ clean(); reject(waitSignal.reason); }
     function finish(timedOut){
@@ -915,10 +918,10 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
           reason='checkpoint-reseated';
         }
         const districtPending=districtScenery&&!districtScenery.ready&&!districtScenery.failed.size;
-        // Let the first terrain, water and canopy shaders draw under the
-        // loading screen when the real scenery is already being prepared.
-        const realSceneryPending=streamSession.config?.sceneryPreview&&horizon&&!view.photoReference&&
-          horizon.scenery.size<SCENERY_VISIBLE_SECTORS&&(pendingScenery.size||streamSession.pool?.sceneryPending);
+        // Consume packets already on the way while the initial window owns
+        // the worker and the loading screen still covers the first draws.
+        const realSceneryPending=streamSession.config?.sceneryPreview&&!view.photoReference&&
+          (pendingRelief.size||pendingScenery.size||streamSession.pool?.sceneryPending);
         if(!reason&&(districtPending||realSceneryPending)){
           sceneryDeadline??=performance.now()+1600;
           if(performance.now()<sceneryDeadline)reason='distant-district';
@@ -932,17 +935,22 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
     function sample(){
       if(waitSignal.aborted){cancel();return;}
       inspect();
-      if(reason || document.hidden){
+      const optionalScenery=reason==='distant-district'||reason==='nearby-landmark';
+      if(document.hidden||(reason&&!optionalScenery)){
         view.deferRender=true;
         settledFrames=0;
       }else if(view.deferRender){
         view.deferRender=false;
+      }else if(reason||!view.reflectionsReady){
+        settledFrames=0;
       }else settledFrames++;
       if(settledFrames>=2){finish(false);return;}
       if(reason?.endsWith('-unavailable')){finish(false);return;}
       frame = requestAnimationFrame(sample);
     }
     if(waitSignal.aborted){cancel();return;}
+    view.prepareReflections=true;
+    view.reflectionsReady=false;
     waitSignal.addEventListener('abort',cancel,{once:true});
     timer = setTimeout(()=>{
       if(waitSignal.aborted){cancel();return;}

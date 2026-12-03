@@ -169,17 +169,19 @@ export class WaterReflections {
     }
     return wanted;
   }
-  update(view,now=performance.now()){
-    if(this.failed)return;
+  /** While the loading screen owns the view, prime each visible level once.
+   * Capture at most one level per rendered frame in both modes. */
+  update(view,now=performance.now(),preparing=false){
+    if(this.failed)return true;
     if(view.world!==this.world){this.world=view.world;this.reset();}
     if(!view.world||!view.atmosphereLighting||view.aerialDepth&&view.controls?.enabled){
       this.reset();
-      return;
+      return true;
     }
     for(const slot of this.slots){
       if(Number.isFinite(slot.last))slot.plane.value.z=.95*THREE.MathUtils.smoothstep(now-slot.first,-36,150);
     }
-    if(now<this.nextCapture)return;
+    if(!preparing&&now<this.nextCapture)return true;
     this.nextCapture=now+REFLECTION_INTERVAL;
     const {scene,camera,renderer}=view;
     camera.updateMatrixWorld();
@@ -199,14 +201,14 @@ export class WaterReflections {
       assigned.add(slot);
     }
     const direction=camera.getWorldDirection(new THREE.Vector3());
-    const entry=[...matched].filter(([,slot])=>now-slot.last>=220||
+    const entry=[...matched].filter(([,slot])=>preparing?!Number.isFinite(slot.last):now-slot.last>=220||
       slot.eye.distanceToSquared(eye)>.13**2||slot.direction.dot(direction)<.9996)
       .sort((a,b)=>a[1].last-b[1].last)[0];
-    if(!entry)return;
+    if(!entry)return true;
     const [level,slot]=entry;
     const started=performance.now();
     const matrix=mirrorCamera(camera,this.mirror,level.height);
-    if(!matrix||renderer.getRenderTarget())return;
+    if(!matrix||renderer.getRenderTarget())return true;
     const size=renderer.getDrawingBufferSize(this.size);
     const height=Math.max(1,Math.floor(Math.min(RESOLUTION,size.y,size.x/camera.aspect)));
     const width=Math.max(1,Math.floor(height*camera.aspect));
@@ -220,7 +222,7 @@ export class WaterReflections {
     catch(error){
       this.failed=true;this.reset();
       console.warn('Reflets locaux indisponibles',error);
-      return;
+      return true;
     }
     slot.sampler.value=slot.texture;
     slot.matrix.value.copy(matrix);
@@ -235,6 +237,7 @@ export class WaterReflections {
     this.peakCpuMs=Math.max(this.peakCpuMs,this.cpuMs);
     // Let streaming and the main view use the following frames on busy devices.
     this.nextCapture=now+Math.max(REFLECTION_INTERVAL,Math.min(280,this.cpuMs*12));
+    return !preparing||[...matched.values()].every(slot=>Number.isFinite(slot.last));
   }
   capture(renderer,scene,cells,texture,eye){
     const hidden=[];

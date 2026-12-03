@@ -25,6 +25,8 @@ export interface PlayerGeoState {
   readonly collisionLimited: boolean;
 }
 export interface PlayerInput {readonly forward:number;readonly right:number;readonly sprint:boolean;readonly jump:boolean;}
+interface BodyPose {footEcef:EcefPosition;foot:Vec3;up:Vec3;forward:Vec3;}
+interface CameraPose extends BodyPose {eye:Vec3;target:Vec3;eyeEcef:EcefPosition;}
 const IDLE: PlayerInput=Object.freeze({forward:0,right:0,sprint:false,jump:false});
 const localVector=(global: Vec3,frame: GeoAnchor): Vec3=>enuToThree(rotate(frame.ecefToEnu,global));
 const globalVector=(local: Vec3,frame: GeoAnchor): Vec3=>rotate(transpose(frame.ecefToEnu),threeToEnu(local));
@@ -137,15 +139,25 @@ export class MetricPlayer {
     this.physics.rebase(next);this.frame=next;
     // ECEF positions, velocity, heading and interpolation history are deliberately untouched.
   }
-  renderPose(alpha:number): {footEcef:EcefPosition;foot:Vec3;up:Vec3;forward:Vec3;eye:Vec3;target:Vec3;eyeEcef:EcefPosition}{
+  private renderBodyPose(alpha:number): BodyPose {
     if(!Number.isFinite(alpha)||alpha<0||alpha>1) throw new RangeError('Invalid interpolation alpha');
     const footEcef=lerpEcef(this.previous,this.current.ecefPosition,alpha),foot=ecefToThreeLocal(footEcef,this.frame);
-    const {up,forward}=this.basis(footEcef,this.current.headingRad),pitch=this.current.pitchRad;
+    const {up,forward}=this.basis(footEcef,this.current.headingRad);
+    return {footEcef,foot,up,forward};
+  }
+  renderFirstPersonPose(alpha:number): CameraPose {
+    const body=this.renderBodyPose(alpha),{foot,up,forward}=body,pitch=this.current.pitchRad;
+    const eye=add(foot,scale(up,PLAYER.heightMeters-.16));
+    const target=add(add(scale(forward,Math.cos(pitch)),scale(up,-Math.sin(pitch))),eye);
+    return {...body,eye,target,eyeEcef:threeLocalToEcef(eye,this.frame)};
+  }
+  renderPose(alpha:number): CameraPose {
+    const body=this.renderBodyPose(alpha),{foot,up,forward}=body,pitch=this.current.pitchRad;
     const target=add(foot,scale(up,PLAYER.cameraTargetHeightMeters));
     const offset=add(scale(forward,-PLAYER.cameraDistanceMeters*Math.cos(pitch)),scale(up,PLAYER.cameraDistanceMeters*Math.sin(pitch)));
     const radius=PLAYER.cameraRadiusMeters;
     const camera=this.physics.move({foot:sub(target,scale(up,radius)),up,height:radius*2,radius},offset);
     const eye=add(camera.position,scale(up,radius));
-    return {footEcef,foot,up,forward,eye,target,eyeEcef:threeLocalToEcef(eye,this.frame)};
+    return {...body,eye,target,eyeEcef:threeLocalToEcef(eye,this.frame)};
   }
 }

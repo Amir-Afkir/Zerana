@@ -50,7 +50,8 @@ test('water reflections hide water and sky only during the mirrored draw and res
  const camera=new THREE.PerspectiveCamera(50,1.67,.05,20000);
  camera.position.set(1,2,0);camera.lookAt(0,1.25,-8);
  const shadowMap={autoUpdate:true,needsUpdate:true},background=scene.background;
- let alpha=1,draws=0,copies=0,scissorTest=false;
+ let alpha=1,copies=0,scissorTest=false;
+ const draws=[];
  const area=new THREE.Vector4(0,0,1240,750),viewport=area.clone(),scissor=area.clone();
  const setArea=(area,args)=>args.length===1?area.copy(args[0]):area.set(...args);
  const renderer={shadowMap,info:{render:{calls:1}},getRenderTarget:()=>null,
@@ -60,29 +61,36 @@ test('water reflections hide water and sky only during the mirrored draw and res
   getScissorTest:()=>scissorTest,setScissorTest:value=>{scissorTest=value;},
   getClearAlpha:()=>alpha,setClearAlpha:value=>{alpha=value;},clear(){},render(reflectedScene,mirror){
    assert.equal(reflectedScene,scene);
-   assert.equal(mirror.position.y,-2);
    assert.equal(shadowMap.needsUpdate,false);
    assert.equal(scene.background,null);
    assert.equal(alpha,0);
    assert.ok(scissorTest&&viewport.z<area.z&&viewport.w<area.w);
    assert.equal(sky.visible,false);assert.equal(lake.visible,false);
-   draws++;
+   draws.push(mirror.position.y);
   },copyFramebufferToTexture(texture){assert.ok(texture.isFramebufferTexture);copies++;}};
  const frame={camera,scene,renderer,world:{},atmosphereLighting:{},cellViews:[{root}]};
  const reflections=new WaterReflections();
+ const startup=new WaterReflections();
  try{
   reflections.update(frame,100);
   reflections.update(frame,101);
-  assert.equal(draws,1);
+  assert.deepEqual(draws,[-2]);
   assert.equal(copies,1);
   assert.equal(reflections.report().levels.length,1);
+  startup.candidates=()=>[{height:0},{height:-1}];
+  assert.equal(startup.update(frame,200,true),false);
+  assert.equal(startup.update(frame,201,true),true);
+  assert.equal(startup.update(frame,202,true),true);
+  assert.deepEqual(startup.report().levels,[0,-1]);
+  assert.deepEqual(draws,[-2,-2,-4]);
+  assert.equal(copies,3);
   assert.equal(scene.background,background);
   assert.equal(alpha,1);
   assert.equal(scissorTest,false);
   assert.ok(viewport.equals(area)&&scissor.equals(area));
   assert.equal(shadowMap.needsUpdate,true);
   assert.ok(lake.visible&&sky.visible);
- }finally{reflections.dispose();lake.geometry.dispose();lake.material.dispose();}
+ }finally{reflections.dispose();startup.dispose();lake.geometry.dispose();lake.material.dispose();}
 });
 
 test('water Earcut triangulates the original polygon and island without filling its hole',()=>{

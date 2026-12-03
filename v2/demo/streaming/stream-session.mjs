@@ -353,12 +353,15 @@ export class StreamSession {
   }
   nextTerrainJob(){
     const {plan,config,scheduler,warmHydroRegion,player}=this;
-    if(!config.hydro||!config.completeVisuals||!this.sliding||!this.waiting||!warmHydroRegion)return scheduler.next(this.now);
+    const preparing=config.hydro&&config.completeVisuals&&this.sliding&&this.preparingView?.();
+    const eligible=preparing?candidate=>plan.activeKeys.has(candidate.key):undefined;
+    if(!config.hydro||!config.completeVisuals||!this.sliding||!this.waiting||!warmHydroRegion)
+      return scheduler.next(this.now,undefined,eligible);
     // The full view appears atomically. Finish the active cells using the
     // worker's current relief recipe before moving to the next source sector.
     // A moving player still needs higher-priority collision support first.
     return scheduler.next(this.now,(candidate,nearest)=>plan.activeKeys.has(candidate.key)&&
-      (!player.active||candidate.priority===nearest.priority)&&hydroSourceRegion(candidate.id).key===warmHydroRegion);
+      (!player.active||candidate.priority===nearest.priority)&&hydroSourceRegion(candidate.id).key===warmHydroRegion,eligible);
   }
   measureStage(stage,ms){
     if(stage==='imagery'||stage.endsWith('upload'))this.didGpuWork=true;

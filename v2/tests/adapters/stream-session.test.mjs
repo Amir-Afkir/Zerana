@@ -85,8 +85,18 @@ test('hydro batches the active startup window by sector and keeps collision prio
     });
   }
   const startup=session(false);
-  assert.equal(startup.nextTerrainJob().ticket.key,outer.key);
-  assert.equal(startup.nextTerrainJob().ticket.key,inner.key);
+  let preparing=true;
+  startup.preparingView=()=>preparing;
+  for(const key of [outer.key,inner.key]){
+    const {ticket}=startup.nextTerrainJob();
+    assert.equal(ticket.key,key);
+    assert.equal(startup.scheduler.complete(ticket,{},1),true);
+    startup.scheduler.installed(ticket);
+  }
+  startup.waiting=false;
+  assert.equal(startup.nextTerrainJob(),null);
+  preparing=false;
+  assert.equal(startup.nextTerrainJob().ticket.key,upcoming.key);
   assert.equal(session(true).nextTerrainJob().ticket.key,inner.key);
   assert.equal(session(false,false).nextTerrainJob().ticket.key,inner.key);
 });

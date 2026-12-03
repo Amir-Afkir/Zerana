@@ -67,6 +67,7 @@ export class TerrainView{
     this.canopies=new WoodlandCanopyAtlases();
     this.surfaceDetail=createSurfaceDetailTexture(this.renderer.capabilities.getMaxAnisotropy());
     this.waterReflections=new WaterReflections();
+    this.reflectionsReady=true;
     this.renderer.domElement.setAttribute('aria-label','Terrain 3D');
     container.appendChild(this.renderer.domElement);
     this.controls=new OrbitControls(this.camera,this.renderer.domElement);this.controls.enableDamping=true;
@@ -420,9 +421,10 @@ export class TerrainView{
     if(this.disposed||this.deferRender)return;
     if(this.aerialDepth||this.camera.near!==.05)this.updateCameraDepth();
     if(!this.photoReference){
-      this.waterReflections.update(this);
+      this.reflectionsReady=this.waterReflections.update(this,undefined,this.prepareReflections);
       this.renderer.render(this.scene,this.camera);return;
     }
+    this.reflectionsReady=true;
     const hidden=[];
     for(const cell of this.cellViews)if(cell.root.visible&&cell.photoMaterial){
       for(const child of cell.root.children)if(child.visible&&child!==cell.mesh&&child!==cell.edge&&child!==cell.wire&&

@@ -183,6 +183,23 @@ test('fixed clock clamps background gaps, pause discards backlog',()=>{
   clock.advance(.005,()=>{});clock.reset();assert.equal(clock.advance(.005,()=>{}),.3);
   assert.throws(()=>clock.advance(NaN,()=>{}));assert.throws(()=>clock.advance(-1,()=>{}));
 });
+test('first-person camera interpolates at eye height without sweeping the third-person camera',()=>{
+  const {player,physics}=setup();
+  player.step(1/60,{...idle,right:1});
+  player.look(.6,.15,true);
+  let sweeps=0;
+  const move=physics.move.bind(physics);
+  physics.move=(...args)=>{sweeps++;return move(...args);};
+  const pose=player.renderFirstPersonPose(.4);
+  assert.equal(sweeps,0);
+  assert(Math.abs(distance(pose.foot,pose.eye)-(PLAYER.heightMeters-.16))<1e-10);
+  const direction=pose.target.map((component,i)=>component-pose.eye[i]);
+  const pitchComponent=direction.reduce((sum,value,i)=>sum+value*pose.up[i],0);
+  assert(Math.abs(pitchComponent+Math.sin(player.state.pitchRad))<1e-10);
+  const thirdPerson=player.renderPose(.4);
+  assert.deepEqual(pose.footEcef,thirdPerson.footEcef);
+  assert.equal(sweeps,1);
+});
 test('500 frame changes preserve ECEF state, interpolated feet, camera and colliders',()=>{
   const {player,physics}=setup();player.step(1/60,{...idle,right:1});
   const state=player.state,pose=player.renderPose(.4),count=physics.triangleCount;

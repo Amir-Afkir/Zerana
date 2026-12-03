@@ -254,18 +254,12 @@ export class PlayerSession {
     this.root.matrixWorldNeedsUpdate = true;
   }
   draw(alpha) {
-    const pose = this.player.renderPose(alpha); this.drawBody(pose);
+    const pose = this.firstPerson ? this.player.renderFirstPersonPose(alpha) : this.player.renderPose(alpha);
+    this.drawBody(pose);
     const { camera, controls } = this.view;
     camera.up.fromArray(pose.up);
-    if (this.firstPerson) {
-      const pitch = this.player.state.pitchRad;
-      camera.position.fromArray(pose.foot).addScaledVector(camera.up, PLAYER.heightMeters - 0.16);
-      controls.target.fromArray(pose.forward).multiplyScalar(Math.cos(pitch))
-        .addScaledVector(camera.up, -Math.sin(pitch)).add(camera.position);
-    } else {
-      camera.position.fromArray(pose.eye);
-      controls.target.fromArray(pose.target);
-    }
+    camera.position.fromArray(pose.eye);
+    controls.target.fromArray(pose.target);
     camera.lookAt(controls.target);
     this.view.camera.updateMatrixWorld(true); this.lastPose = pose;
   }
