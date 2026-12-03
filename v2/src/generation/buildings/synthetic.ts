@@ -59,13 +59,22 @@ export function syntheticDistrictStreetStart(position: GeodeticPosition): Geodet
   return geodeticRadians(p.longitudeRad, p.latitudeRad, position.ellipsoidHeightMeters);
 }
 
-/** One deterministic grid everywhere. A feature is owned by the cell
- * containing its centre, with stable size and palette across cell levels. */
-export function syntheticBuildingFootprints(id: WorldCellId): readonly BuildingFootprint[] {
+interface DistrictLot {
+  readonly key: string;
+  readonly vacant: boolean;
+  readonly corner: boolean;
+  readonly primary: boolean;
+  readonly southSide: boolean;
+  readonly seed: number;
+  readonly outer: BuildingFootprint['outer'];
+}
+
+/** Buildings and gardens share a parcel plan with one owner per centre. */
+function districtLots(id: WorldCellId): DistrictLot[] {
   if (id.level < 17) return [];
   const cell = period / 2 ** id.level;
   const x0 = id.x * cell, x1 = (id.x + 1) * cell, y0 = id.y * cell, y1 = (id.y + 1) * cell;
-  const out: BuildingFootprint[] = [];
+  const out: DistrictLot[] = [];
   for (let y = Math.floor(y0 / step) * step; y < y1; y += step) {
     const [east, south] = metricAt([(id.x + .5) / 2 ** id.level, (y + step / 2) / period]);
     const eastPerUnit = east / period, southPerUnit = south / period;
@@ -84,27 +93,34 @@ export function syntheticBuildingFootprints(id: WorldCellId): readonly BuildingF
           const stable = `${x / step}/${y / step}/${southSide ? 1 : 0}/${slot}`;
           const key = `zerana-synthetic-district/v1/${stable}`;
           const seed = buildingSeed(key);
-          // Leave occasional openings for gardens and entrances to each block.
-          if (seed % 13 === 0) continue;
           const w = lot * (.72 + .17 * ((seed >>> 8) % 11) / 10);
           const d = depth * (.65 + .32 * ((seed >>> 12) % 11) / 10);
           const a = left + slot * lot + (lot - w) / 2;
           const b = a + w;
           const c = southSide ? front - d : front, e = c + d;
           if ((a + b) / 2 < x0 || (a + b) / 2 >= x1 || (c + e) / 2 < y0 || (c + e) / 2 >= y1) continue;
-          const corner = slot === 0 || slot === slots - 1;
-          const retail = corner && (axis % arterialStep === 0 || seed % 3 === 0);
-          const levels = 2 + ((seed >>> 16) % (corner ? 3 : 2));
-          out.push({
-            id: key, sourceKey: 'zerana-synthetic-district/v1',
-            kind: retail ? 'commercial' : 'residential', use: retail ? 'mixed' : 'residential',
-            typology: retail || levels >= 3 ? 'apartment' : 'terraced', groundFloorUse: retail ? 'retail' : 'residential',
-            outer: [[a / period,c / period], [b / period,c / period], [b / period,e / period], [a / period,e / period]],
-            holes: [], heightMeters: null, levels, entryEdge: southSide ? 2 : 0,
-          });
+          out.push({ key,seed,vacant:seed%13===0,corner:slot===0||slot===slots-1,primary:axis%arterialStep===0,southSide,
+            outer:[[a/period,c/period],[b/period,c/period],[b/period,e/period],[a/period,e/period]] });
         }
       }
     }
   }
   return out;
+}
+
+export function syntheticBuildingFootprints(id: WorldCellId): readonly BuildingFootprint[] {
+  return districtLots(id).filter(lot=>!lot.vacant).map(({key,seed,corner,primary,southSide,outer})=>{
+    const retail=corner&&(primary||seed%3===0);
+    const levels=2+(seed>>>16)%(corner?3:2);
+    return {
+      id:key,sourceKey:'zerana-synthetic-district/v1',
+      kind:retail?'commercial':'residential',use:retail?'mixed':'residential',
+      typology:retail||levels>=3?'apartment':'terraced',groundFloorUse:retail?'retail':'residential',
+      outer,holes:[],heightMeters:null,levels,entryEdge:southSide?2:0,
+    };
+  });
+}
+
+export function syntheticDistrictGardens(id: WorldCellId): readonly DistrictLot[] {
+  return districtLots(id).filter(lot=>lot.vacant);
 }

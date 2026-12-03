@@ -115,6 +115,23 @@ test('district is a metric walkable lattice and resolves into two regional palet
   }
 });
 
+test('synthetic roof variety preserves the wall heights and entrances of existing homes', () => {
+  const centre=scheme.getCellAt(geo(1.949214,47.932406),19);
+  const results=[centre,...scheme.getNeighbors(centre)].flatMap(id=>{
+    const t=terrain(id);
+    const footprints=syntheticBuildingFootprints(id);
+    const prior=buildBuildingPacket(t,footprints.map(footprint=>({...footprint,sourceKey:'fixture-v1'})),source);
+    const current=buildBuildingPacket(t,footprints,source);
+    assert.deepEqual(current.buildings.map(b=>[b.id,b.height,b.baseY,b.floors,b.entryEdge,b.outer]),
+      prior.buildings.map(b=>[b.id,b.height,b.baseY,b.floors,b.entryEdge,b.outer]));
+    return current.buildings;
+  });
+  assert.ok(new Set(results.map(b=>b.roofStyle)).size>=3);
+  assert.ok(results.some(b=>b.roofDirectionDegrees===90));
+  assert.ok(results.some(b=>b.wallMaterial==='plaster'));
+  assert.ok(results.some(b=>b.wallMaterial==='stone'));
+});
+
 test('a mapped building crossing a WorldCell edge has one owner and preserves its measured height', () => {
   const id=scheme.getCellAt(geo(2.35,48.86),19), n=2**id.level;
   const t=terrain(id), next=terrain(cellId(id.level,id.x+1,id.y));

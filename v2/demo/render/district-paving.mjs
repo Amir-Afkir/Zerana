@@ -65,7 +65,7 @@ export function districtApproach(packet, {center,outward,garage}) {
 }
 
 /** Paint to the threshold that was actually built, including corner garages. */
-export function updateDistrictApproaches(texture,packet,approaches,buildings=[],walls=[]) {
+export function updateDistrictApproaches(texture,packet,approaches,buildings=[],walls=[],trees=[]) {
   const size=texture.image.width,data=texture.image.data;
   const scale=2**packet.id.level,west=packet.id.x/scale,north=packet.id.y/scale;
   data.fill(0);
@@ -98,14 +98,13 @@ export function updateDistrictApproaches(texture,packet,approaches,buildings=[],
   const paintContact=(a,b,radius,channel)=>{
       const [ax,ay]=pixels(a),[bx,by]=pixels(b),radius2=radius*radius;
       const dx=bx-ax,dy=by-ay,length2=dx*dx+dy*dy;
-      if(length2<.001)return;
       const left=Math.max(0,Math.floor((Math.min(ax,bx)-radius)/pixelX));
       const right=Math.min(size,Math.ceil((Math.max(ax,bx)+radius)/pixelX));
       const bottom=Math.max(0,Math.floor((Math.min(ay,by)-radius)/pixelY));
       const top=Math.min(size,Math.ceil((Math.max(ay,by)+radius)/pixelY));
       for(let y=bottom;y<top;y++)for(let x=left;x<right;x++){
         const px=(x+.5)*pixelX-ax,py=(y+.5)*pixelY-ay;
-        const t=Math.max(0,Math.min(1,(px*dx+py*dy)/length2));
+        const t=length2>.001 ? Math.max(0,Math.min(1,(px*dx+py*dy)/length2)) : 0;
         const distance=(px-t*dx)**2+(py-t*dy)**2;
         if(distance>=radius2)continue;
         const value=Math.round(255*(1-distance/radius2)**2);
@@ -118,6 +117,11 @@ export function updateDistrictApproaches(texture,packet,approaches,buildings=[],
   for(const {line,bed} of walls){
     paintContact(...line,.78,2);
     if(bed)paintContact(...bed,.76,3);
+  }
+  for(const {position,radiusMeters,variant} of trees) {
+    if(!['woodland','conifer','orchard'].includes(variant)) continue;
+    paintContact(position,position,radiusMeters*.75,2);
+    paintContact(position,position,Math.min(1.7,radiusMeters*.55),3);
   }
   texture.needsUpdate=true;
 }

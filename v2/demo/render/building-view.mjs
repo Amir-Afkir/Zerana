@@ -706,6 +706,35 @@ function mixPoint(a, b, t) {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
+function dormer(data, eave, ridge, palette) {
+  const [a,b]=eave;
+  const length=Math.hypot(b[0]-a[0],b[2]-a[2]);
+  const dx=(b[0]-a[0])/length,dz=(b[2]-a[2])/length;
+  const along=.38+((palette.seed>>>8)%23)*.01;
+  const low=mixPoint(a,b,along),high=mixPoint(...ridge,along);
+  const front=mixPoint(low,high,.38);
+  const width=1.05,depth=Math.min(1.04,Math.hypot(high[0]-low[0],high[2]-low[2])*.34);
+  const edge={a:[front[0]-dx*width*.5,front[1],front[2]-dz*width*.5],dx,dz};
+  const bottom=front[1]-.12, head=front[1]+.66;
+  const backY=front[1]+(high[1]-low[1])*.34;
+  const frontLeft=wallPoint(edge,0,head), frontRight=wallPoint(edge,width,head);
+  const frontPeak=wallPoint(edge,width*.5,head+.30);
+  const backLeft=wallPoint(edge,0,backY-.035,-depth),backRight=wallPoint(edge,width,backY-.035,-depth);
+  const backPeak=wallPoint(edge,width*.5,backY+.06,-depth);
+  for(const [from,to] of [[0,.22],[.83,width]])wall(data,edge,from,to,bottom,head,palette.trim,0,FINISH.plaster);
+  wall(data,edge,.22,.83,bottom,bottom+.22,palette.trim,0,FINISH.plaster);
+  wall(data,edge,.22,.83,head-.11,head,palette.trim,0,FINISH.plaster);
+  wall(data,edge,.22,.83,bottom+.22,head-.11,palette.glass,-.026,FINISH.curtainedGlass);
+  wall(data,edge,.51,.55,bottom+.20,head-.10,palette.frame,0,FINISH.wood);
+  data.polygon([frontLeft,frontPeak,frontRight],palette.trim,FINISH.plaster);
+  data.polygon([wallPoint(edge,0,bottom),backLeft,frontLeft],palette.reveal,FINISH.plaster);
+  data.polygon([wallPoint(edge,width,bottom),frontRight,backRight],palette.reveal,FINISH.plaster);
+  data.top(frontLeft,frontPeak,backPeak,palette.roof,palette.roofFinish);
+  data.top(frontLeft,backPeak,backLeft,palette.roof,palette.roofFinish);
+  data.top(frontPeak,frontRight,backRight,palette.roofSide,palette.roofFinish);
+  data.top(frontPeak,backRight,backPeak,palette.roofSide,palette.roofFinish);
+}
+
 function buildPitchedRoof(data, building, y, palette) {
   const { outer, holes, roofStyle, roofHeight } = building;
   if (holes.length || roofHeight < 0.12 || !['gable','hip','pyramid','mansard'].includes(roofStyle)) return false;
@@ -740,6 +769,14 @@ function buildPitchedRoof(data, building, y, palette) {
   data.top(a,q,p,palette.roof,finish);
   data.top(c,d,p,palette.roofSide,finish);
   data.top(c,p,q,palette.roofSide,finish);
+  if (palette.domestic && building.sourceKey?.startsWith('zerana-synthetic-district/') &&
+      roofStyle==='gable' && frame.span>5.5 && frame.ridgeLength>5.8 && roofHeight>1.55 && palette.seed%3===0) {
+    const from=outer[building.entryEdge],to=outer[(building.entryEdge+1)%outer.length];
+    const face=mixPoint(from,to,.5),near=mixPoint(a,b,.5),far=mixPoint(c,d,.5);
+    const distance=point=>Math.hypot(point[0]-face[0],point[2]-face[2]);
+    if(distance(near)<=distance(far))dormer(data,[a,b],[p,q],palette);
+    else dormer(data,[c,d],[q,p],palette);
+  }
   if (['gable','hip'].includes(roofStyle) && palette.domestic && facadeStyle(building)===FACADE_STYLES.house &&
       frame.span>4 && frame.ridgeLength>5 && roofHeight>1 && palette.seed%3!==1) {
     // A chimney on the long roof slope, partially embedded under its flashing.

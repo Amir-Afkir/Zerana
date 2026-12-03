@@ -1,4 +1,4 @@
-import { DISTRICT_GRID } from '../buildings/synthetic.js';
+import { DISTRICT_GRID, syntheticDistrictGardens } from '../buildings/synthetic.js';
 import { buildingSeed } from '../buildings/model.js';
 import { haramPavingAt, makkahClockBaseAt } from '../landmarks/catalog.js';
 import type { BuildingPacket, BuildingVertex } from '../buildings/model.js';
@@ -83,6 +83,7 @@ const LATTICE_STEPS = DISTRICT_GRID.extent / DISTRICT_GRID.step * 2 ** DISTRICT_
 const SAMPLE_SCALE = 2 ** 48;
 const MAX_TREES_PER_CELL = 32;
 const MAX_LAMPS_PER_CELL = 24;
+const MAX_DISTRICT_FERNS = 24;
 
 function pointSegmentDistanceSquared(x: number, z: number, ax: number, az: number, bx: number, bz: number): number {
   const dx = bx - ax, dz = bz - az;
@@ -138,10 +139,11 @@ function groundTrafficTriangles({indices,walkableIndices}: Surface): number[] | 
 /** The shared street lattice reserves the verge independently of cell residency.
  * Building rings and prepared surfaces may veto a candidate in the owning cell. */
 export function districtStreetDressing(terrain: TerrainCellPacket, buildings: BuildingPacket,
-  exclusions: readonly Surface[] = []): { readonly trees: readonly StreetTree[]; readonly lamps: readonly StreetLamp[] } {
-  const trees: StreetTree[] = [], lamps: StreetLamp[] = [];
+  exclusions: readonly Surface[] = []): { readonly trees: readonly StreetTree[]; readonly lamps: readonly StreetLamp[];
+    readonly ferns: readonly ForestFern[] } {
+  const trees: StreetTree[] = [], lamps: StreetLamp[] = [], ferns: ForestFern[] = [];
   if (terrain.id.level < 17 || terrain.sourceId !== buildings.terrainSourceId ||
-      terrain.sourceId !== 'synthetic-district-v1') return { trees, lamps };
+      terrain.sourceId !== 'synthetic-district-v1') return { trees, lamps, ferns };
   const scale = 2 ** terrain.id.level;
   const west = terrain.id.x / scale, east = (terrain.id.x + 1) / scale;
   const north = terrain.id.y / scale, south = (terrain.id.y + 1) / scale;
@@ -194,7 +196,73 @@ export function districtStreetDressing(terrain: TerrainCellPacket, buildings: Bu
       }
     }
   }
-  return { trees: trees.slice(0, MAX_TREES_PER_CELL), lamps: lamps.slice(0, MAX_LAMPS_PER_CELL) };
+  for(const {key,outer,seed,southSide} of syntheticDistrictGardens(terrain.id)) {
+    if(trees.length>=MAX_TREES_PER_CELL) break;
+    const [a,,c]=outer;
+    const u=(a![0]+c![0])*.5;
+    const v=a![1]+(c![1]-a![1])*(southSide?.45:.55);
+    const [mx,mz]=metricAt([u,v]);
+    const ground=positionAt(u,v);
+    const scale=Math.min(1,(c![0]-a![0])*mx/6);
+    const radiusMeters=(2.05+(seed>>>8)%13*.08)*scale;
+    if(!ground || scale<.65 || blocked(ground,radiusMeters+.25)) continue;
+    const bearingRad=random(buildingSeed(`garden-bearing/${key}`))*Math.PI*2;
+    trees.push({id:`${key}/garden-tree`,position:ground,heightMeters:6.5+(seed>>>14)%13*.32,
+      radiusMeters,bearingRad,leafTint:seed%5,variant:'woodland'});
+    for(let i=0;i<5&&ferns.length<MAX_DISTRICT_FERNS;i++) {
+      const angle=bearingRad+i*2.39;
+      const radius=.83+i*.33;
+      const position=positionAt(u+Math.cos(angle)*radius/mx,v+Math.sin(angle)*radius/mz);
+      if(position && !blocked(position,.57))ferns.push({id:`${key}/garden-fern/${i}`,position,
+        bearingRad:angle%(2*Math.PI),heightMeters:.34+(seed>>>i)%25*.018,radiusMeters:.48+(seed>>>i)%22*.018});
+    }
+  }
+  // The footprint generator reserves a strip between both rows of back yards.
+  // Choose stands in block coordinates, then clip their individual stems to the cell.
+  const isArterial=(axis:number)=>axis%(DISTRICT_GRID.arterialStep/DISTRICT_GRID.step)===0;
+  const houseSetback=(axis:number)=>isArterial(axis)?10:7;
+  for(let row=Math.floor(north*LATTICE_STEPS);row<rowEnd;row++){
+    const [metersU,metersV]=metricAt([west,(row+.5)/LATTICE_STEPS]);
+    const width=metersU/LATTICE_STEPS,depth=metersV/LATTICE_STEPS;
+    const maxHouseDepth=Math.min(depth*.23,14);
+    const front=houseSetback(row)+maxHouseDepth+2;
+    const back=depth-houseSetback(row+1)-maxHouseDepth-2;
+    if(back-front<6 || width<27) continue;
+    const cols=Math.min(5,Math.max(1,Math.floor((width-18)/6.7)));
+    const rows=Math.min(3,Math.max(1,Math.floor((back-front)/5.5)));
+    for(let col=colStart;col<colEnd;col++){
+      const block=buildingSeed(`district-grove-v1/${col}/${row}`);
+      const orchard=(block>>>9)%5===0;
+      const open=block%7===0;
+      const centerU=col/LATTICE_STEPS,centerV=row/LATTICE_STEPS;
+      const density=orchard?.72:open?.31:.85;
+      for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+        const id=`district-grove-v1/${col}/${row}/${i}/${j}`;
+        const seed=buildingSeed(id);
+        if(random(seed)>density || trees.length>=MAX_TREES_PER_CELL) continue;
+        const variation=(part:string)=>random(buildingSeed(`${id}/${part}`));
+        const spreadX=orchard?.17:.38,spreadZ=orchard?.13:.35;
+        const x=9+(i+.5+(variation('east')-.5)*spreadX)*(width-18)/cols;
+        const z=front+(j+.5+(variation('south')-.5)*spreadZ)*(back-front)/rows;
+        const ground=positionAt(centerU+x/metersU,centerV+z/metersV);
+        const age=variation('age');
+        const heightMeters=orchard?3.5+age*2.7:5.7+age*11.4;
+        const radiusMeters=heightMeters*(orchard?.43:.23+variation('crown')*.10);
+        if(!ground || blocked(ground,radiusMeters+.25)) continue;
+        const variant=orchard?'orchard':(block>>>15)%6===1 && seed%4!==0?'conifer':'woodland';
+        const bearingRad=variation('bearing')*Math.PI*2;
+        trees.push({id,position:ground,heightMeters,radiusMeters,bearingRad,leafTint:seed%5,variant});
+        for(let fern=0;fern<3&&ferns.length<MAX_DISTRICT_FERNS;fern++){
+          const angle=bearingRad+fern*2.4,reach=Math.min(2.4,radiusMeters)*(.62+fern*.16);
+          const position=positionAt(centerU+(x+Math.sin(angle)*reach)/metersU,centerV+(z+Math.cos(angle)*reach)/metersV);
+          if(position&&!blocked(position,.63))ferns.push({id:`${id}/fern/${fern}`,position,
+            bearingRad:(angle%(2*Math.PI)),heightMeters:.34+variation(`fern-height/${fern}`)*.35,
+            radiusMeters:.41+variation(`fern-spread/${fern}`)*.31});
+        }
+      }
+    }
+  }
+  return { trees: trees.slice(0, MAX_TREES_PER_CELL), lamps: lamps.slice(0, MAX_LAMPS_PER_CELL), ferns };
 }
 
 export const STREET_DRESSING_LIMITS = Object.freeze({

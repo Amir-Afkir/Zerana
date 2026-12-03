@@ -354,6 +354,26 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
   return { roofStyle: requested, height: wallHeight, roofHeight, roofAuthority: footprint.roofHint ? 'tagged' : 'estimated' };
 }
 
+/** Give inferred roofs a silhouette of their own while retaining the eaves
+ * from which interior floor levels and saved checkpoints are derived. */
+function districtRoof(footprint: BuildingFootprint, local: readonly (readonly BuildingVertex[])[],
+  profile: BuildingProfile, seed: number, floors: number, baseline: ReturnType<typeof roof>,
+): ReturnType<typeof roof> & { roofDirectionDegrees?: number } {
+  if (!footprint.sourceKey.startsWith('zerana-synthetic-district/') || footprint.roofHint ||
+      !['masonry','loire','temperate','alpine'].includes(profile) || local.length!==1)
+    return baseline;
+  const domestic=footprint.kind==='residential';
+  const turnedGable=domestic && floors<=3 && (seed>>>10)%5<2;
+  const direction=turnedGable ? 90 : undefined;
+  const frame=pitchedRoofFrame(local[0]!,footprint.roofOrientation,direction);
+  if (!frame || frame.span<3.2 || frame.ridgeLength<4.2) return baseline;
+  const mansard=floors>=3 && frame.span>=5.2 && (seed>>>14)%4===0;
+  const type: RoofStyle=mansard ? 'mansard' : turnedGable || domestic && seed%5<3 ? 'gable' : 'hip';
+  const pitch=mansard ? .31 : domestic ? .24+((seed>>>19)%17)*.011 : .17+((seed>>>19)%13)*.009;
+  return {...baseline,roofStyle:type,roofHeight:Math.max(.92,Math.min(mansard?3.5:3.2,frame.span*pitch)),
+    ...(direction===undefined ? {} : {roofDirectionDegrees:direction})};
+}
+
 interface NearbyBuilding { readonly id:string; readonly outer:readonly BuildingPoint[]; readonly holes:BuildingFootprint['holes']; readonly box:Bounds }
 
 function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[], m: BuildingPoint,
@@ -502,15 +522,19 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const height=footprint.heightMeters??(footprint.kind==='industrial'?Math.max(5,floors*3.3):floors*3.05+.5);
   // BD TOPO measures its eave height from the lowest foot of a sloped building.
   const localHeight=footprint.heightReference==='eave'&&footprint.heightMeters!==null?Math.max(1.8,height-(high-low)):height;
-  const buildingRoof=roof(footprint,local,shortSpan,profile,seed,localHeight);
+  const baselineRoof=roof(footprint,local,shortSpan,profile,seed,localHeight);
+  const buildingRoof=districtRoof(footprint,local,profile,seed,floors,baselineRoof);
   const use=footprint.use??footprint.kind;
   const typology=footprint.typology??(use==='residential'?(floors>=3?'apartment':'house'):'unknown');
   const groundFloorUse=groundUse(footprint,use,typology);
-  const wallMaterial=footprint.wallMaterial??(profile==='masonry'?'stone':profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
+  const limewash=buildingRoof!==baselineRoof && profile==='masonry' && footprint.kind==='residential' && (seed>>>6)%5<2;
+  const wallMaterial=footprint.wallMaterial??(profile==='masonry'&&!limewash?'stone':profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
   const roofMaterial=footprint.roofMaterial??(buildingRoof.roofStyle==='flat'||buildingRoof.roofStyle==='terrace'?'gravel':
-    buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0?'slate':profile==='japanese'&&seed%3===0?'metal':'tile');
-  const wallColors=footprint.wallMaterial ? wallsByMaterial[wallMaterial]??colors.walls : colors.walls;
-  const roofColors=footprint.roofMaterial || buildingRoof.roofStyle==='mansard' ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;
+    buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||buildingRoof!==baselineRoof&&(seed>>>11)%5===0?'slate':
+      profile==='japanese'&&seed%3===0?'metal':'tile');
+  const wallColors=footprint.wallMaterial ? wallsByMaterial[wallMaterial]??colors.walls : limewash ? palette.loire.walls : colors.walls;
+  const roofColors=footprint.roofMaterial || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
+    ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;
   return {
     ...buildingRoof, floors,
     kind:footprint.kind, use, typology, groundFloorUse, roofMaterial, wallMaterial, profile, heightAuthority,

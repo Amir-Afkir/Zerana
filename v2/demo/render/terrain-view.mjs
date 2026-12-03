@@ -173,10 +173,10 @@ export class TerrainView{
     return addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,ids,this.scans,courts);
   }
   makePhotoMaterial(texture){return new THREE.MeshBasicMaterial({map:texture,fog:false,toneMapped:false});}
-  paintDistrictFrontage(cell,building){
+  paintDistrictFrontage(cell,building,trees){
     const texture=cell?.groundMaterial[frontageMask];
     if(!texture||this.findCell(cell.packet.id)!==cell)return;
-    updateDistrictApproaches(texture,cell.packet,building?.approaches??[],building?.renderedBuildings??[],building?.gardenWalls??[]);
+    updateDistrictApproaches(texture,cell.packet,building?.approaches??[],building?.renderedBuildings??[],building?.gardenWalls??[],trees?.trees??[]);
     this.renderer.initTexture(texture);
   }
   /** Prepare the actual material variant before any visibility switch. */

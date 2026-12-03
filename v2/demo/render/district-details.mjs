@@ -42,7 +42,7 @@ export class DistrictDetails {
     detail.shelter?.owner.release(detail.shelter);
     this.doors?.release(detail.portals);
     if (detail.hasWalls) this.stream.player.physics?.setBuildingWalls(terrain, null);
-    if(detail.stage==='ready'&&detail.building)this.buildings.view.paintDistrictFrontage(detail.road.cell);
+    if(detail.stage==='ready')this.buildings.view.paintDistrictFrontage(detail.road.cell);
     this.buildings.remove(detail.building);
     this.greenery.remove(detail.trees);
     this.bytes -= detail.residentBytes || 0;
@@ -108,7 +108,7 @@ export class DistrictDetails {
     this.buildings.commit(detail.building);
     this.shelter?.mount(detail);
     this.greenery.commit(detail.trees);
-    if(detail.building)this.buildings.view.paintDistrictFrontage(detail.road.cell,detail.building);
+    this.buildings.view.paintDistrictFrontage(detail.road.cell,detail.building,detail.trees);
     detail.labels=detail.trees?.furnishings?.filter(item=>item.label);
     detail.stage = 'ready';
     this.records.set(detail.key, detail);

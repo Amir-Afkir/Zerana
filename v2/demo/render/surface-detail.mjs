@@ -240,7 +240,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const sport = cover && courts;
   const road = kind === 'road' || kind === 'district-road';
   const wetRoad = road && sky;
-  const scanned = scans && (road || cover);
+  const scanned = scans && (road || cover || district);
   const scanColor = scanned ? /* glsl */`
     // ECEF phase is shared across cells. Sample the dominant plane at metre scale.
     vec2 projected = weights.x > max(weights.y,weights.z) ? vZeranaPosition.yz :
@@ -250,6 +250,11 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       bool concrete = vZeranaRoad.z > 7.5 ||
         (vZeranaRoad.z < .5 && dot(diffuseColor.rgb,vec3(.333)) > .14);
       if(concrete){scanLayer=${SCAN.concrete}.; scanPeriod=2.;}
+    ` : district ? `
+      scanLayer=${SCAN.grass}.; scanPeriod=2.;
+      if(soil>.40) scanLayer=${SCAN.forestFloor}.;
+      if(max(pavement,frontage.r)>.54) scanLayer=${SCAN.pavers}.;
+      if(frontage.g>.55) scanLayer=${SCAN.concrete}.;
     ` : `
       float mapped=floor(texture2D(zeranaCoverIds,vZeranaTileUv).r*255.+.5);
       scanPeriod=2.;
@@ -349,8 +354,9 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xz).rgb * weights.y;
       zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy).rgb * weights.z;
       float distanceMeters = length(vViewPosition);
-      ${scanColor}
+      ${district ? '' : scanColor}
       ${appearance}
+      ${district ? scanColor : ''}
       ${sport ? sportPaint : ''}
       ${wetRoad ? `
         float asphalt = (1. - step(7.5,mode)) * (1. - smoothstep(.83,1.02,across) * step(2.5,mode) * (1.-step(3.5,mode)));

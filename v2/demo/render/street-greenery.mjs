@@ -394,7 +394,8 @@ export class StreetGreeneryView {
         matrices: levels[0].instanceMatrix.array.slice(), colors: levels[0].instanceColor?.array.slice() });
     };
     try {
-      appendPlant('oak', trees.filter(tree => !tree.variant || tree.variant === 'woodland' || tree.variant === 'street'),
+      appendPlant('oak', trees.filter(tree => !tree.variant || tree.variant === 'woodland' || tree.variant === 'street' ||
+        (!bundle.dressing && tree.variant==='orchard')),
         band => band ? woodlandTreeGeometry(0) : treeGeometry('woodland', true), true);
       appendPlant('pine', trees.filter(tree => tree.variant === 'conifer'), band => treeGeometry('conifer', !band), true);
       appendPlant('fern', ferns, () => treeGeometry('scrub', true), false);

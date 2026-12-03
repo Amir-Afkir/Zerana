@@ -5,6 +5,8 @@ import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevati
 import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
 import { buildTerrainCell } from '../dist/generation/terrain/terrain-builder.js';
 import { cellId } from '../dist/geo/mercator-cell-scheme.js';
+import { syntheticBuildingFootprints } from '../dist/generation/buildings/synthetic.js';
+import { buildBuildingPacket } from '../dist/generation/buildings/generator.js';
 import { threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { canonicalizeEnvironmentTile, clipEnvironmentCell } from '../dist/generation/environment/kernel.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
@@ -43,6 +45,31 @@ test('district trees and lamps keep stable ownership and respect known obstacles
 });
 
 const sampler = new TerrainSampler(syntheticElevation('flat'));
+
+test('district trees grow in back yards and vacant parcels with stable ownership', () => {
+  const scheme=new MercatorCellScheme();
+  const center=scheme.getCellAt(position([1.949214,47.932406,0]),19);
+  const district=new TerrainSampler(syntheticElevation('district'));
+  const trees=[],ferns=[];
+  for(const id of [center,...scheme.getNeighbors(center)]) {
+    const terrain=buildTerrainCell(id,district,32);
+    const buildings=buildBuildingPacket(terrain,syntheticBuildingFootprints(id));
+    const dressing=districtStreetDressing(terrain,buildings);
+    assert.deepEqual(dressing,districtStreetDressing(terrain,buildings));
+    for (const plant of [...dressing.trees,...dressing.ferns]) {
+      const [x,,z]=plant.position;
+      assert.ok(x>=terrain.bounds.min[0]&&x<=terrain.bounds.max[0]);
+      assert.ok(z>=terrain.bounds.min[2]&&z<=terrain.bounds.max[2]);
+    }
+    trees.push(...dressing.trees);
+    ferns.push(...dressing.ferns);
+  }
+  assert.equal(new Set(trees.map(tree=>tree.id)).size,trees.length);
+  assert.equal(new Set(ferns.map(fern=>fern.id)).size,ferns.length);
+  assert.ok(trees.some(tree=>tree.id.endsWith('/garden-tree')));
+  assert.ok(trees.some(tree=>tree.id.startsWith('district-grove-v1/')&&tree.heightMeters>12));
+  assert.ok(ferns.length>20);
+});
 const fixtureTile = { providerId: 'fixture', version: '1', digest: '0'.repeat(64), z: 18, x: 131072, y: 131072 };
 const square = (x, y, span) => [[x, y], [x + span, y], [x + span, y + span], [x, y + span]];
 const environmentLayer = (name, sourceClass, ring) => ({

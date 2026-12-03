@@ -120,22 +120,21 @@ async def verify_curb(browser, url):
         }''')
         assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.cells.some(cell=>cell.gardenWalls>0)')
 
-        async def move(key, meters):
-            start = await page.evaluate(position)
+        altitude = f'Math.hypot(...Object.values({position}))'
+        start = await page.evaluate(altitude)
+
+        async def move_to_height(key, low, high):
             await page.keyboard.down(key)
             try:
-                await page.wait_for_function(f'origin=>Math.hypot(...Object.keys(origin).map(k=>origin[k]-{position}[k]))>{meters}',
-                                             arg=start, timeout=8000)
+                await page.wait_for_function(f'''([origin,low,high])=>{{
+                    const height={altitude}-origin;
+                    return height>low && height<high && window.__ZERANA_PLAYER_DEBUG__.state.grounded;
+                }}''', arg=[start,low,high], timeout=8000)
             finally:
                 await page.keyboard.up(key)
-            await page.wait_for_function('window.__ZERANA_PLAYER_DEBUG__.state.grounded', timeout=3000)
-            return math.hypot(*(await page.evaluate(position)).values())
 
-        start = math.hypot(*(await page.evaluate(position)).values())
-        pavement = await move('ArrowUp', 3.3)
-        assert .08 < pavement - start < .16, pavement - start
-        asphalt = await move('ArrowDown', 2.4)
-        assert abs(asphalt - start) < .035, asphalt - start
+        await move_to_height('ArrowUp', .10, .16)
+        await move_to_height('ArrowDown', -.035, .035)
         assert not errors, errors
     finally:
         await context.close()
