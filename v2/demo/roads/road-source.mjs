@@ -8,14 +8,15 @@ import { isPublicMapboxToken } from '../site-token.mjs';
 import { MAX_MVT_BYTES } from './mvt-roads.mjs';
 import { decodeVectorSnapshot } from '../environment/vector-snapshot.mjs';
 import { syntheticDistrictRoadLines } from '../../src/generation/buildings/synthetic.ts';
-import { enrichSemoyRoofs,ROOF_SURVEY_CREDIT } from '../regional/roof-survey.mjs';
+import { applyRoofSurvey,loadRoofSurvey,ROOF_SURVEY_CREDIT } from '../regional/roof-survey.mjs';
 
 export const ROAD_HTTP_LIMIT=32;
 const TILESET='mapbox.mapbox-streets-v8';
 const MAX_BUILDING_BATCH_BYTES=2*1048576;
 const MAX_VECTOR_BATCH_BYTES=32*1048576;
 const tileKey=({z,x,y})=>`${z}/${x}/${y}`;
-const withoutBuildings=t=>({...t,buildings:[],buildingBytes:0,roofSurveyMatches:0,facadeSurveyMatches:0,decodedBytes:t.decodedBytes-(t.buildingBytes||0)});
+const withoutBuildings=t=>({...t,buildings:[],buildingBytes:0,roofSurveyRevision:undefined,
+  roofSurveyMatches:0,facadeSurveyMatches:0,heightSurveyMatches:0,roofMaterialMatches:0,decodedBytes:t.decodedBytes-(t.buildingBytes||0)});
 const withoutEnvironment=t=>({...withoutBuildings(t),environment:null,environmentError:'ENV_BATCH_BUDGET',
   crossings:[],dressingFeatures:[],structureBytes:0,decodedBytes:t.roadDecodedBytes??t.decodedBytes});
 const aborted=signal=>{if(signal.aborted)throw new DOMException('Cancelled','AbortError');};
@@ -86,6 +87,13 @@ export class RoadSource {
         const cacheKey=`${tileKey(id)}:${Number(includeBuildings)}`,tile=this.cache.get(cacheKey);
         if(tile){warm.set(cacheKey,tile);this.encoded.get(tileKey(id));}
       }
+      const roofs=new Map();
+      if(includeBuildings)for(const id of ordered){
+        const key=tileKey(id);
+        if(warm.has(`${key}:1`))continue;
+        const survey=loadRoofSurvey(id);
+        if(survey)roofs.set(key,survey);
+      }
       let payload=0,environmentDropped=false,buildingBytes=0;
       for(const id of ordered){
         aborted(signal);const key=tileKey(id),cacheKey=`${key}:${Number(includeBuildings)}`;let tile=warm.get(cacheKey);
@@ -98,7 +106,10 @@ export class RoadSource {
             encoded={bytes,digest:await sha(bytes)};
           }
           tile=decodeVectorSnapshot(encoded.bytes,id,{providerId:TILESET,version:this.metadata.version,digest:encoded.digest},includeBuildings);
-          if(includeBuildings)tile=await enrichSemoyRoofs(tile);
+          if(tile.buildings?.length&&roofs.has(key)){
+            const {observations,revision}=await roofs.get(key);
+            tile=applyRoofSurvey(tile,observations,revision);
+          }
           aborted(signal);
           if(needsDownload)this.encoded.set(key,encoded,encoded.bytes.byteLength+256);
           this.decodedSnapshots++;this.cache.set(cacheKey,tile,tile.decodedBytes);
@@ -121,7 +132,7 @@ export class RoadSource {
         }
       }
       if(owners)tiles.sort((a,b)=>tileKey(a).localeCompare(tileKey(b)));
-      const attribution=tiles.some(tile=>tile.roofSurveyMatches||tile.facadeSurveyMatches) ? `${this.metadata.attribution} · ${ROOF_SURVEY_CREDIT}` : this.metadata.attribution;
+      const attribution=tiles.some(tile=>tile.roofSurveyRevision) ? `${this.metadata.attribution} · ${ROOF_SURVEY_CREDIT}` : this.metadata.attribution;
       return {tiles,attribution,attempts,sourceZoom:z,cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){error.attempts=attempts;throw error;}
   }

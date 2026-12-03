@@ -193,3 +193,18 @@ test('dense blocks tint only adjacent unknown ground, preserving mapped wood and
   const [surveyed]=buildSceneryPreview({tiles:[{...tile,features:[],buildings}],relief,revision:'fixture'});
   assert.deepEqual(pixel(surveyed.layers[0].map,31,31),[78,101,65]);
 });
+
+test('surveyed distant houses draw windows on the wall facing a mapped street',()=>{
+  const house={id:'quay-house',sourceKey:'fixture',outer:rectangle(.44,.44,.49,.5).map(ll),holes:[],
+    heightMeters:7,levels:2,kind:'residential',use:'residential'};
+  const south=roadTile([{attributes:ground,lines:[[[1600,2165],[2200,2165]]]}],[house]);
+  const survey={...south,roofSurveyRevision:'loire-fixture'};
+  const [sector]=buildSceneryPreview({tiles:[survey],relief,revision:'fixture'});
+  const walls=sector.layers.find(layer=>layer.kind==='buildings');
+  const painted=Array.from(walls.facades).filter((value,i)=>i%3===2&&value>0);
+  assert.equal(painted.length,4,'a single street-facing wall receives windows');
+  assert.ok(painted.every(style=>style===2),'a low residential building has tall masonry openings');
+  assert.ok(walls.facades.some((value,i)=>i%3===1&&value<0),'the window grid starts on the ground floor');
+  const [plain]=buildSceneryPreview({tiles:[south],relief,revision:'fixture'});
+  assert.equal(plain.layers.find(layer=>layer.kind==='buildings').facades,undefined);
+});

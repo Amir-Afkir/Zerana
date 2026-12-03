@@ -116,13 +116,22 @@ function maskMaterial(material, coverage, facades = false, water) {
         .replace('#include <begin_vertex>','#include <begin_vertex>\nvSceneryFacade=sceneryFacade;');
       shader.fragmentShader='varying vec3 vSceneryFacade;\n'+shader.fragmentShader
         .replace('#include <color_fragment>',`#include <color_fragment>
-          vec2 opening=abs(fract(vSceneryFacade.xy)-.5);
-          vec2 aa=clamp(fwidth(vSceneryFacade.xy),vec2(.007),vec2(.12));
-          vec2 frame=1.-smoothstep(vec2(.20,.258),vec2(.20,.258)+aa,opening);
-          vec2 glass=1.-smoothstep(vec2(.16,.211),vec2(.16,.211)+aa,opening);
-          float facing=step(.5,vSceneryFacade.z);
+          vec2 bay=fract(vSceneryFacade.xy);
+          float style=vSceneryFacade.z;
+          bool traditional=style>1.5&&style<2.5;
+          bool shopWindow=style>3.5&&vSceneryFacade.y<1.;
+          vec2 halfSize=style<1.5?vec2(.16,.211):traditional?vec2(.14,.245):vec2(.23,.18);
+          if(shopWindow)halfSize=vec2(.36,.26);
+          vec2 opening=abs(bay-vec2(.5,shopWindow ? .42 : .51));
+          vec2 footprint=fwidth(vSceneryFacade.xy);
+          vec2 aa=clamp(footprint,vec2(.007),vec2(.12));
+          vec2 frame=1.-smoothstep(halfSize+vec2(.037,.045),halfSize+vec2(.037,.045)+aa,opening);
+          vec2 glass=1.-smoothstep(halfSize,halfSize+aa,opening);
+          float facing=step(.5,style)*step(0.,vSceneryFacade.y)*(1.-smoothstep(.24,.62,max(footprint.x,footprint.y)));
+          if(style>1.5)facing*=.80;
+          vec3 glazing=mix(vec3(.051,.061,.067),vec3(.079,.103,.119),bay.y);
           diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*1.17,frame.x*frame.y*facing);
-          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.055,.067,.078),glass.x*glass.y*facing*.87);
+          diffuseColor.rgb=mix(diffuseColor.rgb,glazing,glass.x*glass.y*facing*.87);
         `);
     }
   };

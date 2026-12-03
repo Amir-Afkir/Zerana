@@ -295,9 +295,11 @@ export class HydroSource {
       if(!vector||!elevation)return [];
       const landscapeRevision=region.landscape?.revisionAt({level:tile.z,x:tile.x,y:tile.y});
       const surveyRevision=landscapeRevision ? `/${landscapeRevision}` : '';
+      const roofs=cache.peek(`${key}:${Number(job.visuals===true)}`)?.roofSurveyRevision;
+      const roofRevision=roofs ? `/${roofs}` : '';
       const elevationSurvey=region.elevationSurveys.filter(survey=>survey.touches([elevation]))
         .map(survey=>`/${survey.id}`).join('');
-      const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}`;
+      const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}${roofRevision}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
     return {source:region.raw,attributions:region.attributions,profile:region.profile,landscape:region.landscape,
@@ -456,7 +458,7 @@ export class HydroSource {
     const bridgeState=r.bridgeProfiles.map(p=>[p.key,p.structuralStyle,job.bridgeOpen===true&&['lift','bascule'].includes(p.structuralStyle)]);
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
     const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,BRIDGE_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
-      landscape?.revisionAt(job.id)??null]);abort(signal);
+      landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){

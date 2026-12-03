@@ -19,7 +19,8 @@ import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { MetricPlayer } from '../../src/runtime/metric-player.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { normalizeBuildingProperties } from '../../demo/buildings/mapbox-buildings.mjs';
-import { applyRoofSurvey,compileRoofSurvey } from '../../demo/regional/roof-survey.mjs';
+import { applyRoofSurvey,compileRoofSurvey,loadRoofSurvey } from '../../demo/regional/roof-survey.mjs';
+import loireRoofs from '../../demo/regional/catalog/loire-roofs.json';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
 import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
@@ -141,6 +142,41 @@ test('facade-only matches preserve massing and explicit finishes',()=>{
   assert.equal(style({...detail,wallMaterial:'brick'}).wallMaterial,'brick');
   const [ambiguous]=applyRoofSurvey({buildings:[footprint]},[...rows,{...rows[0],id:'another'}]).buildings;
   assert.equal(ambiguous,footprint);
+});
+
+test('both Loire banks borrow one catalog and keep only their local roof observations',async t=>{
+  const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json(loireRoofs));
+  const address=([lon,lat])=>{
+    const [u,v]=regionalMercator([lon,lat]);
+    return {z:16,x:Math.floor(u*2**16),y:Math.floor(v*2**16)};
+  };
+  assert.equal(loadRoofSurvey(address([2,48])),null);
+  const [north,south]=await Promise.all([
+    loadRoofSurvey(address([1.90741,47.89831])),loadRoofSurvey(address([1.905,47.8935])),
+  ]);
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(north.revision,south.revision);
+  for(const bank of [north,south]){
+    assert.ok(bank.observations.length>50&&bank.observations.length<loireRoofs.length/3);
+    assert.ok(bank.observations.some(observation=>observation.roofHint==='gable'));
+    assert.ok(bank.observations.some(observation=>observation.totalHeight>1.8));
+  }
+  const observation=south.observations.find(row=>row.totalHeight>1.8);
+  const original={id:'saved-building',sourceKey:'mapbox/test',outer:observation.rings[0],
+    holes:observation.rings.slice(1),heightMeters:null,roofHint:'hip',levels:2,roofMaterial:'slate'};
+  const result=applyRoofSurvey({buildings:[original]},[observation],south.revision);
+  assert.equal(result.roofSurveyRevision,south.revision);
+  assert.equal(result.heightSurveyMatches,1);
+  const [building]=result.buildings;
+  assert.equal(building.id,original.id);
+  assert.equal(building.heightMeters,observation.totalHeight);
+  assert.equal(building.heightReference,'total');
+  assert.equal(building.roofHint,original.roofHint);
+  assert.equal(building.roofMaterial,original.roofMaterial);
+  const generic={...original,roofHint:undefined,heightMeters:15};
+  const laser={...observation,lidarHeight:true};
+  assert.equal(applyRoofSurvey({buildings:[generic]},[laser]).buildings[0].heightMeters,observation.totalHeight);
+  assert.equal(applyRoofSurvey({buildings:[{...generic,roofHint:'hip'}]},[laser]).buildings[0].heightMeters,15);
 });
 
 test('fitted roof panels cover a notched outline and leave its courtyard open',()=>{
