@@ -1,7 +1,8 @@
 import type { RoadAttributes, RoadCategory } from './model.js';
 
 /** Versioned visual defaults, not observations and not lane-count inference. */
-export const ROAD_STYLE_VERSION = 'road-surface-style-v3';
+export const ROAD_STYLE_VERSION = 'road-surface-style-v4';
+export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11 } as const;
 export type SurfaceMaterial = 'asphalt' | 'paved-path' | 'earth';
 export interface RoadSurfaceStyle {
   readonly widthMeters: number;
@@ -9,10 +10,16 @@ export interface RoadSurfaceStyle {
   readonly material: SurfaceMaterial;
   readonly materialProvenance: 'source-classification' | 'estimated';
   readonly priority: number;
-  /** Plain, edge, centre, verge, zebra, left/right/both cycle lanes, and paving slabs. */
-  readonly paintMode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  /** Plain, edge, centre, verge, zebra, left/right/both cycle lanes, paving slabs, and kerbs. */
+  readonly paintMode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | typeof ROAD_MATERIAL_MODE.curb;
   /** Linear RGB, consumed by a vertex-color material. */
   readonly color: readonly [number, number, number];
+}
+
+export function roadAppearanceMode(style: RoadSurfaceStyle, projected: boolean): number {
+  if (style.material === 'earth') return ROAD_MATERIAL_MODE.earth;
+  if (style.paintMode === ROAD_MATERIAL_MODE.curb || projected && style.paintMode) return style.paintMode;
+  return style.material === 'paved-path' ? ROAD_MATERIAL_MODE.paving : 0;
 }
 export const DEFAULT_ROAD_WIDTHS: Readonly<Partial<Record<RoadCategory, number>>> = Object.freeze({
   MOTORWAY: 10.5, TRUNK: 9, PRIMARY: 7, SECONDARY: 6.5, TERTIARY: 6,

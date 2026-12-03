@@ -1,6 +1,9 @@
 import { SCAN, scanUniforms, sampleScan, scanNormal } from './scanned-materials.mjs';
 import * as THREE from 'three';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts';
+import { skySampling } from './day-sky.mjs';
+import { roadRepair,roadWear,roadWetness } from './road-weathering.mjs';
 import { sportPaint, sportPaintFunctions } from './sport-paint.mjs';
 import { randomSample, seamlessNoise } from './tile-noise.mjs';
 
@@ -21,7 +24,7 @@ export function createSurfaceDetailTexture(maxAnisotropy) {
       data[offset + 1] = Math.round(aggregate * 255);
       const pooling = .71 * seamlessNoise(u, v, 7, 73) + .29 * seamlessNoise(u, v, 19, 53);
       data[offset + 2] = Math.round(pooling * 255);
-      data[offset + 3] = 255;
+      data[offset + 3] = roadRepair(u,v,cover,aggregate);
     }
   }
   const texture = new THREE.DataTexture(data, TEXTURE_SIZE, TEXTURE_SIZE);
@@ -156,20 +159,27 @@ const ROAD = district => /* glsl */`
   float antialias = clamp(fwidth(vZeranaRoad.y), .001, .08);
   float alongAA = fwidth(vZeranaRoad.x);
   float paintRange = 1.0 - smoothstep(80.0, 160.0, distanceMeters);
-  float mode = vZeranaRoad.z;
-  if (mode > 7.5) {
+  if (mode == ${ROAD_MATERIAL_MODE.curb}.) {
+    float curbStation=vZeranaRoad.x/1.05;
+    float aa=clamp(fwidth(curbStation),.003,.17);
+    float seam=(1.-smoothstep(.012,.012+aa,abs(fract(curbStation+.5)-.5)))
+      *smoothstep(.000001,.00002,alongAA)*(1.-smoothstep(15.,56.,distanceMeters));
+    float bevelShade=mix(.76,1.,smoothstep(.5,.96,vZeranaRoadUp));
+    diffuseColor.rgb*=bevelShade*(.89+.19*zeranaDetail.r-.36*seam);
+  } else if (mode == 8.) {
     vec2 slab = vZeranaRoad.xy / vec2(.67, .42);
     vec2 distanceToJoint = abs(fract(slab + .5) - .5);
     vec2 slabAA = clamp(fwidth(slab), vec2(.002), vec2(.18));
     vec2 limits = smoothstep(vec2(.013), vec2(.013) + slabAA, distanceToJoint);
     float nearby = 1.0 - smoothstep(20.0, 45.0, distanceMeters);
-    diffuseColor.rgb *= mix(1.0, .76 + .24 * min(limits.x, limits.y), nearby);
-  } else if (mode > 4.5) {
+    float stoneTint=.89+.20*fract(sin(dot(floor(slab+.5),vec2(23.37,7.37)))*1291.317);
+    diffuseColor.rgb *= mix(1.0, (.72 + .28 * min(limits.x, limits.y))*stoneTint, nearby);
+  } else if (mode > 4.5 && mode < 7.5) {
     float laneEdge = 1.0 - smoothstep(.017, .017 + antialias, abs(across - .58));
     float markedSide = step(6.5, mode) + (mode < 5.5 ? 1.0 - step(0.0, vZeranaRoad.y) : step(0.0, vZeranaRoad.y));
     float dash = 1.0 - smoothstep(.28, .28 + clamp(alongAA / 4.0, .001, .2), abs(fract(vZeranaRoad.x / 4.0) - .5));
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.52, .50, .45), laneEdge * min(markedSide, 1.0) * dash * paintRange);
-  } else if (mode > 3.5) {
+  } else if (mode == 4.) {
     // Crossing X runs from curb to curb. Repeat across the road so each
     // white bar extends along the carriageway.
     float spacing = 1.05;
@@ -180,7 +190,7 @@ const ROAD = district => /* glsl */`
     float zebra = 1.0 - smoothstep(halfStripe - stripeAA, halfStripe + stripeAA, stripe);
     zebra *= 1.0 - smoothstep(.91, .98, across);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.57, .55, .49) * (.78 + .22 * zeranaDetail.g), zebra * paintRange);
-  } else if (mode > 2.5 && ${district ? 'false' : 'true'}) {
+  } else if (mode == 3. && ${district ? 'false' : 'true'}) {
     float verge = smoothstep(.74 - antialias, .74 + antialias, across);
     float jointDistance = abs(fract(vZeranaRoad.x / .8 + .5) - .5);
     float jointAA = clamp(alongAA / .8, .001, .2);
@@ -197,8 +207,18 @@ const ROAD = district => /* glsl */`
     float centre = 1.0 - smoothstep(.012, .012 + antialias, across);
     float painted = (mode > 1.5 ? max(shoulder, centre * dash) : shoulder) * paintRange;
     vec3 offWhite = vec3(.53, .50, .42) * (.73 + .27 * zeranaDetail.g);
-    diffuseColor.rgb = mix(diffuseColor.rgb, offWhite, painted * .86);
+    float abrasion=.59+.40*smoothstep(.22,.72,.55*zeranaDetail.r+.45*zeranaDetail.g);
+    diffuseColor.rgb = mix(diffuseColor.rgb, offWhite, painted * abrasion);
   }
+`;
+
+const ROAD_CLASSIFICATION = district => /* glsl */`
+  float mode = floor(vZeranaRoad.z+.5);
+  bool earth = mode==${ROAD_MATERIAL_MODE.earth}.;
+  // Mode zero also carries the structure-only bridge faces.
+  bool concrete = mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}.
+    || (mode<.5 && dot(diffuseColor.rgb,vec3(.333))>.14) ${district ? '' : '|| (mode==3. && abs(vZeranaRoad.y)>.76)'};
+  bool asphalt = !earth && !concrete && vZeranaRoadUp>.58;
 `;
 const DISTRICT_GROUND = paths => /* glsl */`
   ${GROUND}
@@ -245,11 +265,10 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     // ECEF phase is shared across cells. Sample the dominant plane at metre scale.
     vec2 projected = weights.x > max(weights.y,weights.z) ? vZeranaPosition.yz :
       weights.y > weights.z ? vZeranaPosition.xz : vZeranaPosition.xy;
-    float scanLayer=${SCAN.asphalt}., scanPeriod=4.;
+    float scanLayer=${SCAN.asphalt}., scanPeriod=${road ? '2.7' : '4.'};
     ${road ? `
-      bool concrete = vZeranaRoad.z > 7.5 ||
-        (vZeranaRoad.z < .5 && dot(diffuseColor.rgb,vec3(.333)) > .14);
       if(concrete){scanLayer=${SCAN.concrete}.; scanPeriod=2.;}
+      if(earth){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
     ` : district ? `
       scanLayer=${SCAN.grass}.; scanPeriod=2.;
       if(soil>.40) scanLayer=${SCAN.forestFloor}.;
@@ -284,13 +303,14 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const basis = new THREE.Matrix3().set(r[0], r[6], -r[3], r[1], r[7], -r[4], r[2], r[8], -r[5]);
   const offset = new THREE.Vector3(
     wrap(ecef.xMeters, PERIOD_METERS), wrap(ecef.yMeters, PERIOD_METERS), wrap(ecef.zMeters, PERIOD_METERS));
+  const roadOffset=road ? new THREE.Vector3(
+    wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v10/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v11/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
-    if(wetRoad)for(const name of ['districtSkyEnabled','districtSkyNight','districtSkyHorizon','districtSkyZenith','districtSkySun']){
-      shader.uniforms[name]=sky.uniforms[name];
-    }
+    if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);
+    if(road)shader.uniforms.zeranaRoadOffset={value:roadOffset};
     shader.uniforms.zeranaDetailMap = { value: detail };
     shader.uniforms.zeranaBasis = { value: basis };
     shader.uniforms.zeranaOffset = { value: offset };
@@ -312,7 +332,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       ${cover ? 'varying float vZeranaSlope;' : ''}
       uniform mat3 zeranaBasis;
       uniform vec3 zeranaOffset;
-      ${road ? 'attribute vec3 roadPaint; varying vec3 vZeranaRoad;' : ''}
+      ${road ? 'attribute vec3 roadPaint; varying vec3 vZeranaRoad; varying float vZeranaRoadUp;' : ''}
       ${tileUv ? 'varying vec2 vZeranaTileUv;' : ''}
       ${shader.vertexShader}
     `.replace('#include <begin_vertex>', /* glsl */`
@@ -320,7 +340,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       vZeranaPosition = zeranaBasis * position + zeranaOffset;
       vZeranaNormal = zeranaBasis * normal;
       ${cover ? 'vZeranaSlope=normal.y;' : ''}
-      ${road ? 'vZeranaRoad = roadPaint;' : ''}
+      ${road ? 'vZeranaRoad = roadPaint; vZeranaRoadUp = normal.y;' : ''}
       ${tileUv ? 'vZeranaTileUv = uv;' : ''}
     `);
     if(paths)shader.fragmentShader=shader.fragmentShader.replace('#include <aomap_fragment>',`
@@ -330,12 +350,12 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     `);
     shader.fragmentShader = /* glsl */`
       ${scanned ? scanUniforms : ''}
-      ${wetRoad ? 'uniform float districtSkyEnabled, districtSkyNight; uniform vec3 districtSkyHorizon, districtSkyZenith, districtSkySun;' : ''}
+      ${wetRoad ? skySampling : ''}
       uniform sampler2D zeranaDetailMap;
       varying vec3 vZeranaPosition;
       varying vec3 vZeranaNormal;
       ${cover ? 'varying float vZeranaSlope;' : ''}
-      ${road ? 'varying vec3 vZeranaRoad;' : ''}
+      ${road ? 'varying vec3 vZeranaRoad; varying float vZeranaRoadUp; uniform vec3 zeranaRoadOffset;' : ''}
       ${tileUv ? 'varying vec2 vZeranaTileUv;' : ''}
       ${cover ? `uniform sampler2D zeranaCoverIds; ${COVER_FUNCTIONS}` : ''}
       ${sport ? sportPaintFunctions : ''}
@@ -350,24 +370,17 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       vec3 surfacePosition = vZeranaPosition * ${1 / PERIOD_METERS};
       vec3 weights = pow(abs(normalize(vZeranaNormal)), vec3(4.0));
       weights /= weights.x + weights.y + weights.z;
-      vec3 zeranaDetail = texture2D(zeranaDetailMap, surfacePosition.yz).rgb * weights.x;
-      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xz).rgb * weights.y;
-      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy).rgb * weights.z;
+      ${road?'vec4':'vec3'} zeranaDetail = texture2D(zeranaDetailMap, surfacePosition.yz)${road?'':'.rgb'} * weights.x;
+      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xz)${road?'':'.rgb'} * weights.y;
+      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy)${road?'':'.rgb'} * weights.z;
       float distanceMeters = length(vViewPosition);
+      ${road ? ROAD_CLASSIFICATION(kind==='district-road') : ''}
       ${district ? '' : scanColor}
       ${appearance}
       ${district ? scanColor : ''}
       ${sport ? sportPaint : ''}
-      ${wetRoad ? `
-        float asphalt = (1. - step(7.5,mode)) * (1. - smoothstep(.83,1.02,across) * step(2.5,mode) * (1.-step(3.5,mode)));
-        ${scanned ? 'if (concrete) asphalt = 0.;' : ''}
-        float splash = smoothstep(.38,.75,zeranaDetail.b + (zeranaDetail.r-.5)*.11);
-        float wet = districtSkyEnabled * asphalt * (1.-smoothstep(27.,62.,distanceMeters));
-        float waterEdge = zeranaDetail.b+(zeranaDetail.r-.5)*.21+(zeranaDetail.g-.5)*.09;
-        float pooling = wet * smoothstep(.65,.77,waterEdge);
-        float damp = wet * splash;
-        diffuseColor.rgb *= mix(vec3(1.),vec3(.69,.75,.80),damp*.65);
-      ` : ''}
+      ${road ? roadWear : ''}
+      ${wetRoad ? roadWetness : ''}
     `);
     if (cover) shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', /* glsl */`
       #include <roughnessmap_fragment>
@@ -390,16 +403,15 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       `).replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
         roughnessFactor = mix(roughnessFactor,.23,pooling*.88+damp*.10);
       `).replace('#include <opaque_fragment>',`
-        if (damp>.015){
+        if (pooling>.03 || damp>.15){
           vec3 eye=normalize(vViewPosition);
           vec3 waterNormal=normalize(mix(nonPerturbedNormal,normal,.25));
           vec3 ray=inverseTransformDirection(reflect(-eye,waterNormal),viewMatrix);
-          vec3 reflected=mix(districtSkyHorizon,districtSkyZenith,.22+.78*pow(max(ray.y,0.),.64));
-          reflected=mix(reflected,vec3(dot(reflected,vec3(.2126,.7152,.0722))),.43);
-          float skyGlow=pow(max(dot(ray,districtSkySun),0.),24.);
-          reflected+=skyGlow*mix(vec3(.39,.19,.075),vec3(.038,.063,.12),districtSkyNight);
-          float grazing=pow(1.-clamp(dot(waterNormal,eye),0.,1.),4.);
-          outgoingLight += reflected*(damp*.026+pooling*(.035+.26*grazing));
+          vec3 reflected=sampleStreetSky(ray);
+          float grazing=pow(1.-clamp(dot(waterNormal,eye),0.,1.),5.);
+          float exposure=1.-.52*districtSkyNight;
+          float sheen=pooling*(.048+.34*grazing)+damp*(.015+.043*grazing);
+          outgoingLight=mix(outgoingLight,reflected,exposure*sheen);
         }
         #include <opaque_fragment>
       `);

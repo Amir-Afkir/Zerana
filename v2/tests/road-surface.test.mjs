@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { buildRoadSurface, validateRoadSurface, roadSurfaceBytes, ROAD_SURFACE_LIMITS } from '../dist/generation/roads/surface.js';
 import { roadFootprints, metricAt } from '../dist/generation/roads/footprint.js';
-import { resolveRoadSurfaceStyle } from '../dist/generation/roads/surface-style.js';
+import { resolveRoadSurfaceStyle, ROAD_MATERIAL_MODE } from '../dist/generation/roads/surface-style.js';
 import { cross2, intersectConvex, partitionConvex, signedArea } from '../dist/generation/roads/convex.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
 import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
@@ -60,22 +60,24 @@ test('ribbon whose centerline is exactly at the cell border covers BOTH cells',(
 test('a centerline outside a cell can still contribute its road edge inside',()=>{
  const g=graph([[[2050,-100],[2050,4200]]]);assert.ok(buildRoadSurface(g,terrain()).triangleCount>0);
 });
-test('visual paint uses the same edge metric and phase across WorldCell seams',()=>{
- const g=buildRoadGraph([tile([[[-100,1024],[4200,1024]]],{props:{class:'primary'}})]);
- const a=buildRoadSurface(g,terrain()),b=buildRoadSurface(g,terrain(65537));
+for(const [roadClass,mode] of [['primary',2],['street',0]])test(`${roadClass} uses the same road metric and phase across WorldCell seams`,()=>{
+ const g=buildRoadGraph([tile([[[-100,1024],[4200,1024]]],{props:{class:roadClass}})]);
+ const details={streetDetails:true};
+ const a=buildRoadSurface(g,terrain(),undefined,details),b=buildRoadSurface(g,terrain(65537),undefined,details);
  const boundary=(packet,u)=>{
   const values=[];
   for(let i=0;i<packet.uvs.length/2;i++)if(Math.abs(packet.uvs[i*2]-u)<1e-7){
    const coordinate=[...packet.paintCoordinates.slice(i*3,i*3+3)];
-   if(coordinate[2]===2)values.push(coordinate);
+   if(coordinate[2]===mode)values.push(coordinate);
   }
   return values;
  };
  const west=boundary(a,1),east=boundary(b,0);
  assert.ok(west.length>=2&&east.length>=2);
+ assert.ok(west.some(([along,across])=>along>1&&Math.abs(across)>.9));
  for(const [along,across] of west)assert.ok(east.some(p=>Math.abs(p[0]-along)<.001&&Math.abs(p[1]-across)<.001));
  const t=terrain();
- assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(9)},t),/CONTRACT/);
+ assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(12)},t),/CONTRACT/);
 });
 for(const [name,lines] of [
  ['right turn',[[[300,900],[1000,900],[1000,1600]]]],
@@ -237,6 +239,7 @@ test('mapped sidewalk semantics and a crossing point create disjoint raised appr
  const road=buildRoadSurface(buildRoadGraph([source]),t,undefined,{streetDetails:true,crossingPoints:[point]});
  const modes=road.paintCoordinates.filter((_,i)=>i%3===2);
  assert.ok(modes.includes(4));assert.ok(modes.includes(5));
+ assert.ok(modes.includes(8));assert.ok(modes.includes(ROAD_MATERIAL_MODE.curb));
  const curbClearance=[...road.walkableIndices].map(i=>[road.uvs[i*2],road.positions[i*3+1]]);
  assert.ok(curbClearance.some(([u,y])=>Math.abs(u-.5)<.006&&y<.04),'raised approach lowers at crossing');
  assert.ok(curbClearance.some(([u,y])=>Math.abs(u-.5)>.02&&y>.11),'same sidewalk is raised clear of crossing');

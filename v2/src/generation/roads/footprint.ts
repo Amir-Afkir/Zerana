@@ -108,7 +108,7 @@ export function roadFootprints(graph: RoadGraph, cell: WorldCellId,
     const delta: Point2 = [b[0] - a[0], b[1] - a[1]];
     const mm = metricAt([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
     const length = Math.hypot(delta[0] * mm[0], delta[1] * mm[1]);
-    const paintProjection: RoadFootprint['paintProjection'] = style.paintMode && length > 1e-9 ? {
+    const paintProjection: RoadFootprint['paintProjection'] = (style.paintMode || style.material === 'asphalt') && length > 1e-9 ? {
       origin: a,
       along: [delta[0] * mm[0] ** 2 / length, delta[1] * mm[1] ** 2 / length],
       across: [-delta[1] * mm[0] * mm[1] / length * 2 / style.widthMeters,

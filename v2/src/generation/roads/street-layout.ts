@@ -2,6 +2,7 @@ import { cross2 } from './convex.js';
 import type { Point2, ConvexPolygon } from './convex.js';
 import type { RoadFootprint } from './footprint.js';
 import type { RoadEdge } from './model.js';
+import { ROAD_MATERIAL_MODE } from './surface-style.js';
 import type { RoadSurfaceStyle } from './surface-style.js';
 
 export const ROAD_SIDEWALK_WIDTH_METERS = 1.65;
@@ -69,7 +70,7 @@ const CURB_COLOR: RoadSurfaceStyle['color'] = [.43, .408, .369];
 
 function pavement(widthMeters: number, priority: number, curb = false): RoadSurfaceStyle {
   return {widthMeters, widthProvenance: 'estimated', material: 'paved-path', materialProvenance: 'estimated',
-    color: curb ? CURB_COLOR : PAVEMENT_COLOR, priority, paintMode: curb ? 0 : 8};
+    color: curb ? CURB_COLOR : PAVEMENT_COLOR, priority, paintMode: curb ? ROAD_MATERIAL_MODE.curb : 8};
 }
 
 function rampStations(axis: Axis, offset: number, crossings: readonly Crossing[]): readonly number[] {
@@ -115,7 +116,7 @@ function sidewalk(key: string, axis: Axis, low: number, high: number, priority: 
         return elevation * clamp(factor, 0, 1);
       };
       append(`walk/${key}/${i}/${strip}`, box(axis, a, b, c, d), strip === 1 ? top : curb,
-        strip === 1 ? pavingProjection : undefined, heightAt);
+        pavingProjection, heightAt);
     }
   }
 }

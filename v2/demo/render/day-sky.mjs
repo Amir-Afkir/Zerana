@@ -35,14 +35,19 @@ export const skySampling = /* glsl */`
   uniform vec4 districtCloudFlow;
   uniform sampler2D districtCloudNoise;
 
-  vec3 sampleDistrictSky(vec3 ray) {
+  vec3 districtSkyBase(vec3 ray) {
     float altitude=max(ray.y,0.);
     float light=max(dot(ray,districtSkySun),0.);
     vec3 sky=mix(districtSkyHorizon,districtSkyZenith,pow(altitude,.53));
     vec3 sunGlow=vec3(.24,.145,.061)*pow(light,12.)+vec3(.90,.62,.29)*smoothstep(.9988,.9996,light);
     vec3 moonGlow=vec3(.027,.042,.079)*pow(light,24.)+vec3(.41,.54,.75)*smoothstep(.9995,.99982,light);
-    sky+=mix(sunGlow,moonGlow,smoothstep(.15,.95,districtSkyNight));
+    return sky+mix(sunGlow,moonGlow,smoothstep(.15,.95,districtSkyNight));
+  }
+
+  vec3 sampleDistrictSky(vec3 ray) {
+    vec3 sky=districtSkyBase(ray);
     if(ray.y<=.045)return sky;
+    float light=max(dot(ray,districtSkySun),0.);
 
     vec3 heading=districtCloudBasis*ray;
     vec2 horizonRay=heading.xz/max(heading.y,.045);
@@ -67,6 +72,21 @@ export const skySampling = /* glsl */`
     vec3 cloud=mix(shadow,districtCloudTint,clamp(.90-.62*shade+.29*rim+(grain-.5)*.20,0.,1.));
     float opacity=cover*clearing*smoothstep(0.,130.,1150.-districtCloudEye.y);
     return mix(sky,cloud,opacity);
+  }
+
+  // A rough reflection only needs the broad low cloud layer. Sample the live
+  // sky's projection with a wider mip footprint than the sky itself.
+  vec3 sampleStreetSky(vec3 ray) {
+    vec3 sky=districtSkyBase(ray);
+    vec3 heading=districtCloudBasis*ray;
+    if(heading.y<=.045)return sky;
+    vec2 uv=(districtCloudEye.xz+heading.xz/heading.y*max(0.,1150.-districtCloudEye.y))
+      /${LOW_PERIOD}.+districtCloudFlow.xy+vec2(.21,.56);
+    vec2 density=textureLod(districtCloudNoise,uv,1.8).rg;
+    float cover=smoothstep(districtCloudThreshold-.038,districtCloudThreshold+.080,density.r+(density.g-.5)*.11);
+    vec3 cloud=mix(vec3(.24,.30,.39),vec3(.039,.052,.082),districtSkyNight);
+    cloud=mix(cloud,districtCloudTint,.48);
+    return mix(sky,cloud,cover*smoothstep(.045,.24,heading.y));
   }`;
 
 export function createDaySky() {

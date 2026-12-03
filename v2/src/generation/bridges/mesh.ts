@@ -9,7 +9,7 @@ import type { StreetCrossingMarking } from '../roads/street-layout.js';
 import { bridgeCrossingPainter } from '../roads/crossing-paint.js';
 import { fraction } from '../roads/exact.js';
 import { metricAt } from '../roads/footprint.js';
-import { resolveRoadSurfaceStyle } from '../roads/surface-style.js';
+import { resolveRoadSurfaceStyle, roadAppearanceMode } from '../roads/surface-style.js';
 import { ROAD_SURFACE_LIMITS, roadSurfaceBytes, validateRoadSurface } from '../roads/surface.js';
 import type { RoadSurfaceBridge, RoadSurfacePacket } from '../roads/surface.js';
 import type { RoadApproachTriangle } from '../roads/approach-contact.js';
@@ -425,9 +425,9 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
   const style = resolveRoadSurfaceStyle({ ...profile.attributes, structure: 'ground', layer: 0 });
   if (!style && !railway) return null;
   const deck: Surface = railway || !style ? RAIL_MATERIAL.ballast : {
-    color: style.color, mode: style.paintMode === 3 ? 0 : style.paintMode, asphalt: style.material === 'asphalt',
+    color: style.color, mode: roadAppearanceMode(style, style.paintMode !== 3), asphalt: style.material === 'asphalt',
   };
-  const apron: Surface = {...deck, mode: 0};
+  const apron: Surface = {...deck, mode: style ? roadAppearanceMode(style, false) : 0};
   const half = halfRoadway(profile), thickness = profile.thicknessMeters;
   const sidewalkWidth = sidewalkSize(profile);
   const length = stations[stations.length - 1]!.distanceMeters;
