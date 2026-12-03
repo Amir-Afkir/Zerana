@@ -6,6 +6,7 @@ import { skySampling } from './day-sky.mjs';
 import { roadRepair,roadWear,roadWetness } from './road-weathering.mjs';
 import { sportPaint, sportPaintFunctions } from './sport-paint.mjs';
 import { randomSample, seamlessNoise } from './tile-noise.mjs';
+import { COVER_EDGE_BIT, COVER_ID_MASK } from './ground-cover.mjs';
 
 const PERIOD_METERS = 16;
 const TEXTURE_SIZE = 256;
@@ -43,7 +44,42 @@ const GROUND = /* glsl */`
   variation *= mix(.76, 1.27, zeranaDetail.g);
   diffuseColor.rgb *= mix(vec3(1.0), variation, 1.0 - smoothstep(32.0, 115.0, distanceMeters));
 `;
+const id = cover => `${LAND_SURFACE_IDS[cover]}.0`;
 const COVER_FUNCTIONS = /* glsl */`
+  uniform highp sampler2D zeranaCover;
+
+  int zeranaCoverCode(vec4 texel) { return int(floor(texel.a*255.+.5)); }
+  float zeranaCoverId(vec4 texel) { return float(zeranaCoverCode(texel)&${COVER_ID_MASK}); }
+  bool zeranaHardEdge(float id) {
+    return id==${id('WATER')}||id==${id('FOOTBALL')}||id==${id('BASKETBALL')}||id==${id('FIELD_LINE')};
+  }
+
+  vec3 zeranaGroundCover(vec2 uv,vec2 grain,float detail,out float coverId,out float influence) {
+    vec2 grid=clamp(uv,vec2(0.),vec2(1.))*vec2(textureSize(zeranaCover,0)-ivec2(2))+.5;
+    ivec2 lower=ivec2(floor(grid));
+    vec2 portion=fract(grid);
+    vec4 closest=texelFetch(zeranaCover,lower+ivec2(step(vec2(.5),portion)),0);
+    coverId=zeranaCoverId(closest);
+    influence=1.;
+    if ((zeranaCoverCode(closest)&${COVER_EDGE_BIT})==0) return closest.rgb;
+
+    vec4 sw=texelFetch(zeranaCover,lower,0), se=texelFetch(zeranaCover,lower+ivec2(1,0),0);
+    vec4 nw=texelFetch(zeranaCover,lower+ivec2(0,1),0), ne=texelFetch(zeranaCover,lower+ivec2(1,1),0);
+    vec4 labels=vec4(zeranaCoverId(sw),zeranaCoverId(se),zeranaCoverId(nw),zeranaCoverId(ne));
+    if (zeranaHardEdge(labels.x)||zeranaHardEdge(labels.y)||zeranaHardEdge(labels.z)||zeranaHardEdge(labels.w)) return closest.rgb;
+
+    // Keep the interpolation continuous at sample centres and cell borders.
+    // Metric grain breaks up straight raster edges in the walking view.
+    portion+=.98*(grain-.5)*portion*(1.-portion)*detail;
+    coverId=portion.y<.5?(portion.x<.5?labels.x:labels.y):(portion.x<.5?labels.z:labels.w);
+    vec4 weights=vec4((1.-portion.x)*(1.-portion.y),portion.x*(1.-portion.y),(1.-portion.x)*portion.y,portion.x*portion.y);
+    float support=dot(weights,vec4(equal(labels,vec4(coverId))));
+    // Fade the single material scan through the colour transition. The two
+    // sides meet at the same finish even at three-material corners.
+    influence=smoothstep(.75,.99,support);
+    return sw.rgb*weights.x+se.rgb*weights.y+nw.rgb*weights.z+ne.rgb*weights.w;
+  }
+
   float zeranaJoint(vec2 p, vec2 repeat, vec2 aa, float stagger, float width) {
     vec2 course = p * repeat;
     course.x += mod(floor(course.y), 2.0) * stagger;
@@ -60,9 +96,7 @@ const COVER_FUNCTIONS = /* glsl */`
       + zeranaJoint(position.xy, repeat, aa.xy, stagger, width) * weights.z;
   }
 `;
-const id = cover => `${LAND_SURFACE_IDS[cover]}.0`;
 const COVER_GROUND = /* glsl */`
-  float coverId = floor(texture2D(zeranaCoverIds, vZeranaTileUv).r * 255.0 + .5);
   float closeDetail = 1.0 - smoothstep(17.0, 66.0, distanceMeters);
   float macroGrain = zeranaDetail.r - .5;
   float microGrain = zeranaDetail.g - .5;
@@ -136,8 +170,10 @@ const COVER_GROUND = /* glsl */`
     tint = vec3(1.0);
     relief = .0;
   }
-  diffuseColor.rgb *= mix(vec3(1.0), tint, closeDetail);
-  relief *= 1.0 - smoothstep(11.0, 34.0, distanceMeters);
+  diffuseColor.rgb *= mix(vec3(1.0), tint, closeDetail*coverInfluence);
+  diffuseColor.rgb *= mix(1.,.84+.24*zeranaDetail.g+.08*zeranaDetail.r,closeDetail*(1.-coverInfluence));
+  coverRoughness=mix(.95,coverRoughness,coverInfluence);
+  relief=mix(.012,relief,coverInfluence)*(1.0-smoothstep(11.0,34.0,distanceMeters));
 `;
 const COVER_NORMAL = /* glsl */`
   vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
@@ -275,7 +311,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       if(max(pavement,frontage.r)>.54) scanLayer=${SCAN.pavers}.;
       if(frontage.g>.55) scanLayer=${SCAN.concrete}.;
     ` : `
-      float mapped=floor(texture2D(zeranaCoverIds,vZeranaTileUv).r*255.+.5);
+      float mapped=coverId;
       scanPeriod=2.;
       if(mapped==${id('ASPHALT')}||mapped==${id('HARDSCAPE')}){scanPeriod=4.;}
       else if(mapped==${id('CONCRETE')})scanLayer=${SCAN.concrete}.;
@@ -288,13 +324,14 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       else if(mapped==${id('GRAVEL')})scanLayer=${SCAN.gravel}.;
       else if(mapped==${id('WOOD')}){
         scanLayer=${SCAN.forestFloor}.;
-        diffuseColor.rgb*=vec3(1.20,.84,.66);
+        diffuseColor.rgb*=mix(vec3(1.),vec3(1.20,.84,.66),coverInfluence);
       }
       else if(mapped==${id('GRASS')} || mapped==${id('SCRUB')} || mapped==${id('FOOTBALL')})scanLayer=${SCAN.grass}.;
       else scanLayer=-1.;
     `}
     vec2 scanUv=projected/scanPeriod;
-    ${sampleScan}` : '';
+    ${cover ? sampleScan.replace('dFdx(scanUv), scanDy=dFdy(scanUv)','dFdx(projected)/scanPeriod, scanDy=dFdy(projected)/scanPeriod')
+      .replace('if(scanWeight>0.)','scanWeight*=coverInfluence; if(scanWeight>0.)') : sampleScan}` : '';
   const paths = district?.paths;
   const tileUv = district || cover;
   const appearance = road ? ROAD(kind === 'district-road') : kind === 'imagery' ? IMAGERY :
@@ -306,7 +343,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const roadOffset=road ? new THREE.Vector3(
     wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v12/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v13/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);
@@ -314,7 +351,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     shader.uniforms.zeranaDetailMap = { value: detail };
     shader.uniforms.zeranaBasis = { value: basis };
     shader.uniforms.zeranaOffset = { value: offset };
-    if (cover) shader.uniforms.zeranaCoverIds = { value: cover };
+    if (cover) shader.uniforms.zeranaCover = { value: cover };
     if (sport) Object.assign(shader.uniforms, sport);
     if (district) {
       shader.uniforms.zeranaGridOrigin = { value: district.origin };
@@ -357,7 +394,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       ${cover ? 'varying float vZeranaSlope;' : ''}
       ${road ? 'varying vec3 vZeranaRoad; varying float vZeranaRoadUp; uniform vec3 zeranaRoadOffset;' : ''}
       ${tileUv ? 'varying vec2 vZeranaTileUv;' : ''}
-      ${cover ? `uniform sampler2D zeranaCoverIds; ${COVER_FUNCTIONS}` : ''}
+      ${cover ? COVER_FUNCTIONS : ''}
       ${sport ? sportPaintFunctions : ''}
       ${district ? `
         uniform vec2 zeranaGridOrigin, zeranaMetricNorth, zeranaMetricSouth, zeranaHalfWidths;
@@ -365,7 +402,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
         ${paths ? 'uniform sampler2D zeranaPathMap;' : ''}
       ` : ''}
       ${shader.fragmentShader}
-    `.replace('#include <color_fragment>', /* glsl */`
+    `.replace('#include <map_fragment>',cover?'':'#include <map_fragment>').replace('#include <color_fragment>', /* glsl */`
       #include <color_fragment>
       vec3 surfacePosition = vZeranaPosition * ${1 / PERIOD_METERS};
       vec3 weights = pow(abs(normalize(vZeranaNormal)), vec3(4.0));
@@ -374,6 +411,8 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xz)${road?'':'.rgb'} * weights.y;
       zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy)${road?'':'.rgb'} * weights.z;
       float distanceMeters = length(vViewPosition);
+      ${cover ? `float coverId,coverInfluence;
+        diffuseColor.rgb*=zeranaGroundCover(vZeranaTileUv,zeranaDetail.rg,1.-smoothstep(17.,66.,distanceMeters),coverId,coverInfluence);` : ''}
       ${road ? ROAD_CLASSIFICATION(kind==='district-road') : ''}
       ${district ? '' : scanColor}
       ${appearance}

@@ -5,6 +5,7 @@ import {VectorTile} from '@mapbox/vector-tile';
 import {decodeVectorSnapshot,environmentPaths} from '../../demo/environment/vector-snapshot.mjs';
 import {RoadSource} from '../../demo/roads/road-source.mjs';
 import {buildRoadGraph} from '../../src/generation/roads/kernel.ts';
+import {COVER_EDGE_BIT,COVER_ID_MASK,groundCoverTexture,stitchGroundCover} from '../../demo/render/ground-cover.mjs';
 const id={z:16,x:32768,y:32768},meta={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
 const cell={scheme:'web-mercator',level:19,x:262147,y:262147};
 const ring=[[100,100],[3900,100],[3900,3900],[100,3900]],hole=[[1000,1000],[1000,2000],[2000,2000],[2000,1000]];
@@ -118,4 +119,29 @@ test('court-mask texture follows its ground finish through imagery toggles and r
  assert.equal(entry.mesh.material,entry.groundMaterial);
  view.releaseMaterial(entry,entry.groundMaterial);
  assert.equal(resources.size,0);
+});
+
+test('adjacent ground textures share the same samples across their edge',()=>{
+ const side=4, padded=side+2;
+ const tile=(color,id)=>groundCoverTexture({size:side,rgba:Uint8Array.from({length:side**2*4},(_,i)=>color+i),
+  materialIds:new Uint8Array(side**2).fill(id)});
+ const west=tile(32,1),east=tile(88,24),northEast=tile(120,14);
+ const pixel=(tile,x,y)=>Array.from(tile.texture.image.data.subarray(4*(y*padded+x),4*(y*padded+x+1)));
+ assert.deepEqual(pixel(west,side+1,2),pixel(west,side,2));
+ assert.equal(pixel(west,side,2)[3],1);
+ stitchGroundCover(west,(x,y)=>x===1?(y===1?northEast.source:y===0?east.source:null):null);
+ stitchGroundCover(east,(x,y)=>x===-1&&y===0?west.source:x===0&&y===1?northEast.source:null);
+ for(let row=1;row<=side;row++) {
+  const [a,b]=[pixel(west,side,row),pixel(west,side+1,row)];
+  assert.deepEqual(a,pixel(east,0,row));
+  assert.deepEqual(b,pixel(east,1,row));
+  assert.equal(a[3],1|COVER_EDGE_BIT);
+  assert.equal(b[3],24|COVER_EDGE_BIT);
+ }
+ assert.equal(pixel(west,side+1,side+1)[3]&COVER_ID_MASK,14);
+ assert.equal(pixel(west,2,2)[3],1);
+ const previousVersion=west.texture.version;
+ stitchGroundCover(west,(x,y)=>x===1?(y===1?northEast.source:y===0?east.source:null):null);
+ assert.equal(west.texture.version,previousVersion);
+ for(const {texture} of [west,east,northEast])texture.dispose();
 });

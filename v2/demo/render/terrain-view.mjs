@@ -9,6 +9,7 @@ import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { addSurfaceDetail, createSurfaceDetailTexture } from './surface-detail.mjs';
+import { groundCoverTexture, stitchGroundCover } from './ground-cover.mjs';
 import { districtPaving, updateDistrictApproaches } from './district-paving.mjs';
 import { sportPaintUniforms } from './sport-paint.mjs';
 
@@ -47,19 +48,9 @@ function imageryTexture(image) {
   return texture;
 }
 
-const coverIds = Symbol('ground material ids');
+const groundCover = Symbol('ground cover samples');
 const courtMask = Symbol('ground sport ownership mask');
 const frontageMask = Symbol('district frontage mask');
-function coverIdTexture({materialIds,size}) {
-  if(!materialIds)return null;
-  const texture=new THREE.DataTexture(materialIds,size,size,THREE.RedFormat);
-  texture.name='terrain-material-ids';
-  texture.minFilter=texture.magFilter=THREE.NearestFilter;
-  texture.generateMipmaps=false;
-  texture.needsUpdate=true;
-  return texture;
-}
-
 /** All Three.js ownership stays inside this render adapter. No providers or scheduling. */
 export class TerrainView{
   constructor(container,onError){
@@ -159,22 +150,36 @@ export class TerrainView{
       this.applyMetricGridMode();
       this.patchRoot.add(root);
       this.cellViews.push(cell);
-    }catch(error){root.removeFromParent();for(const resource of resources){resource.dispose();this.resources.delete(resource);}throw error;}
+      if (groundMaterial[groundCover]) this.stitchGround(packet.id);
+    }catch(error){
+      root.removeFromParent();
+      this.cellViews=this.cellViews.filter(cell=>cell.root!==root);
+      for(const resource of resources){resource.dispose();this.resources.delete(resource);}
+      throw error;
+    }
   }
   findCell(id){return this.cellViews.find(c=>c.packet.id.level===id.level&&c.packet.id.x===id.x&&c.packet.id.y===id.y);}
+  stitchGround({level,x,y}) {
+    const n=2**level;
+    const tileAt=(u,v)=>this.findCell({level,x:(u+n)%n,y:v})?.groundMaterial?.[groundCover];
+    for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
+      const tile=tileAt(x+dx,y+dy);
+      if (tile) stitchGroundCover(tile,(east,north)=>tileAt(x+dx+east,y+dy-north)?.source);
+    }
+  }
   makeGroundMaterial(packet,cover,own){
-    const texture=cover?own(imageryTexture({rgba:cover.rgba,width:cover.size,uvScale:1,uvOffset:0})):null;
-    const ids=cover&&coverIdTexture(cover);
-    if(ids && ['SNOW','ICE','BEACH','ROCK'].some(kind=>cover.materialIds.includes(LAND_SURFACE_IDS[kind])))this.scans.loadBiomes();
+    const samples=cover?.materialIds?groundCoverTexture(cover):null;
+    const texture=cover?own(samples?.texture??imageryTexture({rgba:cover.rgba,width:cover.size,uvScale:1,uvOffset:0})):null;
+    if(samples && ['SNOW','ICE','BEACH','ROCK'].some(kind=>cover.materialIds.includes(LAND_SURFACE_IDS[kind])))this.scans.loadBiomes();
     const {u,v}=projectMercator(packet.anchor.geodetic.longitudeRad,packet.anchor.geodetic.latitudeRad);
     const groundColor=nearMakkah(u,v,4500)?0x9b8876:0x737850;
     const material=own(new THREE.MeshStandardMaterial({map:texture,color:texture?0xffffff:groundColor,roughness:1,metalness:0}));
     const district=!texture&&packet.sourceId==='synthetic-district-v1'?districtPaving(packet):null;
     if(district?.paths)material[frontageMask]=own(district.paths);
-    if(ids)material[coverIds]=own(ids);
+    if(samples)material[groundCover]=samples;
     const courts=cover?.sportCourts ? sportPaintUniforms(cover.sportCourts,cover.size,own) : null;
     if(courts)material[courtMask]=courts.zeranaCourtMask.value;
-    return addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,ids,this.scans,courts);
+    return addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,samples?.texture,this.scans,courts);
   }
   makePhotoMaterial(texture){return new THREE.MeshBasicMaterial({map:texture,fog:false,toneMapped:false});}
   paintDistrictFrontage(cell,building,trees){
@@ -252,9 +257,10 @@ export class TerrainView{
     const own=resource=>{this.own(resource);cell.resources.add(resource);return resource;};
     cell.groundMaterial=this.makeGroundMaterial(cell.packet,cover,own);
     this.applyCellMaterial(cell);this.releaseMaterial(cell,previous);
+    if (cell.groundMaterial[groundCover] || previous[groundCover]) this.stitchGround(id);
   }
   releaseMaterial(cell,material){
-    for(const resource of [material,material.map,material[coverIds],material[courtMask],material[frontageMask]])if(resource&&cell.resources.delete(resource)){
+    for(const resource of [material,material.map,material[courtMask],material[frontageMask]])if(resource&&cell.resources.delete(resource)){
       this.resources.delete(resource);resource.dispose();
     }
   }
