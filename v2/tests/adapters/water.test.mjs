@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { WaterSource } from '../../demo/water/source.mjs';
@@ -12,6 +13,7 @@ import { syntheticElevation } from '../../src/generation/terrain/synthetic-eleva
 import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { area2 } from '../../src/generation/water/geometry.ts';
 import { value } from '../../src/generation/roads/exact.ts';
+import { WaterReflections, waterReflectionPlanes } from '../../demo/render/water-reflections.mjs';
 const ring=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 function tile(x=32768,y=32768,{empty=false,line=false,intermittent=false}={}){
  return canonicalizeEnvironmentTile({z:16,x,y,providerId:'fixture',version:'1',digest:'a'.repeat(64),layers:[
@@ -26,6 +28,62 @@ const sig=()=>new AbortController().signal;
 function input(extra={}){return {tiles:context(),terrain,source:'mapbox',profile:'flat',token:'pk.fixture',signal:sig(),...extra};}
 const heights={id:'fixture/dem',verticalReference:'UNRESOLVED_DATUM_PREVIEW',provenance:'estimated',heightAt:()=>11};
 const preview={...terrain,verticalReference:'UNRESOLVED_DATUM_PREVIEW',altitudeAuthority:'preview-only',sourceId:'mapbox.terrain-rgb/fixture/unresolved-preview-v1'};
+
+test('water reflections retain both basin heights and discard steep triangles',()=>{
+ const geometry=new THREE.BufferGeometry();
+ geometry.setAttribute('position',new THREE.Float32BufferAttribute([
+  -4,0,-12,-4,0,-8,0,0,-8,
+  0,.15,-12,0,.15,-8,4,.15,-8,
+  4,.15,-10,8,.35,-10,4,.15,-6,
+ ],3));
+ geometry.setIndex([0,2,1,3,5,4,6,8,7]);
+ const planes=waterReflectionPlanes(geometry);
+ assert.deepEqual(planes.map(plane=>Number(plane.center.y.toFixed(2))),[0,.15]);
+ assert.deepEqual(planes.map(plane=>plane.area),[8,8]);
+});
+test('water reflections hide water and sky only during the mirrored draw and restore render state',()=>{
+ const scene=new THREE.Scene();
+ scene.background=new THREE.Color(.4,.6,.8);
+ const sky=new THREE.Object3D();sky.name='district-sky';scene.add(sky);
+ const root=new THREE.Group(),lake=new THREE.Mesh(new THREE.PlaneGeometry(10,12).rotateX(-Math.PI/2).translate(0,0,-12));
+ lake.name='water-surface-preview';lake.geometry.computeBoundingBox();root.add(lake);scene.add(root);
+ const camera=new THREE.PerspectiveCamera(50,1.67,.05,20000);
+ camera.position.set(1,2,0);camera.lookAt(0,1.25,-8);
+ const shadowMap={autoUpdate:true,needsUpdate:true},background=scene.background;
+ let alpha=1,draws=0,copies=0,scissorTest=false;
+ const area=new THREE.Vector4(0,0,1240,750),viewport=area.clone(),scissor=area.clone();
+ const setArea=(area,args)=>args.length===1?area.copy(args[0]):area.set(...args);
+ const renderer={shadowMap,info:{render:{calls:1}},getRenderTarget:()=>null,
+  getDrawingBufferSize:size=>size.set(1240,750),getPixelRatio:()=>1,
+  getViewport:out=>out.copy(viewport),setViewport:(...args)=>setArea(viewport,args),
+  getScissor:out=>out.copy(scissor),setScissor:(...args)=>setArea(scissor,args),
+  getScissorTest:()=>scissorTest,setScissorTest:value=>{scissorTest=value;},
+  getClearAlpha:()=>alpha,setClearAlpha:value=>{alpha=value;},clear(){},render(reflectedScene,mirror){
+   assert.equal(reflectedScene,scene);
+   assert.equal(mirror.position.y,-2);
+   assert.equal(shadowMap.needsUpdate,false);
+   assert.equal(scene.background,null);
+   assert.equal(alpha,0);
+   assert.ok(scissorTest&&viewport.z<area.z&&viewport.w<area.w);
+   assert.equal(sky.visible,false);assert.equal(lake.visible,false);
+   draws++;
+  },copyFramebufferToTexture(texture){assert.ok(texture.isFramebufferTexture);copies++;}};
+ const frame={camera,scene,renderer,world:{},atmosphereLighting:{},cellViews:[{root}]};
+ const reflections=new WaterReflections();
+ try{
+  reflections.update(frame,100);
+  reflections.update(frame,101);
+  assert.equal(draws,1);
+  assert.equal(copies,1);
+  assert.equal(reflections.report().levels.length,1);
+  assert.equal(scene.background,background);
+  assert.equal(alpha,1);
+  assert.equal(scissorTest,false);
+  assert.ok(viewport.equals(area)&&scissor.equals(area));
+  assert.equal(shadowMap.needsUpdate,true);
+  assert.ok(lake.visible&&sky.visible);
+ }finally{reflections.dispose();lake.geometry.dispose();lake.material.dispose();}
+});
 
 test('water Earcut triangulates the original polygon and island without filling its hole',()=>{
  const g=prepareWaterGeometry(tile()),area=g.primitives.reduce((s,p)=>s+value(area2(p.polygon)),0);

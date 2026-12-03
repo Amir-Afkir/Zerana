@@ -7,15 +7,14 @@ import { elevationReads } from './readset.mjs';
 
 const waterAppearance=packet=>({moving:packet.flowAxis.some(component=>component!==0),bank:packet.shoreInfluence.some(value=>value>0)});
 
-/** Surface and GPU ownership follow the existing terrain root. Reflection is
- * a cheap procedural sky approximation, not a scene-reflection render pass. */
+/** Surface and GPU ownership follow the existing terrain root. */
 export class WaterLayer {
   constructor(session,stream){
     this.session=session;this.stream=stream;this.view=session.view;this.records=new Map();this.bytes=0;this.error=null;this.reused=0;this.evicted=0;this.nextReport=0;this.maxStageMs={};this.cacheBytes=0;this.groundRevision='';
     this.failures=new Map();
     this.requested=new URLSearchParams(location.search).get('water')!=='0';this.enabled=this.requested;
     const panel=document.createElement('section');panel.className='water-panel';
-    panel.innerHTML='<h2>Surfaces d’eau</h2><label class="consent"><input id="water-visible" type="checkbox" /> Afficher l’eau</label><p class="footnote">Chargement automatique · niveaux estimés · reflets simplifiés. Pas encore de baignade ni de profondeur physique.</p><p id="water-status" class="footnote" role="status"></p>';
+    panel.innerHTML='<h2>Surfaces d’eau</h2><label class="consent"><input id="water-visible" type="checkbox" /> Afficher l’eau</label><p class="footnote">Chargement automatique · niveaux estimés · reflets locaux adaptatifs.</p><p id="water-status" class="footnote" role="status"></p>';
     session.panel.append(panel);this.status=panel.querySelector('#water-status');this.toggle=panel.querySelector('input');this.toggle.checked=this.enabled;this.toggle.disabled=!this.requested;
     this.toggle.addEventListener('change',()=>{this.enabled=this.toggle.checked;for(const r of this.records.values())if(r.mesh)r.mesh.visible=this.enabled&&r.stage==='ready';this.report();},{signal:session.events.signal});this.report();
   }
@@ -94,6 +93,7 @@ export class WaterLayer {
       mappedRippleAxis:r.appearance.moving,mappedBankShade:r.appearance.bank}));
     const supportedMode=this.stream.config?.hydro||!this.stream.config?.engineering;
     window.__ZERANA_WATER_DEBUG__={enabled:this.enabled,requested:this.requested,cells,error:this.error,residentBytes:this.bytes,residentLimit:this.residentLimit,cacheBytes:this.cacheBytes,reused:this.reused,evicted:this.evicted,maxStageMs:this.maxStageMs,
+      reflection:this.view.waterReflections?.report(),
       heightAuthority:'estimated-not-hydraulically-qualified',terrainModified:this.stream.config?.hydro===true,collidersAdded:0,swimming:false,renderLiftMeters:this.stream.config?.hydro?0:.03,supportedMode};
     this.status.textContent=!this.requested?'Eau désactivée pour cette session (water=0).':!supportedMode?'Eau désactivée dans le mode routier seul.':`${cells.filter(c=>c.visible&&c.ready&&c.triangleCount).length} cellules d’eau visibles · niveaux estimés · ${this.error||'streaming et recyclage actifs'}`;
   }

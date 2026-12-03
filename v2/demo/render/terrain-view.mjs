@@ -13,6 +13,7 @@ import { groundCoverTexture, stitchGroundCover } from './ground-cover.mjs';
 import { WoodlandCanopyAtlases } from './woodland-canopy.mjs';
 import { districtPaving, updateDistrictApproaches } from './district-paving.mjs';
 import { sportPaintUniforms } from './sport-paint.mjs';
+import { WaterReflections } from './water-reflections.mjs';
 
 const MARKER_HEIGHT_METERS=1.8;
 const INITIAL_MODES=Object.freeze({wireframe:true,normals:false,metricGrid:false});
@@ -58,12 +59,13 @@ export class TerrainView{
     this.container=container;this.onError=onError;this.disposed=false;
     this.scene=new THREE.Scene();this.scene.background=new THREE.Color('#101820');
     this.camera=new THREE.PerspectiveCamera(50,1,0.05,20000);
-    this.renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+    this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.scans=createScannedMaterials(this.renderer.capabilities.getMaxAnisotropy());
     this.canopies=new WoodlandCanopyAtlases();
     this.surfaceDetail=createSurfaceDetailTexture(this.renderer.capabilities.getMaxAnisotropy());
+    this.waterReflections=new WaterReflections();
     this.renderer.domElement.setAttribute('aria-label','Terrain 3D');
     container.appendChild(this.renderer.domElement);
     this.controls=new OrbitControls(this.camera,this.renderer.domElement);this.controls.enableDamping=true;
@@ -98,6 +100,7 @@ export class TerrainView{
     this.resources.add(resource);return resource;
   }
   clearPatch(){
+    this.waterReflections?.reset();
     this.patchRoot.clear();for(const resource of this.resources)resource.dispose();this.resources.clear();
     this.cellViews=[];this.markerRoot=null;this.grid=null;
   }
@@ -388,7 +391,10 @@ export class TerrainView{
     if(Math.abs(near-this.camera.near)<.001)return;
     this.camera.near=near;this.camera.updateProjectionMatrix();
   }
-  setPhotoReference(enabled){this.photoReference=enabled===true;}
+  setPhotoReference(enabled){
+    this.photoReference=enabled===true;
+    if(this.photoReference)this.waterReflections.reset();
+  }
   humanView(){
     if(!this.markerAnchor)return;
     this.aerialDepth=false;
@@ -412,7 +418,10 @@ export class TerrainView{
   render(){
     if(this.disposed||this.deferRender)return;
     if(this.aerialDepth||this.camera.near!==.05)this.updateCameraDepth();
-    if(!this.photoReference){this.renderer.render(this.scene,this.camera);return;}
+    if(!this.photoReference){
+      this.waterReflections.update(this);
+      this.renderer.render(this.scene,this.camera);return;
+    }
     const hidden=[];
     for(const cell of this.cellViews)if(cell.root.visible&&cell.photoMaterial){
       for(const child of cell.root.children)if(child.visible&&child!==cell.mesh&&child!==cell.edge&&child!==cell.wire&&
@@ -444,6 +453,6 @@ export class TerrainView{
     if(this.disposed)return;this.disposed=true;cancelAnimationFrame(this.frame);
     this.observer.disconnect();this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost',this.contextLost);
-    this.clearPatch();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
+    this.clearPatch();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
   }
 }

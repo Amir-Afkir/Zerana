@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { DAYLIGHT } from './district-atmosphere.mjs';
 import { skySampling } from './day-sky.mjs';
+import { reflectionFragment, reflectionVertex } from './water-reflections.mjs';
 
 export function waterLightingUniforms(sky){
   return {
@@ -18,15 +19,19 @@ export function waterOptics(sky){
     float waterFresnel(vec3 n,vec3 eye){
       return .02+.98*pow(1.-clamp(dot(n,eye),0.,1.),5.);
     }
-    vec3 reflectedWater(vec3 n,vec3 eye,float fresnel,float bank,float flow){
+    vec3 reflectedWater(vec3 n,vec3 eye,float fresnel,float bank,float flow,vec4 localReflection){
       vec3 reflection=(vec4(reflect(-eye,n),0.)*viewMatrix).xyz;
       vec3 reflectedSky=mix(horizonColor,zenithColor,pow(clamp(reflection.y,0.,1.),.53));
       ${sky?'if(districtSkyEnabled>.5)reflectedSky=sampleStreetSky(reflection);':''}
+      reflectedSky=mix(reflectedSky,localReflection.rgb,localReflection.a);
       float glint=max(dot(reflection,sunDirection),0.);
       vec3 specular=mix(vec3(1.,.87,.65),vec3(.39,.55,.80),nightWater)*(.045*pow(glint,24.)+.30*pow(glint,220.));
       vec3 deep=mix(vec3(.022,.048,.041),vec3(.032,.050,.043),flow);
       vec3 shallows=mix(vec3(.065,.092,.053),vec3(.113,.097,.063),flow);
       return mix(mix(deep,shallows,.73*bank),reflectedSky*.73,.92*fresnel)+specular;
+    }
+    vec3 reflectedWater(vec3 n,vec3 eye,float fresnel,float bank,float flow){
+      return reflectedWater(n,eye,fresnel,bank,flow,vec4(0.0));
     }
     vec3 waterNightTint(){
       return mix(vec3(1.),vec3(.48,.60,.79),nightWater);
@@ -50,7 +55,9 @@ export function waterMaterial(cell,distantCoverage=null,view){
   }]);
   if(distantCoverage)uniforms.waterCoverage=distantCoverage;
   const sky=view?.daySky, grain=view?.surfaceDetail;
+  const reflections=!distantCoverage&&view?.waterReflections;
   Object.assign(uniforms,waterLightingUniforms(sky));
+  if(reflections)Object.assign(uniforms,reflections.uniforms);
   if(grain)uniforms.waterGrain={value:grain};
   const material=new THREE.ShaderMaterial({uniforms,fog:true,depthTest:true,depthWrite:true,
     defines:distantCoverage?{DISTANT_WATER:1}:{},
@@ -63,6 +70,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
       varying vec2 waterUv;
       varying vec3 waterNormal, waterEast, waterView;
       varying float waterBank;
+      ${reflections?reflectionVertex:''}
       #include <fog_pars_vertex>
       void main(){
         waterUv=uv;
@@ -77,6 +85,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         waterEast=normalize(normalMatrix*vec3(1.0,0.0,0.0));
         vec4 mvPosition=modelViewMatrix*vec4(position,1.0);
         waterView=-mvPosition.xyz;
+        ${reflections?'waterWorldPosition=(modelMatrix*vec4(position,1.0)).xyz;':''}
         gl_Position=projectionMatrix*mvPosition;
         #include <fog_vertex>
       }`,
@@ -98,6 +107,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
       varying vec2 waterFlow;
       #endif
       ${waterOptics(sky)}
+      ${reflections?reflectionFragment:''}
       ${grain?'uniform sampler2D waterGrain;':''}
       #include <fog_pars_fragment>
 
@@ -162,7 +172,12 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #endif
         vec3 eye=normalize(waterView);
         float fresnel=waterFresnel(n,eye);
-        vec3 water=reflectedWater(n,eye,fresnel,bank,flow);
+        vec4 localReflection=vec4(0.0);
+        ${reflections?`if(distant<1.0){
+          localReflection=waterSceneReflection(vec2(ripples.x,-ripples.y)*mix(.74,1.12,flow),flow);
+          localReflection.a*=mix(1.0,.73,flow)*(1.0-distant);
+        }`:''}
+        vec3 water=reflectedWater(n,eye,fresnel,bank,flow,localReflection);
         #ifndef DISTANT_WATER
         // Narrow contact band. Colour variations follow the mapped bank and disappear with distance.
         float contact=smoothstep(.84,.99,waterBank)*(1.-distant);
