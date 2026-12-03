@@ -88,6 +88,9 @@ async def verify_crossing(browser, url):
           return stream.prefetchKeys.length===3 && stream.prefetchKeys.every(key=>ready.includes(key));
         }''', timeout=20000)
         before = await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
+        horizon = await page.evaluate('window.__ZERANA_SCENERY_DEBUG__')
+        assert horizon['sectors'] >= 9 and all(horizon['visible'].get(kind, 0) > 0
+                                               for kind in ('cover','road','buildings','trees')), horizon
         await page.keyboard.down('ArrowUp')
         try:
             await page.wait_for_function('''count => window.__ZERANA_STREAM_DEBUG__.windowSwitches>count''',
@@ -98,6 +101,8 @@ async def verify_crossing(browser, url):
         entering = set(after['shownKeys']) - set(before['shownKeys'])
         assert len(after['shownKeys']) == 9 and len(entering) == 3, after
         assert entering == set(before['prefetchKeys'])
+        after_horizon = await page.evaluate('window.__ZERANA_SCENERY_DEBUG__')
+        assert set(horizon['loadedKeys']).issubset(after_horizon['loadedKeys'])
         assert await page.evaluate('''() => {
           const details=window.__ZERANA_DISTRICT_DEBUG__.cells;
           return window.__ZERANA_STREAM_DEBUG__.shownKeys.every(key=>details.some(cell=>cell.key===key&&cell.stage==='ready'));

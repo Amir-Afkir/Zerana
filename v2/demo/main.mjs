@@ -30,6 +30,7 @@ import { buildReliefPreview, MAX_RELIEF_TILES } from './hydro/relief-preview.mjs
 import { RoadSurfaceLayer } from './roads/surface-layer.mjs';
 import { RoadSession } from './roads/road-session.mjs';
 import { StreamSession } from './streaming/stream-session.mjs';
+import { DistrictScenery } from './streaming/district-scenery.mjs';
 import { STREAM_LIMITS, streamCellKey } from '../src/streaming/selection.ts';
 import { PLAYER } from '../src/runtime/metric-player.ts';
 import { PlayerSession } from './runtime/player-session.mjs';
@@ -63,6 +64,7 @@ let view, playerSession, streamSession, roadSession, details, atmosphere, packet
 let cameraMode=params.get('view')==='map'||params.get('source')==='bridges'&&params.get('view')!=='walk'?'map':'walk';
 let imageryRequested=params.get('imagery')==='1', photoReference=false, bridgeScene=null;
 let activeSite=null,flatLandmarkBase,showLandmarks=false, landmarks=null, horizon=null,loadingRelief=null,startupTimings=null;
+let districtScenery=null;
 const pendingScenery=new Map();
 const pendingRelief=new Map();
 const MAX_PENDING_SCENERY=16;
@@ -98,7 +100,7 @@ function syncHorizonCoverage(){
     const detail=details?.records.get(key);
     if(detail?.stage!=='ready'||detail.road.cell!==cell)continue;
     if(detail.road.buildings)ready.buildings.push(id);
-    if(detail.road.bundle.dressing)ready.vegetation.push(id);
+    if(detail.road.bundle.dressing||districtScenery)ready.vegetation.push(id);
   }
   try{
     horizon.setPhotoReference(view.photoReference);
@@ -106,7 +108,7 @@ function syncHorizonCoverage(){
     horizon.setSceneryLighting?.(view.atmosphereLighting);
     horizon.sync(view.world,ready.cover,visible.map(cell=>cell.packet),ready);
     window.__ZERANA_SCENERY_DEBUG__=horizon.scenerySnapshot();
-    atmosphere?.setSceneryVisible(!view.photoReference&&window.__ZERANA_SCENERY_DEBUG__.sectors>=4);
+    atmosphere?.setSceneryVisible(!view.photoReference&&(districtScenery?.present??window.__ZERANA_SCENERY_DEBUG__.sectors>=4));
   }catch{/* The playable surfaces have already been committed independently. */}
 }
 function queueScenery(target,scenery,limit=MAX_PENDING_SCENERY){
@@ -138,10 +140,15 @@ function stageScenery(){
   }
   const sector=pendingScenery.get(selected);
   pendingScenery.delete(selected);
+  const wanted=districtScenery&&new Set(districtScenery.wanted.map(id=>`${id.level}/${id.x}/${id.y}`));
+  const {level,x,y}=sector.id;
+  const sectorKey=`${level}/${x}/${y}`;
+  if(wanted&&!wanted.has(sectorKey))return;
   try{
-    horizon.installScenery([sector],world,focus);
+    horizon.installScenery([sector],world,focus,wanted);
+    if(districtScenery&&!horizon.scenery.has(sectorKey))districtScenery.reject(sector.id);
     horizonDirty=true;metricsPending=true;
-  }catch{/* One optional sector can fail without removing the last visible version. */}
+  }catch{districtScenery?.reject(sector.id);}
 }
 function frameMap(){
   const cityView=!!providerReport&&!manualMode&&!view.photoReference&&!activeSite&&streamSession.config?.hydro;
@@ -422,9 +429,14 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     details.reset();roadSession?.reset();streamSession?.stop();
     replacingWorld=true;playerSession.discardGround();
     landmarks.clear();
+    districtScenery?.dispose();districtScenery=null;nextHorizonInstall=0;
     pendingScenery.clear();pendingRelief.clear();window.__ZERANA_SCENERY_DEBUG__=null;mapCameraMoved=false;
     if(loadingRelief)finishLoadingRelief(true);
     else{horizon?.clear();horizon=null;}
+    if(district&&!manualMode&&params.get('scenery')!=='0'){
+      horizon=new ReliefHorizon(view.scene);
+      districtScenery=new DistrictScenery(sector=>queueScenery(pendingScenery,[sector]));
+    }
     activeSite=site;
     showLandmarks=!!site || (isMapbox && visuals);
     flatLandmarkBase=offlineSite?markerPosition.ellipsoidHeightMeters:undefined;
@@ -479,7 +491,7 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     if(keepPreview)$('source-badge').textContent=site.name+' · fond Mapbox indisponible';
     else finishLoadingRelief();
     $('offline-landmark').hidden=!(site && isMapbox && error.name!=='AbortError');
-    if(replacingWorld){details.reset();landmarks.clear();activeSite=null;showLandmarks=false;playerSession.discardGround();streamSession.discardGround();roadSession.reset();view.clearPatch();horizon?.clear();horizon=null;pendingScenery.clear();pendingRelief.clear();window.__ZERANA_SCENERY_DEBUG__=null;packets=[];seamCache=null;}
+    if(replacingWorld){details.reset();landmarks.clear();activeSite=null;showLandmarks=false;playerSession.discardGround();streamSession.discardGround();roadSession.reset();view.clearPatch();horizon?.clear();horizon=null;districtScenery?.dispose();districtScenery=null;pendingScenery.clear();pendingRelief.clear();window.__ZERANA_SCENERY_DEBUG__=null;packets=[];seamCache=null;}
     status(keepPreview?'Terrain Mapbox indisponible ('+error.message+').':
       error.name==='AbortError'&&!replacingWorld?'Chargement annulé ; scène précédente conservée.':error.message,true);
   }}
@@ -580,6 +592,13 @@ try{
   const playerFrame=view.onFrame;
   view.onFrame=dt=>{
     playerFrame(dt);streamSession.followPlayerWindow();
+    const position=playerSession.player?.state.ecefPosition;
+    if(districtScenery&&position&&!busy&&!document.hidden){
+      const previous=districtScenery.present;
+      districtScenery.update(ecefToGeodetic(position),id=>horizon.scenery.has(`${id.level}/${id.x}/${id.y}`),
+        id=>pendingScenery.has(streamCellKey(id)));
+      if(previous!==districtScenery.present)horizonDirty=true;
+    }
     atmosphere.update(dt);
     if(gameControls&&playerSession.active&&!busy&&!document.hidden){
       const {lastPose,physics}=playerSession;
@@ -725,7 +744,7 @@ try{
     const next=createGeoAnchor(ecefToGeodetic(threeLocalToEcef([512,0,0],world)));
     view.rebase(next);world=next;syncHorizon();rebases++;playerSession.rebase(next);view.render();refreshMetrics();
   });
-  window.addEventListener('pagehide',()=>{addressSearch.dispose();suspendGameWorld();finishLoadingRelief();horizon?.clear();landmarks?.dispose();details.reset();details.doors?.dispose();details.buildings.dispose();details.greenery.dispose();atmosphere.dispose();roadSession.dispose();streamSession.dispose();playerSession.dispose();view.dispose();},{once:true});
+  window.addEventListener('pagehide',()=>{addressSearch.dispose();suspendGameWorld();finishLoadingRelief();districtScenery?.dispose();horizon?.clear();landmarks?.dispose();details.reset();details.doors?.dispose();details.buildings.dispose();details.greenery.dispose();atmosphere.dispose();roadSession.dispose();streamSession.dispose();playerSession.dispose();view.dispose();},{once:true});
   if(!gameMode)void build({quickStart:true});
 }catch(error){initializationError=error;status(`Initialisation WebGL impossible : ${error.message}`,true);}
 
@@ -802,7 +821,7 @@ function gameCellReadiness(key,bundle){
   if(!config.visuals)return null;
   const road = surface.records.get(key);
   if(road?.bundle!==bundle)return surface.failures.get(key)===bundle?'nearby-roads-unavailable':'nearby-roads';
-  if(road.buildings?.buildings.length || bundle.dressing){
+  if(road.buildings?.buildings.length || bundle.dressing || config.profile==='district'&&road.buildings){
     const detail = details.records.get(key);
     if(detail?.road!==road || detail.stage!=='ready'){
       return detail?.stage==='unavailable'?'nearby-details-unavailable':'nearby-details';
@@ -837,7 +856,7 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
   const waitSignal = signal ? AbortSignal.any([signal,launch.signal]) : launch.signal;
   return new Promise((resolve,reject)=>{
     let frame, timer, keys, settledFrames=0;
-    let reason='world-rebuilding', playable=false;
+    let reason='world-rebuilding', playable=false, sceneryDeadline;
     const started = performance.now();
     function clean(){
       if(frame!==undefined)cancelAnimationFrame(frame);
@@ -876,6 +895,10 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
           details.doors.resumeInteriorHeight=undefined;
           settledFrames=0;
           reason='checkpoint-reseated';
+        }
+        if(!reason&&districtScenery&&!districtScenery.ready&&!districtScenery.failed.size){
+          sceneryDeadline??=performance.now()+1600;
+          if(performance.now()<sceneryDeadline)reason='distant-district';
         }
       }else reason = 'world-rebuilding';
     }

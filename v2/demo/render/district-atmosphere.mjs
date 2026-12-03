@@ -78,6 +78,7 @@ export class DistrictAtmosphere {
     this.fog = new THREE.Fog(DAYLIGHT.horizon, 44, 124);
     this.sceneryBlend = 0;
     this.sceneryVisible = false;
+    this.districtWidth = 0;
     view.daySky=createDaySky();
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 16), new THREE.ShaderMaterial({
       uniforms: view.daySky.uniforms,
@@ -120,11 +121,13 @@ export class DistrictAtmosphere {
     scene.fog = enabled ? this.fog : this.initial.fog;
     this.sceneryBlend = 0;
     this.sceneryVisible = false;
+    this.districtWidth = 0;
     this.extendedView = !district && !landmarkVisit;
     if (enabled) {
       this.view.daySky.setAnchor(packet.anchor);
       const middle = packet.subdivisions * 3;
       const width = Math.abs(packet.positions[middle] - packet.positions[0]);
+      if(district)this.districtWidth=width;
       this.fogNear = district ? THREE.MathUtils.clamp(width * 0.56, 16, 60) : 78;
       this.fogFar = district ? THREE.MathUtils.clamp(width * 1.9, 42, 136) : 225;
       if(landmarkVisit){this.fogNear=450;this.fogFar=1600;}
@@ -199,10 +202,12 @@ export class DistrictAtmosphere {
       renderer.toneMappingExposure=THREE.MathUtils.damp(renderer.toneMappingExposure,target,2.4,Math.min(dt,.1));
     }
     // Keep the area around the orbit target legible when viewing shorelines from above.
-    const targetBlend=Number(this.extendedView&&this.sceneryVisible);
+    const targetBlend=Number((this.extendedView||this.districtWidth>0)&&this.sceneryVisible);
     this.sceneryBlend=THREE.MathUtils.damp(this.sceneryBlend,targetBlend,4,Math.min(dt,.1));
-    const near=THREE.MathUtils.lerp(this.fogNear,155,this.sceneryBlend);
-    const far=THREE.MathUtils.lerp(this.fogFar,860,this.sceneryBlend);
+    const longNear=this.districtWidth?Math.max(this.fogNear,this.districtWidth*.76):155;
+    const longFar=this.districtWidth?Math.max(this.fogFar,Math.min(255,this.districtWidth*3.35)):860;
+    const near=THREE.MathUtils.lerp(this.fogNear,longNear,this.sceneryBlend);
+    const far=THREE.MathUtils.lerp(this.fogFar,longFar,this.sceneryBlend);
     const orbitOffset = controls.enabled ? Math.max(0, eye.distanceTo(controls.target) - near * 0.5) : 0;
     this.fog.near = near + orbitOffset;
     this.fog.far = far + orbitOffset;

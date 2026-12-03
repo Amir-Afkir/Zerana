@@ -80,13 +80,28 @@ function reliefGroundColor(anchor) {
   return nearMakkah(u,v,10000)?0x9b8876:0x737850;
 }
 
-function maskMaterial(material, coverage) {
+function maskMaterial(material, coverage, facades = false) {
+  material.customProgramCacheKey = () => facades ? 'scenery-window-grid' : 'relief-coverage';
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
     shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\nvReliefUv = uv;');
     shader.fragmentShader = 'uniform sampler2D reliefCoverage;\nvarying vec2 vReliefUv;\n' + shader.fragmentShader.replace(
       '#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (texture2D(reliefCoverage, vReliefUv).r > 0.5) discard;');
+    if(facades){
+      shader.vertexShader='attribute vec3 sceneryFacade; varying vec3 vSceneryFacade;\n'+shader.vertexShader
+        .replace('#include <begin_vertex>','#include <begin_vertex>\nvSceneryFacade=sceneryFacade;');
+      shader.fragmentShader='varying vec3 vSceneryFacade;\n'+shader.fragmentShader
+        .replace('#include <color_fragment>',`#include <color_fragment>
+          vec2 opening=abs(fract(vSceneryFacade.xy)-.5);
+          vec2 aa=clamp(fwidth(vSceneryFacade.xy),vec2(.007),vec2(.12));
+          vec2 frame=1.-smoothstep(vec2(.20,.258),vec2(.20,.258)+aa,opening);
+          vec2 glass=1.-smoothstep(vec2(.16,.211),vec2(.16,.211)+aa,opening);
+          float facing=step(.5,vSceneryFacade.z);
+          diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*1.17,frame.x*frame.y*facing);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.055,.067,.078),glass.x*glass.y*facing*.87);
+        `);
+    }
   };
   return material;
 }
@@ -98,7 +113,7 @@ function reliefMaterial(packet, coverage) {
 }
 
 function makeSceneryLayer(layer, id, cells, emptyMask) {
-  const {kind,positions,normals,uvs,indices,colors,map} = layer;
+  const {kind,positions,normals,uvs,indices,colors,map,facades} = layer;
   const count = positions?.length / 3;
   if (!Object.hasOwn(SCENERY_COVERAGE, kind) || !(positions instanceof Float32Array) ||
       !(normals instanceof Float32Array) || !(uvs instanceof Float32Array) || !(colors instanceof Uint8Array) ||
@@ -107,11 +122,13 @@ function makeSceneryLayer(layer, id, cells, emptyMask) {
       normals.length !== positions.length || colors.length !== positions.length || uvs.length !== count * 2) return null;
   if (map && (kind !== 'cover' || !Number.isInteger(map.size) || map.size < 1 || map.size > 256 ||
     !(map.rgba instanceof Uint8Array) || map.rgba.length !== map.size ** 2 * 4)) return null;
+  if(facades && (kind!=='buildings' || !(facades instanceof Float32Array) || facades.length!==positions.length)) return null;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3, true));
+  if(facades)geometry.setAttribute('sceneryFacade',new THREE.BufferAttribute(facades,3));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();
   const texture = map ? new THREE.DataTexture(map.rgba, map.size, map.size) : null;
@@ -124,7 +141,7 @@ function makeSceneryLayer(layer, id, cells, emptyMask) {
   const material = kind === 'water' ? waterMaterial({packet:{id}},coverage) : maskMaterial(new THREE.MeshLambertMaterial({
       color: 0xffffff, map: texture, vertexColors: true, side: THREE.DoubleSide,
       ...(kind === 'cover' ? {polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1} : {}),
-    }), coverage);
+    }), coverage, !!facades);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = `scenery-${kind}`;
   return {...record, kind, mesh, texture, triangles: indices.length / 3, complete: kind === 'cover' && layer.complete === true};
@@ -321,15 +338,16 @@ export class ReliefHorizon {
     }
   }
 
-  sceneryEvictions(packet, bytes, old, world, focus) {
+  sceneryEvictions(packet, bytes, old, world, focus, wanted) {
     let count = this.scenery.size + (old ? 0 : 1);
     let total = this.sceneryBytes + bytes - (old?.bytes ?? 0);
     if (count <= MAX_SCENERY_SECTORS && total <= MAX_SCENERY_BYTES) return [];
     const priority = sector => {
       const [x,,z] = sector.group ? sector.group.matrix.elements.slice(12,15) : frameTransform(sector.anchor, world).translationMeters;
-      return {protected:this.cells.some(cell => containsCell(sector.id,cell)), distance:(x-focus[0])**2+(z-focus[2])**2};
+      return {protected:this.cells.some(cell => containsCell(sector.id,cell)), wanted:!!wanted?.has(tileKey(sector.id)),
+        distance:(x-focus[0])**2+(z-focus[2])**2};
     };
-    const compare = (a,b) => Number(b.protected)-Number(a.protected) || a.distance-b.distance;
+    const compare = (a,b) => Number(b.protected)-Number(a.protected) || Number(b.wanted)-Number(a.wanted) || a.distance-b.distance;
     const next = priority(packet), victims = [];
     const residents = [...this.scenery].filter(([,sector]) => sector !== old)
       .map(([key,sector]) => ({key,bytes:sector.bytes,...priority(sector)})).sort((a,b) => compare(b,a));
@@ -343,7 +361,7 @@ export class ReliefHorizon {
     return null;
   }
 
-  installScenery(packets, world, focus = [0,0,0]) {
+  installScenery(packets, world, focus = [0,0,0], wanted) {
     if (!world || !Array.isArray(packets) || !packets.length) return;
     this.sync(world, this.cells, this.detailedPackets);
     if (!this.emptyMask) this.emptyMask = maskTexture(new Uint8Array(1), 1);
@@ -356,9 +374,9 @@ export class ReliefHorizon {
       if (old?.revision === packet.revision) continue;
       const bytes = packet.layers.reduce((sum, layer) => sum + (layer.positions?.byteLength ?? 0) +
         (layer.normals?.byteLength ?? 0) + (layer.indices?.byteLength ?? 0) + (layer.colors?.byteLength ?? 0) +
-        (layer.uvs?.byteLength ?? 0) + (layer.map?.rgba?.byteLength ?? 0), 0);
+        (layer.uvs?.byteLength ?? 0) + (layer.map?.rgba?.byteLength ?? 0) + (layer.facades?.byteLength ?? 0), 0);
       if (bytes <= 0 || bytes > MAX_SCENERY_BYTES || new Set(packet.layers.map(layer => layer.kind)).size !== packet.layers.length) continue;
-      const victims = this.sceneryEvictions(packet,bytes,old,world,focus);
+      const victims = this.sceneryEvictions(packet,bytes,old,world,focus,wanted);
       if (!victims) continue;
       const group = new THREE.Group(), layers = [];
       group.name = `scenery-sector-${key}`;

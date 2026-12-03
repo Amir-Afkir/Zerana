@@ -10,6 +10,7 @@ import { buildingSeed } from './model.js';
 import type { BuildingFootprint } from './model.js';
 
 export const DISTRICT_GRID = Object.freeze({ sourceLevel: 16, extent: 4096, step: 512, arterialStep: 2048 });
+export const DISTRICT_SCENERY_LEVEL = DISTRICT_GRID.sourceLevel + 1;
 const { sourceLevel, extent, step, arterialStep } = DISTRICT_GRID;
 const period = extent * 2 ** sourceLevel;
 

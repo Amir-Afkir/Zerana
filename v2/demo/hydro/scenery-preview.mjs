@@ -1,20 +1,26 @@
 import earcut from 'earcut';
-import { geodeticToEcef } from '../../src/geo/ecef.ts';
+import { ecefToGeodetic, geodeticToEcef } from '../../src/geo/ecef.ts';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { frameTransform, transformDirection, transformPoint } from '../../src/geo/floating-origin.ts';
 import { geodeticRadians } from '../../src/geo/geodetic.ts';
 import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
-import { unprojectMercator } from '../../src/geo/mercator.ts';
-import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
+import { projectMercator, unprojectMercator } from '../../src/geo/mercator.ts';
+import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { meters } from '../../src/geo/units.ts';
 import { clipEnvironmentCell } from '../../src/generation/environment/kernel.ts';
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
-import { buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
+import { buildBuildingPacket, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
 import { BUILDING_LIMITS, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
+import { DISTRICT_GRID, syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
+import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 import { metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { haramPavingAt, makkahClockBaseAt, nearMakkah } from '../../src/generation/landmarks/catalog.ts';
-import { resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
+import { DEFAULT_ROAD_WIDTHS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
+import { ROAD_SIDEWALK_WIDTH_METERS } from '../../src/generation/roads/street-layout.ts';
+import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
+import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
+import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
 
 const LAYER_VERTICES = { cover: 289, road: 7600, water: 2200, buildings: 12200, trees: 4000 };
 const MAX_PARENT_LEVEL_GAP = 2;
@@ -77,16 +83,18 @@ function sectorFrame(id, relief, source) {
   return { id, anchor, steps, sample, toUV, geographic, atHeight, metric, base };
 }
 
-function layerBuilder(kind) {
+function layerBuilder(kind, withFacades = false) {
   const positions = [], normals = [], colors = [], uvs = [], indices = [];
+  const facades = withFacades ? [] : null;
   const room = count => positions.length / 3 + count <= LAYER_VERTICES[kind];
-  const vertex = (p, uv, color, n) => {
+  const vertex = (p, uv, color, n, wall) => {
     const index = positions.length / 3;
     positions.push(...p); uvs.push(...uv); normals.push(...n);
     colors.push(...color.map(value => Math.round(clamp(value * 255, 0, 255))));
+    if (facades) facades.push(...(wall ?? [0,0,0]));
     return index;
   };
-  const face = (points, coords, color, upward = false) => {
+  const face = (points, coords, color, upward = false, windowGrid) => {
     if (points.length < 3 || !room(points.length) || points.some(p => !p)) return;
     const b = points[1].map((v,i) => v - points[0][i]);
     let c, n, length = 0;
@@ -100,7 +108,7 @@ function layerBuilder(kind) {
     const reverse = upward && n[1] < 0;
     n = n.map(value => value / (reverse ? -length : length));
     const start = positions.length / 3;
-    points.forEach((point,i) => vertex(point, coords[i], color, n));
+    points.forEach((point,i) => vertex(point, coords[i], color, n, windowGrid?.[i]));
     for (let i = 1; i + 1 < points.length; i++) {
       if (reverse) indices.push(start,start+i+1,start+i);
       else indices.push(start,start+i,start+i+1);
@@ -108,7 +116,8 @@ function layerBuilder(kind) {
   };
   return { indices, room, vertex, face,
     finish: () => indices.length ? { kind, positions: Float32Array.from(positions), normals: Float32Array.from(normals),
-      uvs: Float32Array.from(uvs), colors: Uint8Array.from(colors), indices: Uint16Array.from(indices) } : null };
+      uvs: Float32Array.from(uvs), colors: Uint8Array.from(colors), indices: Uint16Array.from(indices),
+      ...(facades && {facades: Float32Array.from(facades)}) } : null };
 }
 
 function clip(points, axis, boundary, keepBelow) {
@@ -193,15 +202,14 @@ function urbanGround(frame, cover, footprints) {
   return {size,rgba,materialIds:classes,cellKey:`web-mercator/${id.level}/${id.x}/${id.y}`};
 }
 
-function groundCover(frame, cover) {
-  if (!cover) return null;
+function groundCover(frame, cover, tint = [1,1,1], lift = GROUND_LIFT) {
   const builder = layerBuilder('cover'), grid = frame.steps, width = grid + 1;
   const valid = [];
   for (let row = 0; row <= grid; row++) for (let column = 0; column <= grid; column++) {
-    const uv = [column / grid, row / grid], p = frame.sample(uv, GROUND_LIFT);
+    const uv = [column / grid, row / grid], p = frame.sample(uv, lift);
     const normal = frame.sample(uv,0,frame.base.normals);
     valid.push(!!p);
-    builder.vertex(p ?? [0,0,0], uv, [1,1,1], normal ?? [0,1,0]);
+    builder.vertex(p ?? [0,0,0], uv, tint, normal ?? [0,1,0]);
   }
   for (let row = 0; row < grid; row++) for (let column = 0; column < grid; column++) {
     const a = row * width + column, b = a + 1, c = a + width, d = c + 1;
@@ -210,6 +218,7 @@ function groundCover(frame, cover) {
   }
   const layer = builder.finish();
   if (!layer) return null;
+  if (!cover) return {...layer,complete:valid.every(Boolean)};
   const stride = cover.size * 4, rgba = new Uint8Array(cover.rgba.length);
   // The scenery UV and coverage mask both start at the northern edge.
   for (let row = 0; row < cover.size; row++) {
@@ -298,21 +307,35 @@ function waterLayer(frame, profile) {
   return water.finish();
 }
 
-function roofFaces(builder, frame, rings, ground, top, style, footprint, owner) {
+function roofFaces(builder, frame, rings, ground, top, style, owner) {
   const roofColor = colorsOf(style.roofColor);
-  const roof = style.roofHeight > .1 && pitchedRoofFrame(ground[0],footprint.roofOrientation,footprint.roofDirectionDegrees);
+  const roof = style.roofHeight > .1 && pitchedRoofFrame(ground[0],style.roofOrientation,style.roofDirectionDegrees);
   if (roof && ['gable','hip','mansard','pyramid'].includes(style.roofStyle) && ground.length === 1) {
     const corners = roof.points.map(point => rings[0][ground[0].indexOf(point)]);
-    const [a,b,c,d] = corners;
-    const left = interpolate(a,d,.5), right = interpolate(b,c,.5);
-    const centre = interpolate(left,right,.5);
-    const inset = style.roofStyle === 'gable' ? 0 : style.roofStyle === 'pyramid' ? 1 : .28;
-    const ridgeA = interpolate(left,centre,inset), ridgeB = interpolate(right,centre,inset);
+    let [a,b,c,d] = corners;
     const edgeHeight = height => uv => {
       const p = frame.sample(uv);
       return p && [p[0],height,p[2]];
     };
-    const eave = edgeHeight(top), ridge = edgeHeight(top+style.roofHeight);
+    let eave = edgeHeight(top);
+    const ridge = edgeHeight(top+style.roofHeight);
+    if (style.roofStyle==='mansard') {
+      const center=interpolate(interpolate(a,b,.5),interpolate(c,d,.5),.5);
+      const shoulders=corners.map(uv=>interpolate(uv,center,.24));
+      const shoulder=edgeHeight(top+style.roofHeight*.78);
+      for(let i=0;i<4;i++){
+        const j=(i+1)%4;
+        builder.face([eave(corners[i]),eave(corners[j]),shoulder(shoulders[j]),shoulder(shoulders[i])],
+          [owner,owner,owner,owner],roofColor,true);
+      }
+      [a,b,c,d]=shoulders;
+      eave=shoulder;
+    }
+    const left = interpolate(a,d,.5), right = interpolate(b,c,.5);
+    const centre = interpolate(left,right,.5);
+    const inset = style.roofStyle === 'gable' ? 0 : style.roofStyle === 'pyramid' ? 1 :
+      2*Math.min(.34,roof.span/(2.4*roof.ridgeLength));
+    const ridgeA = interpolate(left,centre,inset), ridgeB = interpolate(right,centre,inset);
     const wall = inset === 0 ? colorsOf(style.wallColor) : roofColor;
     builder.face([eave(a),eave(b),ridge(ridgeB),ridge(ridgeA)],[owner,owner,owner,owner],roofColor,true);
     builder.face([eave(c),eave(d),ridge(ridgeA),ridge(ridgeB)],[owner,owner,owner,owner],roofColor,true);
@@ -328,8 +351,8 @@ function roofFaces(builder, frame, rings, ground, top, style, footprint, owner) 
   }
 }
 
-function buildingLayer(frame, footprints, waterFootprints) {
-  const buildings = layerBuilder('buildings'), seen = new Set();
+function buildingLayer(frame, footprints, waterFootprints, district = false) {
+  const buildings = layerBuilder('buildings',district), seen = new Set();
   const ordered = [...footprints].sort((a,b) => (b.heightMeters??0) - (a.heightMeters??0) || a.id.localeCompare(b.id));
   for (const footprint of ordered) {
     if (!buildings.room(32)) break;
@@ -341,7 +364,7 @@ function buildingLayer(frame, footprints, waterFootprints) {
     const width = (east-west)*frame.metric[0], depth = (south-north)*frame.metric[1];
     if (Math.min(width,depth) < BUILDING_LIMITS.minFootprintSpanMeters || Math.max(width,depth) > BUILDING_LIMITS.maxFootprintSpanMeters) continue;
     const geographicRings = rings.map(ring=>ring.map(frame.geographic));
-    if (!previewBuildingAllowed(footprint,geographicRings[0],geographicRings.slice(1),waterFootprints)) continue;
+    if (!district && !previewBuildingAllowed(footprint,geographicRings[0],geographicRings.slice(1),waterFootprints)) continue;
     const ground = rings.map(ring=>ring.map(uv=>frame.sample(uv)));
     const points = ground.flat();
     if (points.some(p=>!p)) continue;
@@ -354,10 +377,11 @@ function buildingLayer(frame, footprints, waterFootprints) {
       const j = (i + 1) % ring.length, a = ground[index][i], b = ground[index][j];
       const middle = frame.sample(interpolate(ring[i],ring[j],.5));
       const base = Math.min(a[1],b[1],middle?.[1]??a[1])-.3;
+      const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/2.7));
       buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],top,b[2]],[a[0],top,a[2]]],
-        [owner,owner,owner,owner],wallColor);
+        [owner,owner,owner,owner],wallColor,false,district?[[0,0,1],[bays,0,1],[bays,style.floors,1],[0,style.floors,1]]:undefined);
     }
-    roofFaces(buildings,frame,rings,ground,top,style,footprint,owner);
+    roofFaces(buildings,frame,rings,ground,top,style,owner);
     seen.add(footprint.id);
   }
   return buildings.finish();
@@ -368,8 +392,8 @@ function coverClass(cover, [u,v]) {
   return x < 0 || y < 0 || x >= cover.size || y >= cover.size ? 0 : cover.materialIds[(cover.size-1-y)*cover.size+x];
 }
 
-function treeSilhouette(trees,uv,[x,y,z],seed){
-  const height=6+(seed>>>19&15)*.7, radius=height*.41;
+function treeSilhouette(trees,uv,[x,y,z],seed,plant){
+  const height=plant?.heightMeters??6+(seed>>>19&15)*.7, radius=plant?.radiusMeters??height*.41;
   const turn=(seed&255)/255*Math.PI*2;
   const leaf=seed%3===0?[.084,.145,.072]:[.105,.172,.080];
   const bark=[.093,.068,.044];
@@ -387,7 +411,7 @@ function treeSilhouette(trees,uv,[x,y,z],seed){
   });
   join(ring(3,height*.055,-.08,0,bark),ring(3,height*.034,height*.63,0,bark));
   const lower=ring(6,radius*.89,height*.43,-.32,leaf.map(v=>v*.76),.21);
-  const upper=ring(6,radius*.72,height*.77,.51,leaf,.25);
+  const upper=ring(6,radius*(plant?.variant==='conifer'?.44:.72),height*.77,.51,leaf,.25);
   const bottom=trees.vertex([x,y+height*.28,z],uv,leaf.map(v=>v*.72),[0,-1,0]);
   const top=trees.vertex([x+radius*.12*Math.cos(turn),y+height,z+radius*.12*Math.sin(turn)],uv,
     leaf.map(v=>v*1.12),[0,1,0]);
@@ -422,14 +446,65 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const environment = tile.environment && clipEnvironmentCell([tile.environment],id);
     const footprints = tile.buildings??[];
     const cover = urbanGround(frame,environment ? buildLandCover(environment,id) : null,footprints);
-    const layers = [groundCover(frame,cover),roadLayer(frame,tile,bridgeProfiles,cover),waterLayer(frame,profile),
+    const layers = [cover&&groundCover(frame,cover),roadLayer(frame,tile,bridgeProfiles,cover),waterLayer(frame,profile),
       buildingLayer(frame,footprints,profile?.footprints),treeLayer(frame,cover)].filter(Boolean);
     if (layers.length) packets.push({ id, revision: tile.sceneryRevision??revision, anchor: frame.anchor, layers });
   }
   return packets;
 }
 
+function districtRoadLayer(frame) {
+  const road=layerBuilder('road');
+  const {id,metric}=frame;
+  const blocks=DISTRICT_GRID.extent*2**DISTRICT_GRID.sourceLevel/DISTRICT_GRID.step/2**id.level;
+  const arterialEvery=DISTRICT_GRID.arterialStep/DISTRICT_GRID.step;
+  for(const [extra,color,lift] of [[ROAD_SIDEWALK_WIDTH_METERS*2,[.28,.27,.25],.045],[0,[.061,.069,.077],.075]]){
+    for(let offset=0;offset<=blocks;offset++)for(const axis of [0,1]){
+      const coordinate=offset/blocks;
+      const [a,b]=axis===0?[[coordinate,0],[coordinate,1]]:[[0,coordinate],[1,coordinate]];
+      const arterial=(((axis===0?id.x:id.y)*blocks+offset)%arterialEvery)===0;
+      const width=arterial?DEFAULT_ROAD_WIDTHS.PRIMARY:DEFAULT_ROAD_WIDTHS.STREET;
+      const strip=ribbon(a,b,width+extra,metric);
+      if(strip)drape(road,frame,strip,color,lift);
+    }
+  }
+  return road.finish();
+}
+
+function districtTrees(frame,sampler) {
+  const trees=layerBuilder('trees');
+  const {id}=frame;
+  const subdivisions=4;
+  for(let y=0;y<4;y++)for(let x=0;x<4;x++){
+    const child=cellId(id.level+2,id.x*4+x,id.y*4+y);
+    const terrain=buildTerrainCell(child,sampler,subdivisions);
+    const buildings=buildBuildingPacket(terrain,syntheticBuildingFootprints(child));
+    const transform=frameTransform(terrain.anchor,frame.anchor);
+    for (const tree of districtStreetDressing(terrain,buildings).trees) {
+      if (!tree.variant || tree.variant==='street') continue;
+      if (!trees.room(20)) return trees.finish();
+      const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(tree.position,terrain.anchor));
+      const {u,v}=projectMercator(longitudeRad,latitudeRad);
+      treeSilhouette(trees,frame.toUV(u,v),transformPoint(tree.position,transform),buildingSeed(tree.id),tree);
+    }
+  }
+  return trees.finish();
+}
+
+/** Match the procedural district beyond the interactive grid at a bounded cost. */
+export function buildDistrictScenery(id) {
+  const source=syntheticElevation('district');
+  const sampler=new TerrainSampler(source);
+  const coarse=buildTerrainCell(id,sampler,8);
+  const relief={...coarse,valid:new Uint8Array(coarse.positions.length/3).fill(1)};
+  const frame=sectorFrame(id,[relief],source);
+  const layers=[groundCover(frame,null,colorsOf(0x696d4c),-.015),districtRoadLayer(frame),
+    buildingLayer(frame,syntheticBuildingFootprints(id),[],true),districtTrees(frame,sampler)].filter(Boolean);
+  return {id,revision:'district-horizon-v1',anchor:frame.anchor,layers};
+}
+
 export function sceneryTransfer(packets) {
   return packets.flatMap(packet=>packet.layers.flatMap(layer=>[layer.positions.buffer,layer.normals.buffer,
-    layer.uvs.buffer,layer.colors.buffer,layer.indices.buffer,...(layer.map?[layer.map.rgba.buffer]:[])]));
+    layer.uvs.buffer,layer.colors.buffer,layer.indices.buffer,...(layer.map?[layer.map.rgba.buffer]:[]),
+    ...(layer.facades?[layer.facades.buffer]:[])]));
 }

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildReliefPreview } from '../../demo/hydro/relief-preview.mjs';
-import { buildSceneryPreview, sceneryTransfer } from '../../demo/hydro/scenery-preview.mjs';
+import { buildDistrictScenery, buildSceneryPreview, sceneryTransfer } from '../../demo/hydro/scenery-preview.mjs';
 import { projectMercator } from '../../src/geo/mercator.ts';
+import { MercatorCellScheme,cellId } from '../../src/geo/mercator-cell-scheme.ts';
+import { geodeticDegrees } from '../../src/geo/geodetic.ts';
+import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
+import { DISTRICT_SCENERY_LEVEL } from '../../src/generation/buildings/synthetic.ts';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 
@@ -62,6 +66,32 @@ test('sectors without DEM and tunnels without supported profiles emit no route',
   const tunnel = roadTile([{attributes:{...ground,structure:'tunnel'},lines:[[[0,3000],[extent,3000]]]}]);
   assert.deepEqual(buildSceneryPreview({tiles:[tunnel],relief:[],revision:'fixture'}),[]);
   assert.deepEqual(buildSceneryPreview({tiles:[tunnel],relief,revision:'fixture'}),[]);
+});
+
+test('district horizon continues the ground, roads and settled vegetation between sectors', () => {
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(1.949214,47.932406,0),DISTRICT_SCENERY_LEVEL);
+  const west=buildDistrictScenery(id),east=buildDistrictScenery(cellId(id.level,id.x+1,id.y));
+  for(const sector of [west,east]){
+    assert.deepEqual(sector.layers.map(layer=>layer.kind),['cover','road','buildings','trees']);
+    assert.ok(sector.layers[0].complete);
+    for (const layer of sector.layers){
+      assert.ok(layer.indices.every(index=>index<layer.positions.length/3));
+      assert.ok(layer.positions.every(Number.isFinite));
+    }
+    const walls=sector.layers.find(layer=>layer.kind==='buildings');
+    assert.equal(walls.facades.length,walls.positions.length);
+    assert.ok(walls.facades.some((enabled,i)=>i%3===2&&enabled===1));
+    assert.ok(sceneryTransfer([sector]).reduce((total,buffer)=>total+buffer.byteLength,0)<700*1024);
+  }
+  const edge=(sector,side)=>{
+    const {uvs,positions}=sector.layers[0], points=[];
+    for(let i=0;i<uvs.length/2;i++)if(uvs[i*2]===side)
+      points.push(threeLocalToEcef([...positions.subarray(i*3,i*3+3)],sector.anchor));
+    return points;
+  };
+  const a=edge(west,1),b=edge(east,0);
+  assert.equal(a.length,9);
+  for(let i=0;i<a.length;i++)assert.ok(Math.hypot(a[i].xMeters-b[i].xMeters,a[i].yMeters-b[i].yMeters,a[i].zMeters-b[i].zMeters)<.001);
 });
 
 test('dense blocks tint only adjacent unknown ground, preserving mapped wood and remote ground', () => {
