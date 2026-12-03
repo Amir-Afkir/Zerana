@@ -24,6 +24,7 @@ import { regionalMercator } from '../../demo/regional/contract.mjs';
 import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
 import { BuildingView } from '../../demo/render/building-view.mjs';
+import { HOUSE_GLASS, HOUSE_WINDOW_SLOT } from '../../demo/render/facade-glazing.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, planInterior } from '../../demo/buildings/portal-plan.mjs';
@@ -374,9 +375,9 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   const cell={root:new Group(),resources:new Set(),packet:terrain};
   const one={...packet,buildings:[building]};
   const facade=view.stage(cell,one);
-  const { position, buildingFinish }=facade.geometry.attributes;
+  const { position, normal, buildingFinish, buildingGrid }=facade.geometry.attributes;
   const partyX=building.outer[0][0];
-  const windows=Array.from({length:position.count},(_,i)=>i).filter(i=>[5,12].includes(buildingFinish.getX(i)));
+  const windows=Array.from({length:position.count},(_,i)=>i).filter(i=>buildingFinish.getX(i)===HOUSE_GLASS);
   assert.ok(windows.length>0);
   assert.ok(windows.every(i=>Math.abs(position.getX(i)-partyX)>.20),'party wall has no glass');
   const [entrance,garage]=facade.doors;
@@ -389,6 +390,18 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   const physics=new TerrainPhysics([terrain],terrain.anchor);
   physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,one,undefined,undefined,
     new Map([[building.id,facade.doors.map(door=>door.collision)]])));
+  const pane=windows.find(i=>normal.getZ(i)<-.99);
+  assert.notEqual(pane,undefined);
+  assert.ok(buildingGrid.getZ(pane)<=-256*HOUSE_WINDOW_SLOT && facade.mesh.customDepthMaterial);
+  const x=position.getX(pane)*.58+position.getX(pane+2)*.42;
+  const y=(position.getY(pane)+position.getY(pane+2))*.5;
+  const z=position.getZ(pane);
+  const ray=new Raycaster(new Vector3(x,y,z+.57),new Vector3(0,0,-1),0,.87);
+  const fromRoom=ray.intersectObject(facade.mesh,false);
+  assert.ok(fromRoom.length>0&&fromRoom.every(hit=>buildingFinish.getX(hit.face.a)===HOUSE_GLASS),
+    'the sash leaves a real view through the clear part of the window');
+  const contact=physics.move({foot:[x,y-.1,z-.9],up:[0,1,0],height:.18,radius:.05},[0,0,1.8]);
+  assert.ok(contact.position[2]<z,'a closed window is still solid to the player');
   const layer=new DoorLayer();
   let doors=layer.add(cell,facade.doors,physics);
   const travel=portal=>{

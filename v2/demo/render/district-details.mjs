@@ -289,6 +289,7 @@ export class DistrictDetails {
       surveyedRoofs:detail.building?.renderedBuildings.filter(building=>building.roofAuthority==='surveyed').length??0,
       datedBuildings:detail.building?.renderedBuildings.filter(building=>building.constructionYear!==undefined).length??0,
       facadeOpenings: detail.building?.stats.detailedBays || 0,
+      houseWindows: detail.building?.stats.houseWindows || 0,
       facadeModules: detail.building?.stats.facadeModules || 0,
       doors: detail.portals?.doors.length || 0,
       interiors: detail.building?.interiors.size || 0,

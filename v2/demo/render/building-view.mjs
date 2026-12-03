@@ -8,6 +8,7 @@ import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
 import { doorKey, entryRamp, facadeDoorBand, facadeLevels, facadeWindowBand, planInterior, portalDimensions, validDoorKey } from '../buildings/portal-plan.mjs';
 import { districtGarden } from './district-frontage.mjs';
 import { facadeWeathering } from './facade-weathering.mjs';
+import { HOUSE_GLASS, HOUSE_WINDOW_SLOT, houseWindowFunctions, houseWindowSurface, houseWindowShadow } from './facade-glazing.mjs';
 
 const MAX_DETAILED_BAYS = 120;
 const MAX_BAYS_PER_EDGE = 10;
@@ -266,11 +267,84 @@ function openingReveal(data, edge, left, right, low, high, palette, depth) {
   data.polygon([b, c, g, f], palette.reveal);
 }
 
+function windowSill(data,edge,left,right,low,high,palette){
+  const ledgeStart=Math.max(0,left-.05), ledgeEnd=Math.min(edge.length,right+.05);
+  if(palette.masonryTrim&&edge.isEntrance&&left>.12&&right<edge.length-.12){
+    facadeBlock(data,edge,left-.085,right+.085,low-.090,low-.016,.137,palette.masonryTrim,FINISH.stone);
+    for(const [a,b] of [[left-.062,left],[right,right+.062]])
+      facadeBlock(data,edge,a,b,low,high,.038,palette.masonryTrim,FINISH.stone);
+    facadeBlock(data,edge,left-.092,right+.092,high,high+.124,.078,palette.masonryTrim,FINISH.stone);
+  }else{
+    wall(data,edge,ledgeStart,ledgeEnd,low-.065,low-.018,palette.trim,.095,FINISH.stone);
+    const point=(s,y,offset)=>wallPoint(edge,s,y,offset);
+    data.polygon([point(ledgeStart,low-.018,.095),point(ledgeStart,low),
+      point(ledgeEnd,low),point(ledgeEnd,low-.018,.095)],palette.trim,FINISH.stone);
+  }
+  if(!palette.masonryTrim&&palette.domestic&&edge.isEntrance){
+    for(const [a,b] of [[left-.041,left],[right,right+.041]])
+      wall(data,edge,a,b,low,high,palette.trim,.019,FINISH.stone);
+    wall(data,edge,left-.041,right+.041,high,high+.075,palette.trim,.026,FINISH.stone);
+  }
+}
+
+function glazingBar(data,edge,left,right,low,high,face,back,color,finish,horizontal){
+  const contour=offset=>[[left,low],[left,high],[right,high],[right,low]]
+    .map(([x,y])=>wallPoint(edge,x,y,offset));
+  const front=contour(face), inside=contour(back);
+  data.polygon(front,color,finish);
+  // Ends meet another rail or the sash. Only the two exposed bevels are needed.
+  for(const i of horizontal ? [1,3] : [0,2]){
+    const next=(i+1)%4;
+    data.polygon([inside[i],inside[next],front[next],front[i]],color,finish);
+  }
+}
+
+function houseWindow(data,edge,left,right,low,high,palette,variant){
+  const {color,traditional}=palette.windowJoinery;
+  const depth=traditional ? .19 : .146;
+  const finish=traditional ? FINISH.paintedBoards : FINISH.aluminium;
+  openingReveal(data,edge,left,right,low,high,palette,depth-.055);
+  const frameWidth=Math.min(.076,(right-left)*.13,(high-low)*.13);
+  const sashWidth=frameWidth*.61;
+  const ring=(inset,face)=>[
+    [left+inset,low+inset],[left+inset,high-inset],[right-inset,high-inset],[right-inset,low+inset],
+  ].map(([x,y])=>wallPoint(edge,x,y,face));
+  // Two overlapping profiles leave a bevel and a darker rebate where the sash meets the frame.
+  const frame=ring(0,-depth+.055), rebate=ring(frameWidth,-depth+.035);
+  const sash=ring(frameWidth,-depth+.047), seal=ring(frameWidth+sashWidth,-depth+.015);
+  const outerTint=color.clone().multiplyScalar(.79);
+  for(let i=0;i<4;i++){
+    const next=(i+1)%4;
+    data.polygon([frame[i],frame[next],rebate[next],rebate[i]],outerTint,finish);
+    data.polygon([sash[i],sash[next],seal[next],seal[i]],color,finish);
+  }
+  const clear=frameWidth+sashWidth;
+  const x0=left+clear,x1=right-clear,y0=low+clear,y1=high-clear;
+  const glassTint=palette.glass.clone().multiplyScalar(.89+.22*variant);
+  const slot=HOUSE_WINDOW_SLOT+(variant<.26 ? 0 : variant<.54 ? 1 : variant<.86 ? 2 : 3);
+  wall(data,edge,x0-.012,x1+.012,y0-.012,y1+.012,glassTint,-depth,HOUSE_GLASS,
+    {edge,left:x0,low:y0,width:x1-x0,height:y1-y0,slot});
+  if(x1-x0>.47){
+    const centre=x0+(x1-x0)*(traditional || variant<.64 ? .5 : .64);
+    const half=traditional ? .023 : .025;
+    const barDepth=-depth+.042;
+    glazingBar(data,edge,centre-half,centre+half,y0,y1,barDepth,-depth+.004,color,finish,false);
+    if(traditional&&y1-y0>.74){
+      for(const ratio of [.34,.68]){
+        const y=y0+(y1-y0)*ratio;
+        for(const [a,b] of [[x0,centre-half],[centre+half,x1]])
+          glazingBar(data,edge,a,b,y-.013,y+.013,barDepth,-depth+.004,color,FINISH.paintedRails,true);
+      }
+    }
+  }
+  windowSill(data,edge,left,right,low,high,palette);
+  data.houseWindows=(data.houseWindows??0)+1;
+}
+
 function opening(data, edge, left, right, low, high, palette, type, variant) {
   const glazedEntry = type === 'shop' || type === 'public';
   const depth = glazedEntry ? 0.075 : 0.13;
   openingReveal(data, edge, left, right, low, high, palette, depth);
-  const point = (s, y, offset = 0) => wallPoint(edge, s, y, offset);
 
   if (type === 'loading') {
     wall(data, edge, left, right, low, high, palette.frame, -depth);
@@ -284,16 +358,9 @@ function opening(data, edge, left, right, low, high, palette, type, variant) {
   const divider = low + glazing * (type === 'door' ? 0.50 : 0.62);
   const frameColor = type === 'door' ? palette.door : palette.frame;
   wall(data, edge, left, right, low, high, frameColor, -depth);
-  // Split the panes so the curtains sit behind the reflection in the same draw.
-  const curtained=type==='window' && palette.domestic && variant>.28;
   const pane=(bottom,top,color)=>{
     const x0=left+frame,x1=right-frame, inset=-depth+.008;
-    const hem=curtained?(x1-x0)*(.10+.16*variant):0;
-    if(curtained){
-      wall(data,edge,x0,x0+hem,bottom,top,palette.linen,inset,FINISH.curtainedGlass);
-      wall(data,edge,x1-hem,x1,bottom,top,palette.linen,inset,FINISH.curtainedGlass);
-    }
-    wall(data,edge,x0+hem,x1-hem,bottom,top,color,inset,FINISH.glass);
+    wall(data,edge,x0,x1,bottom,top,color,inset,FINISH.glass);
   };
   if (type === 'door') {
     wall(data,edge,left+frame,right-frame,low+frame,divider,palette.door,-depth+.008,FINISH.wood);
@@ -310,24 +377,7 @@ function opening(data, edge, left, right, low, high, palette, type, variant) {
       wall(data,edge,left+frame,right-frame,low+1.32,Math.min(high-frame,low+1.365),palette.trim,-depth+.02);
     }
   }
-  if (type === 'window') {
-    const ledgeStart = Math.max(0, left - 0.05), ledgeEnd = Math.min(edge.length, right + 0.05);
-    if(palette.masonryTrim&&edge.isEntrance&&left>.12&&right<edge.length-.12){
-      facadeBlock(data,edge,left-.085,right+.085,low-.090,low-.016,.137,palette.masonryTrim,FINISH.stone);
-      for(const [a,b] of [[left-.062,left],[right,right+.062]])
-        facadeBlock(data,edge,a,b,low,high,.038,palette.masonryTrim,FINISH.stone);
-      facadeBlock(data,edge,left-.092,right+.092,high,high+.124,.078,palette.masonryTrim,FINISH.stone);
-    }else{
-      wall(data, edge, ledgeStart, ledgeEnd, low - 0.065, low - .018, palette.trim, .095,FINISH.stone);
-      data.polygon([point(ledgeStart,low-.018,.095),point(ledgeStart,low),
-        point(ledgeEnd,low),point(ledgeEnd,low-.018,.095)],palette.trim,FINISH.stone);
-    }
-    if(!palette.masonryTrim&&palette.domestic&&edge.isEntrance){
-      for(const [a,b] of [[left-.041,left],[right,right+.041]])
-        wall(data,edge,a,b,low,high,palette.trim,.019,FINISH.stone);
-      wall(data,edge,left-.041,right+.041,high,high+.075,palette.trim,.026,FINISH.stone);
-    }
-  }
+  if (type === 'window') windowSill(data,edge,left,right,low,high,palette);
 }
 
 function storeThreshold(data, edge, left, right, low, color) {
@@ -419,13 +469,17 @@ function facadeBlock(data, edge, left, right, low, high, depth, color, finish, s
   }
 }
 
-function swingShutter(data,edge,left,right,bottom,top,paint) {
+function swingShutter(data,edge,left,right,bottom,top,paint,hingeOnRight) {
   data.hasShutters=true;
   facadeBlock(data,edge,left,right,bottom,top,.048,paint,FINISH.paintedBoards);
-  const rail=paint.clone().multiplyScalar(.76);
+  const rail=paint.clone().multiplyScalar(.76), iron=fadedColor(0x424442);
   for(const height of [.21,.78]){
     const y=bottom+(top-bottom)*height;
     wall(data,edge,left+.012,right-.012,y-.030,y+.030,rail,.064,FINISH.paintedRails);
+    const hinge=hingeOnRight ? right-.018 : left+.018;
+    const end=hinge+(hingeOnRight ? -.15 : .15);
+    wall(data,edge,Math.min(end,hinge),Math.max(end,hinge),y-.014,y+.014,iron,.069,FINISH.metal);
+    wall(data,edge,hinge-.014,hinge+.014,y-.047,y+.047,iron,.075,FINISH.metal);
   }
 }
 
@@ -587,14 +641,17 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     wall(data, edge, left, right, low, bottom, wallTint, 0, finish);
     wall(data, edge, left, right, top, high, wallTint, 0, finish);
     const portal = dimensions && addPortal(data,building,edge,left,right,dimensions,palette,groundFloor,loading,garage);
+    const opticalWindow=!modularRow&&!portalBay&&!shop&&palette.domestic;
     if (modularRow) {
       if (!portal) urbanOpening(data, edge, left, right, bottom, top, palette, entrance, shop, variant);
       if (!shop || entrance) urbanSurround(data, edge, start, end, left, right, bottom, top, high, palette, entrance);
+    } else if (opticalWindow) {
+      houseWindow(data,edge,left,right,bottom,top,palette,variant);
     } else if (!portal) {
       opening(data, edge, left, right, bottom, top, palette,
         loading ? 'loading' : publicDoor ? 'public' : entrance ? 'door' : shop ? 'shop' : 'window', variant);
     }
-    if (data.doors && floor===0 && !portalBay) {
+    if (data.doors && floor===0 && !portalBay && !opticalWindow) {
       wall(data,edge,left,right,bottom,top,palette.trim,-.161);
       wall(data,edge,left+.05,right-.05,bottom+.05,top-.05,palette.glass,-.165,FINISH.glass);
       const middle=(left+right)/2;
@@ -603,8 +660,8 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     if (!portalBay && !shop && palette.swingShutters && style===FACADE_STYLES.house) {
       const leaf=Math.min(openingWidth*.49,left-start-.07,end-right-.07);
       if(leaf>.23){
-        swingShutter(data,edge,left-leaf-.025,left-.025,bottom,top,palette.swingShutters);
-        swingShutter(data,edge,right+.025,right+leaf+.025,bottom,top,palette.swingShutters);
+        swingShutter(data,edge,left-leaf-.025,left-.025,bottom,top,palette.swingShutters,true);
+        swingShutter(data,edge,right+.025,right+leaf+.025,bottom,top,palette.swingShutters,false);
       }
     }
     if (floor === 1 && edge.isEntrance && composition?.balconette) balconette(data, edge, start, end, left, right, bottom, palette);
@@ -965,6 +1022,8 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     const seed = buildingSeed(building.id);
     const style = facadeStyle(building);
     const composition = facadeComposition(building, style, seed, showUses);
+    const traditionalWindow=building.constructionYear===undefined
+      ? building.profile==='loire'&&building.wallMaterial==='stone' : building.constructionYear<1948;
     const wallTint = showUses ? BUILDING_USE_COLORS[building.use ?? building.kind] : building.wallColor;
     const wallFinish = FINISH[building.wallMaterial] ?? (building.profile === 'masonry' ? FINISH.stone : FINISH.plaster);
     const roofFinish = FINISH[building.roofMaterial] ??
@@ -986,7 +1045,8 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
       domestic: !showUses && building.kind==='residential',
       masonryTrim: !showUses && building.kind==='residential' && building.constructionYear<1948 &&
         ['stone','plaster','brick'].includes(building.wallMaterial) ? fadedColor(0xe4d9c2,.88):null,
-      linen: fadedColor([0xc1b9a4,0xa6a79b,0xc5bab1][seed%3]),
+      windowJoinery:{traditional:traditionalWindow,color:fadedColor(traditionalWindow
+        ? [0xd6cdb9,0xc8d1c6,0xc4c3b9][seed%3] : [0xcdd1ca,0xd5d4cb,0x646862][seed%3])},
       swingShutters: !showUses && building.kind==='residential' && (composition?.shutters ?? seed%3!==0) && !['modern','japanese','maghreb','makkah'].includes(building.profile)
         ? fadedColor([0x74867a,0x688090,0x80584c,0xb3ac97][(seed>>>4)%4]) : null,
     };
@@ -1038,6 +1098,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
   const {geometry,stairs,bytes}=modelGeometry(data);
   return { geometry, stairs, renderedBuildings, doors:data.doors ?? [], approaches:data.approaches,gardenWalls,gardenSolids,
     stats: { buildingCount: renderedBuildings.length, detailedBays, facadeModules: data.facadeModules,hasShutters:!!data.hasShutters,
+      houseWindows:data.houseWindows??0,
       triangles: data.indices.length / 3 + (stairs?.attributes.position.count ?? 0) / 3, bytes } };
 }
 
@@ -1118,13 +1179,13 @@ function stairMaterial(wood) {
   return material;
 }
 
-function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, wood) {
+function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, wood, houseGlazing) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 });
   if (!detailTexture) return material;
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v15/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v16/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
@@ -1155,6 +1216,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       ${scans ? scanUniforms : ''}
       ${sky ? skySampling : ''}
       ${wood ? WOOD_UNIFORMS : ''}
+      ${houseGlazing ? houseWindowFunctions : ''}
       ${facadeAtlas ? `
       uniform sampler2D zeranaFacadeAtlas;
       uniform float zeranaFacadeReady;
@@ -1208,9 +1270,11 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       vec2 scanUv=meters/period;
       ${interiors ? sampleScan.replace('if(scanWeight>0.){','scanWeight*=interiorWall ? .42 : 1.;\n  if(scanWeight>0.){') : sampleScan}` : ''}
       float materialRoughness = roughness;
-      float glazing = (finish == 5.0 || finish == 12.0) ? 1. : 0.;
-      if (finish == 5.0 || finish == 12.0) {
+      ${houseGlazing ? houseWindowSurface : 'bool houseWindow=false; float curtain=0.;'}
+      float glazing = (houseWindow || finish == 5.0 || finish == 12.0) ? 1. : 0.;
+      if (glazing>.0) {
         materialRoughness = .27;
+        if(houseWindow)materialRoughness=mix(.22,.91,curtain);
         if(finish==12.)diffuseColor.rgb*=.81+.19*cos(meters.x*75.)*(1.-smoothstep(.015,.075,pixelWidth.x));
       } else if (finish == 13.0) {
         materialRoughness = 0.4;
@@ -1319,7 +1383,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         ${scans ? 'scanWeight *= 1.-mask;' : ''}
       }
       ${facadeAtlas ? `
-      if (vBuildingGrid.z < -0.5 && zeranaFacadeReady > .5 && closeDetail > .001) {
+      if (vBuildingGrid.z < -0.5 && vBuildingGrid.z > -4.5 && zeranaFacadeReady > .5 && closeDetail > .001) {
         vec4 surface = sampleFacade(-vBuildingGrid.z, vBuildingGrid.xy);
         float coverage = .9 * surface.a * closeDetail;
         diffuseColor.rgb = mix(diffuseColor.rgb, surface.rgb, coverage);
@@ -1337,14 +1401,20 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
     `);
     if(scans)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
       '#include <normal_fragment_maps>\n'+scanNormal);
-    if(sky)shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
-      if(glazing>.001 && districtSkyEnabled>.5){
+    if(sky||houseGlazing)shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
+      ${houseGlazing ? `if(houseWindow&&gl_FrontFacing){
+        vec3 room=houseRoomColor(vBuildingGrid.xy,normalize(vViewPosition),normal,-vBuildingGrid.z);
+        ${sky ? 'room*=mix(1.,.095,districtSkyNight);' : ''}
+        outgoingLight=mix(room,outgoingLight,curtain);
+      }` : ''}
+      ${sky ? `if(glazing>.001 && districtSkyEnabled>.5 && (!houseWindow || gl_FrontFacing)){
         vec3 eye=normalize(vViewPosition);
         vec3 ray=inverseTransformDirection(reflect(-eye,normal),viewMatrix);
         float fresnel=pow(1.-clamp(dot(eye,normal),0.,1.),3.);
         vec3 reflection=mix(vec3(.07,.09,.085)*(1.-.7*districtSkyNight),sampleDistrictSky(ray),smoothstep(-.12,.10,ray.y));
-        outgoingLight=mix(outgoingLight,reflection,glazing*(.24+.48*fresnel));
-      }
+        float amount=houseWindow ? .19+.62*fresnel-.09*curtain : .24+.48*fresnel;
+        outgoingLight=mix(outgoingLight,reflection,glazing*amount);
+      }` : ''}
       #include <opaque_fragment>`);
   };
   return material;
@@ -1402,6 +1472,8 @@ export class BuildingView {
     this.facadeAtlas = null;
     this.interiorWood?.zeranaInteriorWood.value?.dispose();
     this.interiorWood=null;
+    this.houseShadow?.dispose();
+    this.houseShadow=null;
   }
 
   stage(cell, packet) {
@@ -1413,7 +1485,7 @@ export class BuildingView {
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
     const wood = !this.showUses&&(stats.hasShutters||doors.some(door=>door.storeys>0))?this.loadInteriorWood():undefined;
     const material = buildingMaterial(this.view.surfaceDetail,
-      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length,wood);
+      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length,wood,!!stats.houseWindows);
     if (doors.length) material.side = THREE.DoubleSide;
     const stairFinish=stairs ? stairMaterial(wood) : null;
     const resources=stairs ? [geometry,material,stairs,stairFinish] : [geometry,material];
@@ -1423,6 +1495,7 @@ export class BuildingView {
       mesh.visible = false;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      if(stats.houseWindows)mesh.customDepthMaterial=this.houseShadow??=houseWindowShadow();
       let stairMesh;
       if (stairs) {
         stairMesh=new THREE.Mesh(stairs,stairFinish);
