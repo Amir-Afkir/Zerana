@@ -215,7 +215,9 @@ const DISTRICT_GROUND = paths => /* glsl */`
   float edgeAA = clamp(max(fwidth(margins.x), fwidth(margins.y)), .012, .16);
   float sidewalk = 1.0 - smoothstep(zeranaSidewalkWidth - edgeAA, zeranaSidewalkWidth + edgeAA, edge);
   float pavement = smoothstep(-.09 - edgeAA, -.09 + edgeAA, edge) * sidewalk;
-  vec3 frontage = ${paths ? 'texture2D(zeranaPathMap, vZeranaTileUv).rgb' : 'vec3(0.)'};
+  vec4 frontage = ${paths ? 'texture2D(zeranaPathMap, vZeranaTileUv)' : 'vec4(0.)'};
+  float soil = smoothstep(.10,.8,frontage.a)*(.63+.27*zeranaDetail.r);
+  diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.118,.087,.049)*(.8+.34*zeranaDetail.g),soil);
 
   // Square slabs on the sidewalk, a lighter border at the asphalt seam.
   vec2 slabs = grid * axisMetric * 1.75;
@@ -355,8 +357,8 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
         ${scanned ? 'if (concrete) asphalt = 0.;' : ''}
         float splash = smoothstep(.38,.75,zeranaDetail.b + (zeranaDetail.r-.5)*.11);
         float wet = districtSkyEnabled * asphalt * (1.-smoothstep(27.,62.,distanceMeters));
-        float waterEdge = zeranaDetail.b+(zeranaDetail.r-.5)*.13+(zeranaDetail.g-.5)*.04;
-        float pooling = wet * smoothstep(.60,.662,waterEdge);
+        float waterEdge = zeranaDetail.b+(zeranaDetail.r-.5)*.21+(zeranaDetail.g-.5)*.09;
+        float pooling = wet * smoothstep(.65,.77,waterEdge);
         float damp = wet * splash;
         diffuseColor.rgb *= mix(vec3(1.),vec3(.69,.75,.80),damp*.65);
       ` : ''}
@@ -391,7 +393,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
           float skyGlow=pow(max(dot(ray,districtSkySun),0.),24.);
           reflected+=skyGlow*mix(vec3(.39,.19,.075),vec3(.038,.063,.12),districtSkyNight);
           float grazing=pow(1.-clamp(dot(waterNormal,eye),0.,1.),4.);
-          outgoingLight += reflected*(damp*.026+pooling*(.045+.40*grazing));
+          outgoingLight += reflected*(damp*.026+pooling*(.035+.26*grazing));
         }
         #include <opaque_fragment>
       `);

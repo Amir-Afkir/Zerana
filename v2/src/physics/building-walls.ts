@@ -44,9 +44,12 @@ function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
 /** A bounded, double-sided outer/courtyard shell. The building render mesh
  * can add visual detail without changing the movement surface. */
 export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: BuildingPacket, avoidFoot?: Vec3,
-  spawnFoot?: Vec3, entries?: ReadonlyMap<string, BuildingEntry | readonly BuildingEntry[]>): TriangleIndex | null {
+  spawnFoot?: Vec3, entries?: ReadonlyMap<string, BuildingEntry | readonly BuildingEntry[]>,
+  gardenWalls: readonly Vec3[] = []): TriangleIndex | null {
   if (packet.schema!==BUILDING_VERSION || packet.terrainSourceId!==terrain.sourceId ||
-      packet.buildings.length>BUILDING_LIMITS.maxBuildingsPerCell || [avoidFoot,spawnFoot].some(foot => foot && !foot.every(Number.isFinite)))
+      packet.buildings.length>BUILDING_LIMITS.maxBuildingsPerCell || [avoidFoot,spawnFoot].some(foot => foot && !foot.every(Number.isFinite)) ||
+      gardenWalls.length%3 || gardenWalls.length>3*packet.buildings.length*BUILDING_LIMITS.maxGardenWallTrianglesPerBuilding ||
+      gardenWalls.some(point=>point.length!==3||!point.every(Number.isFinite)))
     throw new Error('INVALID_BUILDING_WALLS');
   const positions: number[] = [], indices: number[] = [];
   let points = 0;
@@ -104,6 +107,10 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
       indices.push(positions.length/3);
       positions.push(...point);
     }
+  }
+  for (const point of gardenWalls) {
+    indices.push(positions.length/3);
+    positions.push(...point);
   }
   if (!indices.length) return null;
   return new TriangleIndex(new Float32Array(positions), new Uint16Array(indices));

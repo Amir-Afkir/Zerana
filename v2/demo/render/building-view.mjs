@@ -5,6 +5,7 @@ import earcut from 'earcut';
 import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame, roofDownhill } from '../../src/generation/buildings/roof.ts';
 import { doorKey, entryRamp, facadeDoorBand, facadeLevels, facadeWindowBand, planInterior, portalDimensions, validDoorKey } from '../buildings/portal-plan.mjs';
+import { districtGarden } from './district-frontage.mjs';
 
 const MAX_DETAILED_BAYS = 120;
 const MAX_BAYS_PER_EDGE = 10;
@@ -166,8 +167,8 @@ function meshData() {
         groundHeights.push(y-a[1]-(b[1]-a[1])*t,y-facadeBase);
       }else groundHeights.push(100,100);
       positions.push(x, y, z);
-      normals.push(normalX, normalY, normalZ);
-      colors.push(color.r, color.g, color.b);
+      normals.push(Math.round(32767*normalX),Math.round(32767*normalY),Math.round(32767*normalZ));
+      colors.push(Math.round(65535*color.r),Math.round(65535*color.g),Math.round(65535*color.b));
       metricUvs.push(uX * x + uZ * z, isRoof ? roofX * z - roofZ * x : y);
       finishes.push(finish);
     }
@@ -540,7 +541,7 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     const bottom = dimensions?.floor ?? low+band.bottom;
     const top = dimensions?.lintel ?? low+band.top;
     if(portalBay&&building.sourceKey.startsWith('zerana-synthetic-district/')){
-      data.approaches.push({center:wallPoint(edge,(left+right)*.5,bottom),outward:[edge.dz,-edge.dx],width:openingWidth,garage});
+      data.approaches.push({center:wallPoint(edge,(left+right)*.5,bottom),outward:[edge.dz,-edge.dx],width:openingWidth,garage,edge});
     }
     const variant = ((seed + bay * 7 + floor * 11 + Math.floor(edge.length * 13)) % 17) / 17;
 
@@ -836,7 +837,29 @@ function validBuilding(building) {
     ring.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)) && Math.abs(area(ring)) > 0.15);
 }
 
-function buildGeometry(packet, showUses, useModules, interactiveDoors, shelterEnabled) {
+function gardenMasonry(data, walls, solids) {
+  for (const {corners,height,seed} of walls) {
+    const stone=fadedColor([0x8c8678,0x948a7b,0x8b897d][seed%3]);
+    const coping=stone.clone().multiplyScalar(1.13);
+    const centerX=(corners[0][0]+corners[2][0])*.5, centerZ=(corners[0][2]+corners[2][2])*.5;
+    const bottom=corners.map(([x,y,z])=>[x,y-.08,z]);
+    const shoulder=corners.map(([x,y,z])=>[x,y+height-.075,z]);
+    const crown=corners.map(([x,y,z])=>[x+(centerX-x)*.06,y+height,z+(centerZ-z)*.15]);
+    const face=(points,tint,horizontal=false)=>{
+      data.polygon(points,tint,FINISH.stone,horizontal);
+      solids.push(points[0],points[1],points[2],points[0],points[2],points[3]);
+    };
+    for(let i=0;i<4;i++){
+      const next=(i+1)%4;
+      face([bottom[i],shoulder[i],shoulder[next],bottom[next]],stone);
+      face([shoulder[i],crown[i],crown[next],shoulder[next]],coping);
+    }
+    data.setRoofAxis(corners[0],corners[1]);
+    face([...crown].reverse(),coping,true);
+  }
+}
+
+function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, shelterEnabled) {
   const data = meshData();
   if (interactiveDoors) {
     data.doors = [];
@@ -846,13 +869,14 @@ function buildGeometry(packet, showUses, useModules, interactiveDoors, shelterEn
   }
   const buildings = packet.buildings.slice(0, BUILDING_LIMITS.maxBuildingsPerCell).filter(validBuilding);
   const detailedBaysPerBuilding = Math.floor(MAX_DETAILED_BAYS / Math.max(1, buildings.length));
-  const renderedBuildings = [];
+  const renderedBuildings = [], gardenWalls = [], gardenSolids = [];
   let ringPoints = 0, detailedBays = 0;
   for (const building of buildings) {
     const points = building.outer.length + building.holes.reduce((sum, ring) => sum + ring.length, 0);
     if (ringPoints + points > BUILDING_LIMITS.maxCellPoints) continue;
     ringPoints += points;
     const indicesBefore = data.indices.length;
+    const approachStart=data.approaches.length;
     const top = building.baseY + building.height;
     const levels = facadeLevels(building,building.height,groundFloorUse(building));
     const seed = buildingSeed(building.id);
@@ -917,13 +941,19 @@ function buildGeometry(packet, showUses, useModules, interactiveDoors, shelterEn
     }
     data.setFacade();
     buildRoof(data, building, top, palette);
+    if (!showUses && terrain.sourceId==='synthetic-district-v1' && data.approaches.length>approachStart) {
+      const garden=districtGarden(terrain,building,data.approaches.slice(approachStart),seed);
+      gardenMasonry(data,garden,gardenSolids);
+      gardenWalls.push(...garden);
+    }
     if (data.indices.length > indicesBefore) renderedBuildings.push(building);
   }
   if (!data.indices.length) return null;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(data.colors, 3));
+  // Keep the full-detail facade in memory for the upcoming street as well.
+  geometry.setAttribute('normal', new THREE.Int16BufferAttribute(data.normals, 3, true));
+  geometry.setAttribute('color', new THREE.Uint16BufferAttribute(data.colors, 3, true));
   geometry.setAttribute('buildingMetricUv', new THREE.Float32BufferAttribute(data.metricUvs, 2));
   geometry.setAttribute('buildingGrid', new THREE.Int16BufferAttribute(data.windowGrid, 3));
   geometry.setAttribute('buildingWindowBand', new THREE.Uint16BufferAttribute(data.windowBands, 2, true));
@@ -935,7 +965,7 @@ function buildGeometry(packet, showUses, useModules, interactiveDoors, shelterEn
   const stairs = stairGeometry(data.stairs);
   const vertexBytes = geo => Object.values(geo.attributes).reduce((sum, attr) => sum + attr.array.byteLength, 0);
   const bytes = geometry.index.array.byteLength + vertexBytes(geometry) + (stairs ? vertexBytes(stairs) : 0);
-  return { geometry, stairs, renderedBuildings, doors:data.doors ?? [], approaches:data.approaches,
+  return { geometry, stairs, renderedBuildings, doors:data.doors ?? [], approaches:data.approaches,gardenWalls,gardenSolids,
     stats: { buildingCount: renderedBuildings.length, detailedBays, facadeModules: data.facadeModules,
       triangles: data.indices.length / 3 + (stairs?.attributes.position.count ?? 0) / 3, bytes } };
 }
@@ -1209,9 +1239,9 @@ export class BuildingView {
   stage(cell, packet) {
     if (!packet?.buildings?.length) return null;
     if (!cell || packet.terrainSourceId !== cell.packet.sourceId) throw new Error('BUILDING_RENDER_SOURCE_MISMATCH');
-    const result = buildGeometry(packet, this.showUses, this.useModules,this.interactiveDoors,this.shelterEnabled);
+    const result = buildGeometry(packet,cell.packet,this.showUses,this.useModules,this.interactiveDoors,this.shelterEnabled);
     if (!result) return null;
-    const { geometry, stairs, renderedBuildings, doors, approaches, stats } = result;
+    const { geometry, stairs, renderedBuildings, doors, approaches, gardenWalls, gardenSolids, stats } = result;
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
     const material = buildingMaterial(this.view.surfaceDetail,
       this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length);
@@ -1237,7 +1267,8 @@ export class BuildingView {
         this.view.own(resource);
         cell.resources.add(resource);
       }
-      return { cell, packet, mesh, geometry, material, stairMesh, resources, renderedBuildings, doors, approaches, stats, disposed: false };
+      return { cell, packet, mesh, geometry, material, stairMesh, resources, renderedBuildings, doors, approaches,
+        gardenWalls,gardenSolids,stats,disposed:false };
     } catch (error) {
       for (const resource of resources) resource.dispose();
       throw error;

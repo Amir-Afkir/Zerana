@@ -176,7 +176,7 @@ export class TerrainView{
   paintDistrictFrontage(cell,building){
     const texture=cell?.groundMaterial[frontageMask];
     if(!texture||this.findCell(cell.packet.id)!==cell)return;
-    updateDistrictApproaches(texture,cell.packet,building?.approaches??[],building?.renderedBuildings??[]);
+    updateDistrictApproaches(texture,cell.packet,building?.approaches??[],building?.renderedBuildings??[],building?.gardenWalls??[]);
     this.renderer.initTexture(texture);
   }
   /** Prepare the actual material variant before any visibility switch. */

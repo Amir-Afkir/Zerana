@@ -3,6 +3,9 @@ import type { GeodeticPosition } from '../../geo/geodetic.js';
 import { projectMercator, unprojectMercator } from '../../geo/mercator.js';
 import type { WorldCellId } from '../../geo/cell-scheme.js';
 import { metricAt } from '../roads/footprint.js';
+import { DEFAULT_ROAD_WIDTHS } from '../roads/surface-style.js';
+import { ROAD_SIDEWALK_WIDTH_METERS } from '../roads/street-layout.js';
+import type { StreetCrossingPoint } from '../roads/street-layout.js';
 import { buildingSeed } from './model.js';
 import type { BuildingFootprint } from './model.js';
 
@@ -21,6 +24,30 @@ export function syntheticDistrictRoadLines(): ReadonlyArray<{
     roads.push({ primary, lines: [[[q, -step], [q, extent + step]]] as const });
   }
   return roads;
+}
+
+/** Arterial junctions have a crossing on each approach beyond the curb return. */
+export function syntheticDistrictCrossings(id: WorldCellId): StreetCrossingPoint[] {
+  const cell=period/2**id.level;
+  const first=(i:number)=>Math.floor(i*cell/step)*step;
+  const last=(i:number)=>Math.ceil((i+1)*cell/step)*step;
+  const crossingOffset=(axis:number)=>{
+    const width=axis%arterialStep===0 ? DEFAULT_ROAD_WIDTHS.PRIMARY! : DEFAULT_ROAD_WIDTHS.STREET!;
+    return width/2+ROAD_SIDEWALK_WIDTH_METERS+1.6;
+  };
+  const crossings: StreetCrossingPoint[]=[];
+  for(let y=Math.max(step,first(id.y));y<=Math.min(period-step,last(id.y));y+=step) {
+    for(let x=first(id.x);x<=last(id.x);x+=step) {
+      if(x%arterialStep!==0 && y%arterialStep!==0) continue;
+      const u=x/period,v=y/period;
+      const [east,south]=metricAt([u,v]);
+      for(const sign of [-1,1]) {
+        crossings.push({u:u+sign*crossingOffset(x)/east,v},
+          {u,v:v+sign*crossingOffset(y)/south});
+      }
+    }
+  }
+  return crossings;
 }
 
 /** A location in the street grid for the explicit district walk-through. */

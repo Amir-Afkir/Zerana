@@ -107,6 +107,40 @@ async def verify_crossing(browser, url):
         await context.close()
 
 
+async def verify_curb(browser, url):
+    street = dict(longitude=1.9489589622273198, latitude=47.932445846698315, heading=math.pi)
+    position = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
+    context, page, errors = await setup(browser, url, street)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        assert await page.evaluate('''() => {
+            const cells=window.__ZERANA_ROAD_SURFACE_DEBUG__.cells.filter(cell=>cell.visible);
+            return cells.length===9 && cells.every(cell=>cell.walkableTriangles>0);
+        }''')
+        assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.cells.some(cell=>cell.gardenWalls>0)')
+
+        async def move(key, meters):
+            start = await page.evaluate(position)
+            await page.keyboard.down(key)
+            try:
+                await page.wait_for_function(f'origin=>Math.hypot(...Object.keys(origin).map(k=>origin[k]-{position}[k]))>{meters}',
+                                             arg=start, timeout=8000)
+            finally:
+                await page.keyboard.up(key)
+            await page.wait_for_function('window.__ZERANA_PLAYER_DEBUG__.state.grounded', timeout=3000)
+            return math.hypot(*(await page.evaluate(position)).values())
+
+        start = math.hypot(*(await page.evaluate(position)).values())
+        pavement = await move('ArrowUp', 3.3)
+        assert .08 < pavement - start < .16, pavement - start
+        asphalt = await move('ArrowDown', 2.4)
+        assert abs(asphalt - start) < .035, asphalt - start
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
 async def verify_stairs(browser, url):
     position = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
     context, page, errors = await setup(browser, url, STAIR)
@@ -287,6 +321,7 @@ async def run(url):
         try:
             await verify_resume(browser, url)
             await verify_crossing(browser, url)
+            await verify_curb(browser, url)
             await verify_stairs(browser, url)
             await verify_shelter(browser, url)
             await verify_flashlight(browser, url)
@@ -303,6 +338,6 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             asyncio.run(run(f'http://127.0.0.1:{server.server_port}/Zerana/v2/'))
-            print('Cold and warm resume, street crossing, upstairs resume, the first shelter mission, and flashlight placement passed.')
+            print('Cold and warm resume, street crossing and curb, upstairs resume, shelter, and flashlight placement passed.')
         finally:
             server.shutdown()

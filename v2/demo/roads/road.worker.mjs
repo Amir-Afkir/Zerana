@@ -8,7 +8,9 @@ import { buildRoadDebugPackets } from '../../src/generation/roads/debug-packet.t
 import { buildRoadSurface } from '../../src/generation/roads/surface.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { catalogLandCover } from '../regional/assembly.mjs';
-import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
+import { syntheticBuildingFootprints, syntheticDistrictCrossings } from '../../src/generation/buildings/synthetic.ts';
+import { TriangleIndex } from '../../src/physics/geometry.ts';
+import { COLLISION } from '../../src/physics/terrain-physics.ts';
 
 let current=null;const source=new RoadSource(),waterSource=new WaterSource();
 self.onmessage=async({data})=>{
@@ -23,8 +25,18 @@ self.onmessage=async({data})=>{
     const graph=buildRoadGraph(result.tiles);
     if(job.mode==='surface'){
       if(job.terrains.length!==1)throw new Error('ROAD_SURFACE_JOB');
-      let surface=null,surfaceError=null;
-      try{surface=buildRoadSurface(graph,job.terrains[0]);}catch(e){surfaceError=/^ROAD_[A-Z_]+$/.test(e.message)?e.message:'ROAD_SURFACE_FAILURE';}
+      const terrain=job.terrains[0];
+      let surface=null,streetCollider=null,surfaceError=null;
+      try{
+        const district=job.source==='synthetic'&&job.profile==='district'&&job.visuals===true;
+        const detail=district?{streetDetails:true,inferPrimarySidewalks:true,crossingPoints:syntheticDistrictCrossings(terrain.id)}:undefined;
+        surface=buildRoadSurface(graph,terrain,undefined,detail);
+        if(surface.walkableIndices.length){
+          if(surface.walkableIndices.length>COLLISION.maxWalkableTrianglesPerCell*3)
+            throw new Error('ROAD_STREET_COLLISION_BUDGET');
+          streetCollider=new TriangleIndex(surface.positions,surface.walkableIndices).snapshot();
+        }
+      }catch(e){surfaceError=/^ROAD_[A-Z_]+$/.test(e.message)?e.message:'ROAD_SURFACE_FAILURE';}
       let environment=null,environmentError=null;
       try{
         const id=job.terrains[0].id;
@@ -44,15 +56,16 @@ self.onmessage=async({data})=>{
       }catch(e){waterError=/^WATER_[A-Z_]+$/.test(e.message)?e.message:'WATER_SOURCE_UNAVAILABLE';}
       let buildings=null;
       if(job.visuals)try{
-        const terrain=job.terrains[0];
         const footprints=job.profile==='district'?syntheticBuildingFootprints(terrain.id):result.tiles.flatMap(t=>t.buildings||[]);
         const pedestrianAreas=job.source==='mapbox' ? catalogLandCover(terrain.id).pedestrianAreas : [];
         buildings=buildBuildingPacket(terrain,footprints,undefined,{roadGraph:graph,pedestrianAreas});
       }catch(e){if(job.profile==='district')throw e;}
       if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
-      self.postMessage({kind:'result',ticket,surface,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,
+      self.postMessage({kind:'result',ticket,surface,streetCollider,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,
         summary:{decodedSnapshots:result.decodedSnapshots||0,cacheBytes:result.cacheBytes,cacheHits:result.cacheHits,generationMs:performance.now()-started}},
-        [...(surface?[surface.positions.buffer,surface.normals.buffer,surface.colors.buffer,surface.uvs.buffer,surface.paintCoordinates.buffer,surface.indices.buffer]:[]),...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer]:[])]);
+        [...(surface?[surface.positions.buffer,surface.normals.buffer,surface.colors.buffer,surface.uvs.buffer,surface.paintCoordinates.buffer,surface.indices.buffer,surface.walkableIndices.buffer]:[]),
+          ...(streetCollider?[streetCollider.boxes.buffer,streetCollider.links.buffer,streetCollider.triangles.buffer,streetCollider.sourceIds.buffer]:[]),
+          ...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer]:[])]);
       return;
     }
     const fragments=clipRoadGraph(graph,ids),packets=buildRoadDebugPackets(graph,job.terrains);

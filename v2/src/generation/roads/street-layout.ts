@@ -17,6 +17,7 @@ export interface StreetDetailsOptions {
   readonly paintOnly?: boolean;
   /** Real residential streets use a fallback when no explicit path is nearby. */
   readonly inferSidewalks?: boolean;
+  readonly inferPrimarySidewalks?: boolean;
 }
 export interface StreetSegment {
   readonly edge: RoadEdge;
@@ -222,7 +223,8 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
   const junctions = new Map<string, Map<string, StreetEnd>>();
   for (const {segment, axis} of carriageways) {
     const attr = segment.edge.attributes;
-    if (attr.category !== 'STREET' || attr.sourceType !== 'residential') continue;
+    const residential = attr.category === 'STREET' && attr.sourceType === 'residential';
+    if (!residential && !(options.inferPrimarySidewalks && attr.category === 'PRIMARY')) continue;
     const half = segment.style.widthMeters / 2;
     for (const sign of [-1, 1]) {
       const center = (half + ROAD_SIDEWALK_WIDTH_METERS / 2) * sign;

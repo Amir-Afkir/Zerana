@@ -19,6 +19,7 @@ export const BUILDING_VERSION = 'procedural-buildings-v1';
 export const BUILDING_LIMITS = Object.freeze({
   maxOuterPoints: 64, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
   maxStairCollisionTrianglesPerCell: 3072,
+  maxGardenWallTrianglesPerBuilding: 54,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
 });
 

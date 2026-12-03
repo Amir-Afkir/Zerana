@@ -330,11 +330,12 @@ export class StreetGreeneryView {
     this.warmedModels = new WeakSet();
   }
 
-  stage(cell, bundle) {
+  stage(cell, bundle, gardenPlants = []) {
     const dressing = bundle.dressing ?? (bundle.buildings && districtStreetDressing(cell.packet, bundle.buildings,
       [bundle.roadSurface, bundle.water].filter(Boolean)));
     if (!dressing) return null;
-    const { trees, lamps, furnishings = [], ferns = [] } = dressing;
+    const { trees, lamps, furnishings: streetFurniture = [], ferns = [] } = dressing;
+    const furnishings=gardenPlants.length ? [...streetFurniture,...gardenPlants] : streetFurniture;
     if (!trees.length && !lamps.length && !furnishings.length && !ferns.length) return null;
     const group = new THREE.Group();
     const meshes = [], resources = [], loadLevels = [];

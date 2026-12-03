@@ -4,9 +4,10 @@ import { RoadSurfaceView } from '../render/road-surface-view.mjs';
 import { ROAD_SURFACE_LIMITS, validateRoadSurface, roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { packetBytes } from '../streaming/packet.mjs';
 import { buildingPacketBytes, validateBuildingPacket } from '../../src/generation/buildings/model.ts';
+import { TriangleIndex } from '../../src/physics/geometry.ts';
 
 /** A secondary layer of the EXISTING stream selection, not another world
- * streamer. It owns no cell selection, floating origin, collider or terrain.
+ * streamer. Cell selection and the floating origin belong to the terrain stream.
  * The manual diagnostic and this layer share one worker/source cache/quota. */
 export class RoadSurfaceLayer {
   constructor(session, stream) {
@@ -28,7 +29,10 @@ export class RoadSurfaceLayer {
     this.enabled=enabled;this.toggle.checked=enabled;
     if(enabled)this.session.httpLimit=256; // One world-wide vector budget, including the diagnostic.
     else this.cancel();
-    for(const record of this.records.values())record.handle.mesh.visible=enabled;
+    for(const record of this.records.values()){
+      if(record.streetIndex)this.stream.player.physics?.setWalkable(record.bundle.packet,enabled?record.streetIndex:undefined);
+      record.handle.mesh.visible=enabled;
+    }
     this.report();
   }
   cancel() {
@@ -38,6 +42,7 @@ export class RoadSurfaceLayer {
   }
   release(key) {
     const record=this.records.get(key);if(!record)return;
+    if(record.streetIndex)this.stream.player.physics?.setWalkable(record.bundle.packet,undefined);
     this.renderer.remove(record.handle);this.records.delete(key);this.bytes-=record.bytes;this.evicted++;
     if(this.stream.loaded.get(key)===record.bundle&&this.stream.recycling)
       this.stream.recycling.resize(key,packetBytes(record.bundle)+this.stream.layerPayloadBytes(key));
@@ -67,10 +72,17 @@ export class RoadSurfaceLayer {
       if(result.attribution&&this.creditSeen!==result.attribution){this.session.credit(result.attribution);this.creditSeen=result.attribution;}
       this.sourceCacheBytes=result.summary.cacheBytes;this.sourceCacheHits=result.summary.cacheHits;
       if(result.surfaceError)throw new Error(result.surfaceError);
-      validateRoadSurface(result.surface,bundle.packet);
+      const {surface:packet,streetCollider}=result;
+      validateRoadSurface(packet,bundle.packet);
+      if(Boolean(packet.walkableIndices.length)!==Boolean(streetCollider))throw new Error('ROAD_STREET_COLLIDER_INVALID');
       let buildings=result.buildings;
       try{if(buildings)validateBuildingPacket(buildings,bundle.packet);}catch{buildings=null;}
-      this.pending={...flight,packet:result.surface,buildings,bytes:roadSurfaceBytes(result.surface)+(buildings?buildingPacketBytes(buildings):0),stage:'mesh',handle:null};
+      const streetBytes=streetCollider?[streetCollider.boxes,streetCollider.links,streetCollider.triangles,streetCollider.sourceIds]
+        .reduce((n,array)=>n+array.byteLength,0):0;
+      this.pending={...flight,packet,buildings,
+        bytes:roadSurfaceBytes(packet)+streetBytes+(buildings?buildingPacketBytes(buildings):0),
+        stage:streetCollider?'collider':'mesh',handle:null,
+        validator:streetCollider?TriangleIndex.adopt(streetCollider,packet.positions,packet.walkableIndices):null};
     } catch(error) {
       account(error.attempts);
       if(epoch!==this.epoch||controller.signal.aborted)return;
@@ -96,21 +108,34 @@ export class RoadSurfaceLayer {
     return true;
   }
   get residentLimit(){return ROAD_SURFACE_LIMITS.residentBytes*(this.stream.config?.wideWindow?3:1);}
-  advance() {
+  advance(deadline) {
     const p=this.pending,started=performance.now(),stage=p.stage;
     try {
       if(!this.current(p)){this.renderer.remove(p.handle);this.pending=null;return;}
       if(p.failed)throw p.failed;
       if(!this.canFit(p))return;
-      if(stage==='mesh') {p.handle=this.renderer.stage(p.cell,p.packet);p.stage='shader';}
+      if(stage==='collider'){
+        let result;
+        do{result=p.validator.next();}while(!result.done&&performance.now()<deadline);
+        if(result.done){p.streetIndex=result.value;p.validator=null;p.stage='mesh';}
+      } else if(stage==='mesh') {p.handle=this.renderer.stage(p.cell,p.packet);p.stage='shader';}
       else if(stage==='shader') {
         p.stage='waiting';
         Promise.resolve(this.renderer.compile(p.handle)).then(()=>{if(this.pending===p)p.stage='upload';})
           .catch(()=>{if(this.pending===p)p.failed=new Error('ROAD_SURFACE_SHADER');});
       } else if(stage==='upload') {this.renderer.warm(p.handle);p.stage='commit';}
       else if(stage==='commit') {
-        this.renderer.commit(p.handle);
-        if(this.stream.recycling)this.stream.recycling.resize(p.key,packetBytes(p.bundle)+p.bytes+this.environment.payloadBytes(p.key)+this.water.payloadBytes(p.key));
+        const physics=this.stream.player.physics;
+        if(p.streetIndex&&!physics?.setWalkable(p.bundle.packet,p.streetIndex))
+          throw new Error('ROAD_STALE_COLLIDER_CELL');
+        try {
+          this.renderer.commit(p.handle);
+          if(this.stream.recycling)
+            this.stream.recycling.resize(p.key,packetBytes(p.bundle)+p.bytes+this.environment.payloadBytes(p.key)+this.water.payloadBytes(p.key));
+        } catch(error) {
+          if(p.streetIndex)physics.setWalkable(p.bundle.packet,undefined);
+          throw error;
+        }
         this.records.set(p.key,{...p,used:performance.now()});this.bytes+=p.bytes;
         this.completed++;this.pending=null;
       }
@@ -148,7 +173,7 @@ export class RoadSurfaceLayer {
       if(this.flight||this.pending)this.cancel();
     } else {
       if(this.pending&&(this.pending.stage!=='waiting'||this.pending.failed)&&allowGpu&&performance.now()<deadline){
-        this.advance();
+        this.advance(deadline);
         didWork=true;
       }
       if(!this.suspended&&!this.flight&&!this.pending&&!this.session.active&&performance.now()<deadline&&(!this.session.pool||this.session.pool.available)){
@@ -164,16 +189,18 @@ export class RoadSurfaceLayer {
     return didWork;
   }
   report() {
-    const cells=[...this.records].map(([key,r])=>({key,triangles:r.packet.triangleCount,walkableTriangles:r.bundle.streetIndex?.triangleCount||0,bytes:r.bytes,
+    const cells=[...this.records].map(([key,r])=>({key,triangles:r.packet.triangleCount,walkableTriangles:(r.streetIndex??r.bundle.streetIndex)?.triangleCount||0,bytes:r.bytes,
       bridgeKeys:r.packet.bridges?.keys??[],bridgeTriangles:r.packet.bridges?.triangleCount??0,
       geometryId:r.handle.geometry.uuid,bundled:r.bundled===true,terrainSourceId:r.bundle.packet.sourceId,visible:r.cell.root.visible&&r.handle.mesh.visible}));
+    const collidersAdded=cells.filter(c=>c.walkableTriangles>0).length;
     window.__ZERANA_ROAD_SURFACE_DEBUG__={enabled:this.enabled,cells,completed:this.completed,reused:this.reused,
       evicted:this.evicted,residentBytes:this.bytes,residentLimit:this.residentLimit,
       pendingBytes:this.pending?.bytes||0,stage:this.pending?.stage||null,inFlight:!!this.flight,error:this.error,
       failedCells:this.failures.size,suspended:this.suspended,sourceCacheBytes:this.sourceCacheBytes,sourceCacheHits:this.sourceCacheHits,
       httpCharged:this.session.charged,httpLimit:this.session.httpLimit,maxStageMs:this.stageMax,
-      widthAuthority:'estimated-horizontal-meters',surfaceAuthority:this.stream.config?.engineering?'engineered-physical-ground':'visual-on-terrain',
-      collidersAdded:cells.filter(c=>c.walkableTriangles>0).length};
+      widthAuthority:'estimated-horizontal-meters',
+      surfaceAuthority:this.stream.config?.engineering?'engineered-physical-ground':collidersAdded?'walkable-street-details':'visual-on-terrain',
+      collidersAdded};
     const bridges=new Set(cells.filter(c=>c.visible).flatMap(c=>c.bridgeKeys.filter(key=>!key.startsWith('ramp-v1/')))).size;
     this.status.textContent=this.enabled?`${cells.filter(c=>c.visible).length} cellules routières visibles${bridges?` · ${bridges} pont${bridges===1?'':'s'} 3D` : ''} · largeurs estimées · ${this.session.charged}/${this.session.httpLimit} requêtes sources routes/eau. ${this.error||''}`:'Surfaces automatiques désactivées. Le diagnostic manuel reste disponible.';
   }

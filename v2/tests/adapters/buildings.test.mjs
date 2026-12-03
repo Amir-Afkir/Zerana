@@ -8,6 +8,7 @@ import { projectMercator } from '../../src/geo/mercator.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { buildBuildingPacket, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
 import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
@@ -339,6 +340,47 @@ test('district paving follows the rendered threshold and keeps the façade conta
   updateDistrictApproaches(texture,terrain,[],[]);
   assert.ok(data.every(value=>value===0),'removed buildings leave no stale paving or contact shade');
   texture.dispose();
+});
+
+test('garden walls leave a capsule-wide opening in front of house entrances', () => {
+  const scheme=new MercatorCellScheme();
+  const center=scheme.getCellAt(geodeticDegrees(1.94896,47.93245,0),19);
+  const sampler=new TerrainSampler(syntheticElevation('district'));
+  const resources=new Set();
+  const view=new BuildingView({resources,own(resource){resources.add(resource);}},false,false,true);
+  let checked=0;
+  for (const id of [center,...scheme.getNeighbors(center)]) {
+    const terrain=buildTerrainCell(id,sampler,32);
+    const packet=buildBuildingPacket(terrain,syntheticBuildingFootprints(id));
+    for (const building of packet.buildings) {
+      const single={...packet,buildings:[building]};
+      const cell={root:new Group(),resources:new Set(),packet:terrain};
+      const staged=view.stage(cell,single);
+      if (!staged?.gardenWalls.length) {
+        view.remove(staged);
+        continue;
+      }
+      const physics=new TerrainPhysics([terrain],terrain.anchor);
+      physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,single,undefined,undefined,undefined,staged.gardenSolids));
+      const {line:[a,b],outward}=staged.gardenWalls[0];
+      const center=a.map((coord,i)=>(coord+b[i])*.5);
+      const {center:entrance}=staged.approaches.find(approach=>!approach.garage);
+      const setback=(center[0]-entrance[0])*outward[0]+(center[2]-entrance[2])*outward[1];
+      const walkIn=(x,z)=>{
+        const from=[x+outward[0]*.63,center[1]+.018,z+outward[1]*.63];
+        const capsule={foot:from,up:[0,1,0],height:1.75,radius:.28};
+        const motion=physics.move(capsule,[-outward[0]*1.23,0,-outward[1]*1.23]);
+        return (from[0]-motion.position[0])*outward[0]+(from[2]-motion.position[2])*outward[1];
+      };
+      assert.ok(walkIn(center[0],center[2])<.3);
+      assert.ok(walkIn(entrance[0]+setback*outward[0],entrance[2]+setback*outward[1])>1.17);
+      checked++;
+      physics.dispose();
+      view.remove(staged);
+    }
+  }
+  assert.ok(checked>2);
+  assert.equal(resources.size,0);
 });
 
 test('detailed and simplified storefronts share their sill and door lintel', () => {

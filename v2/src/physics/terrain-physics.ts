@@ -13,7 +13,9 @@ import type { Triangle } from './geometry.js';
 export const COLLISION = Object.freeze({skinMeters:.015, toleranceMeters:1e-6, maxSweepIterations:32,
   maxSlides:5, maxTriangles:131072, maxQueryTriangles:4096, maxMotionMeters:100,
   maxStreamCellTriangles:Math.floor(22000/3),
-  maxBuildingWallTrianglesPerCell:4*BUILDING_LIMITS.maxCellPoints+48*BUILDING_LIMITS.maxBuildingsPerCell+BUILDING_LIMITS.maxStairCollisionTrianglesPerCell,
+  maxBuildingWallTrianglesPerCell:4*BUILDING_LIMITS.maxCellPoints+
+    (48+BUILDING_LIMITS.maxGardenWallTrianglesPerBuilding)*BUILDING_LIMITS.maxBuildingsPerCell+
+    BUILDING_LIMITS.maxStairCollisionTrianglesPerCell,
   maxBuildingFloorTrianglesPerCell:2*BUILDING_LIMITS.maxCellPoints+4*BUILDING_LIMITS.maxBuildingsPerCell+BUILDING_LIMITS.maxStairCollisionTrianglesPerCell,
   maxBuildingDoorTrianglesPerCell:2*BUILDING_LIMITS.maxBuildingsPerCell, maxWalkableTrianglesPerCell:8192});
 const RAY_EDGE_TOLERANCE_METERS = 2e-5;
@@ -126,6 +128,15 @@ export class TerrainPhysics implements PhysicsWorld {
     if(index && (!(index instanceof TriangleIndex) || index.triangleCount>COLLISION.maxWalkableTrianglesPerCell))
       throw new RangeError('Street collision budget exceeded');
     return index;
+  }
+  /** Roads prepared by the secondary layer share the same terrain ownership. */
+  setWalkable(packet: TerrainCellPacket, index: TriangleIndex | undefined): boolean {
+    const collider = this.colliders.find(c => c.packet === packet);
+    if (!collider) return false;
+    const walkable = this.checkedWalkable(index);
+    if (collider.walkable !== walkable)
+      this.setColliders(this.colliders.map(c => c === collider ? {...c, walkable} : c));
+    return true;
   }
   /** Decorative structures use the owning terrain cell's frame and visibility.
    * Superseded packets cannot install walls into the same cell key. */

@@ -18,7 +18,8 @@ import { sampleTerrainPoint } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 
 type Point = readonly [number, number, number];
-type Surface = { readonly positions: Float32Array; readonly indices: Uint16Array | Uint32Array };
+type Surface = { readonly positions: Float32Array; readonly indices: Uint16Array | Uint32Array;
+  readonly walkableIndices?: Uint16Array };
 type MapPoint = readonly [u: number, v: number];
 type Origin = 'mapped' | 'inferred';
 interface DressingItem {
@@ -122,6 +123,18 @@ function touchesSurface(x: number, z: number, radius: number, surface: Surface, 
   return false;
 }
 
+function groundTrafficTriangles({indices,walkableIndices}: Surface): number[] | undefined {
+  if (!walkableIndices?.length) return undefined;
+  const ground: number[] = [];
+  let walk = 0;
+  for (let i=0;i<indices.length;i+=3) {
+    if (indices[i]===walkableIndices[walk] && indices[i+1]===walkableIndices[walk+1] &&
+        indices[i+2]===walkableIndices[walk+2]) walk+=3;
+    else ground.push(i);
+  }
+  return ground;
+}
+
 /** The shared street lattice reserves the verge independently of cell residency.
  * Building rings and prepared surfaces may veto a candidate in the owning cell. */
 export function districtStreetDressing(terrain: TerrainCellPacket, buildings: BuildingPacket,
@@ -142,9 +155,11 @@ export function districtStreetDressing(terrain: TerrainCellPacket, buildings: Bu
       v: fraction(Math.round(v * SAMPLE_SCALE), SAMPLE_SCALE),
     }, terrain);
   };
+  // The poles stand on the sidewalk. Their bases stay clear of carriageways.
+  const obstacles = exclusions.map(surface=>({surface,triangles:groundTrafficTriangles(surface)}));
   const blocked = ([x, , z]: Point, radius: number): boolean =>
     buildings.buildings.some(b => touchesRing(x, z, radius, b.outer)) ||
-    exclusions.some(surface => touchesSurface(x, z, radius, surface));
+    obstacles.some(({surface,triangles}) => touchesSurface(x, z, radius, surface,triangles));
   for (let row = rowStart; row <= rowEnd; row++) {
     const roadV = row / LATTICE_STEPS;
     const [metresU, metresV] = metricAt([west, roadV]);

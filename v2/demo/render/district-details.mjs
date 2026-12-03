@@ -2,6 +2,7 @@ import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts
 import { buildBuildingWallIndex } from '../buildings/wall-collider.mjs';
 import { BuildingView } from './building-view.mjs';
 import { StreetGreeneryView } from './street-greenery.mjs';
+import { gardenArrival } from './district-frontage.mjs';
 import { DoorLayer } from '../buildings/door-layer.mjs';
 import { doorKey, insideBuilding } from '../buildings/portal-plan.mjs';
 
@@ -87,7 +88,8 @@ export class DistrictDetails {
         openings.push(collision);
         entries.set(building.id,openings);
       }
-      const walls = buildBuildingWallIndex(terrain, { ...detail.road.buildings, buildings: generated }, foot, spawn, entries);
+      const {gardenWalls,gardenSolids}=detail.building;
+      const walls = buildBuildingWallIndex(terrain, { ...detail.road.buildings, buildings: generated }, foot, spawn, entries,gardenSolids);
       if (walls) detail.hasWalls = this.stream.player.physics.setBuildingWalls(terrain, walls);
       const interior = detail.portals && plans.find(plan => plan.storeys && doorKey(plan.building) === this.doors.resumeInterior);
       if (interior && insideBuilding(foot[0],foot[2],interior.building)) {
@@ -98,6 +100,9 @@ export class DistrictDetails {
           this.doors.resumeInterior = undefined;
           this.doors.resumeInteriorHeight = undefined;
         }
+      } else if (gardenWalls.length) {
+        const origins=gardenArrival(gardenWalls,foot);
+        if (origins) this.stream.player.reseatArrival(origins.map(point=>threeLocalToEcef(point,terrain.anchor)),true);
       }
     }
     this.buildings.commit(detail.building);
@@ -156,8 +161,9 @@ export class DistrictDetails {
         detail.stage = 'greenery-mesh';
       } else if (detail.stage === 'greenery-mesh' || detail.stage === 'building-mesh') {
         const road = detail.road;
+        const gardenPlants=detail.building?.gardenWalls.flatMap(wall=>wall.plant?[wall.plant]:[]);
         if (this.stream.config.profile === 'district'||road.bundle.dressing) detail.trees = this.greenery.stage(road.cell,
-          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet });
+          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet },gardenPlants);
         const bytes = (detail.building?.stats.bytes || 0) + (detail.trees?.stats.bytes || 0);
         for (const [key, record] of this.records) if (this.bytes + bytes > this.geometryBudget && !shown.has(key) &&
           !active?.has(key) && (!wanted?.has(key) || active?.has(detail.key))) {
@@ -208,6 +214,7 @@ export class DistrictDetails {
       facadeModules: detail.building?.stats.facadeModules || 0,
       doors: detail.portals?.doors.length || 0,
       stairs: detail.building?.doors.reduce((count,door)=>count+Math.max(0,door.storeys-1),0) || 0,
+      gardenWalls:detail.building?.gardenWalls.length || 0,
       trees: detail.trees?.trees.length || 0,
       forestFerns: detail.trees?.ferns.length || 0,
       streetLamps: detail.trees?.lamps.length || 0, streetFurniture:detail.trees?.furnishings?.length || 0,
