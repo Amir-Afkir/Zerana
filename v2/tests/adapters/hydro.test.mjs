@@ -633,3 +633,30 @@ test('hydro bank cut: the mapped wall joins the rendered water and the dry deck 
   const uncharted=cutShore(t,water,faces,dryPositions,[]);
   assert.equal(uncharted.wallSegments,0);
 });
+
+test('hydro bank cut closes a wall on a shared grid edge with a shifted water projection',async()=>{
+  const {cutShore}=await import('../../demo/hydro/shore-mesh.mjs');
+  const {rayTriangle}=await import('../../src/physics/geometry.ts');
+  const t={subdivisions:1,sourceId:'shore-border',
+    positions:new Float32Array([0,-.5,0,1,-.5,0,0,-.5,1,1,-.5,1]),
+    normals:new Float32Array([0,1,0,0,1,0,0,1,0,0,1,0]),
+    uvs:new Float32Array([0,1,1,1,0,0,1,0]),
+    indices:new Uint16Array([0,2,1,1,2,3]),bounds:{min:[0,-.5,0],max:[1,-.5,1]}};
+  const dry=new Float32Array([0,2,0,1,-.5,0,0,2,1,1,-.5,1]);
+  // A water face on the far side of the grid edge is slightly tilted in XZ
+  // by its independent elevation. Its contact must span the dry bank.
+  const faces=[{ids:[0,1,2],points:[[1,1],[1,1.25],[.4,1]]}];
+  const water={positions:new Float32Array([1,0,.999991,1,0,1.25,.4,0,1.000009])};
+  const {packet}=cutShore(t,water,faces,dry,[]);
+  const {positions,indices,wallStart,uvs}=packet;
+  const sample=i=>Array.from(positions.subarray(i*3,i*3+3));
+  const hits=[];
+  for(let i=wallStart;i<indices.length;i+=3){
+    const [a,b,c]=Array.from(indices.subarray(i,i+3)).map(sample);
+    const distance=rayTriangle([.65,.1,1.08],[0,0,-1],{a,b,c});
+    if(distance!==null)hits.push(distance);
+  }
+  assert.ok(hits.some(distance=>Math.abs(distance-.08)<1e-5),'the collider closes the full-height opening');
+  for(const id of indices.subarray(wallStart))assert.equal(uvs[id*2+1],positions[id*3+1],
+    'wall UV height is relative to the rendered water level');
+});

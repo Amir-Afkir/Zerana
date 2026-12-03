@@ -81,7 +81,7 @@ export function certifyHydroTriangles(terrain:TerrainCellPacket,water:WaterPacke
     for(let z=z0;z<=z1;z++)for(let x=x0;x<=x1;x++)(bins[z*size+x] ??= []).push(i);
   });
   let operations=0,testedVertices=0,testedIntersections=0,max=-Infinity,min=Infinity,openMin=Infinity,waterArea=0,coveredArea=0,bankWidth=0;
-  const boundaryTolerance=.001; // ECEF heights shift the ENU boundary projection slightly.
+  const boundaryTolerance=HYDRO_POLICY.boundaryProjectionToleranceMeters;
   for(let i=0;i<water.indices.length;i+=3){
     const openWater=openWaterTriangles?.[i/3]===true;
     const w=triangle(water.positions,water.indices[i]!,water.indices[i+1]!,water.indices[i+2]!);

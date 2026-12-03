@@ -1,8 +1,9 @@
 import { value } from '../../src/generation/roads/exact.ts';
 import { cross2, partitionConvex, signedArea } from '../../src/generation/roads/convex.ts';
+import { HYDRO_POLICY } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { vector } from '../../src/geo/linear.ts';
 
-const EPS = 1e-8; // Cell grid units. Much smaller than a millimetre at either LOD.
+const EPS = 1e-8; // Numerical tolerance for local polygon operations.
 const MAX_TRIANGLES = 7200;
 const MAX_OPERATIONS = 90000;
 
@@ -13,10 +14,10 @@ function blendAt(points, p, values) {
   return values[0].map((_, axis) => weights.reduce((sum, w, i) => sum + w * values[i][axis], 0));
 }
 
-function edgeInterval(a, b, c, d) {
+function edgeInterval(a, b, c, d, tolerance = EPS) {
   const dx=b[0]-a[0], dy=b[1]-a[1];
   const length=Math.hypot(dx,dy);
-  if (length<=EPS || Math.abs(cross2(a,b,c))>EPS*length || Math.abs(cross2(a,b,d))>EPS*length) return null;
+  if (length<=EPS || Math.abs(cross2(a,b,c))>tolerance*length || Math.abs(cross2(a,b,d))>tolerance*length) return null;
   const t=p=>((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(length*length);
   const c0=t(c), d0=t(d);
   const start=Math.max(0,Math.min(c0,d0)), end=Math.min(1,Math.max(c0,d0));
@@ -150,7 +151,9 @@ export function cutShore(t, water, faces, dryPositions, banks) {
             spend();
             // A real contact has dry and wet interiors on opposite sides.
             if((b[0]-a[0])*(d[0]-c[0])+(b[1]-a[1])*(d[1]-c[1])>=0)continue;
-            const range=edgeInterval(a,b,c,d);
+            // The clipped dry outline and tessellated water are derived
+            // independently. Sub-mm drift can otherwise leave a full panel open.
+            const range=edgeInterval(a,b,c,d,HYDRO_POLICY.boundaryProjectionToleranceMeters);
             if(range)intervals.push({range,face,mapped});
           }
           intervals.sort((l,r)=>l.range[0]-r.range[0]||l.range[1]-r.range[1]);
@@ -163,13 +166,13 @@ export function cutShore(t, water, faces, dryPositions, banks) {
             const top0=topAt(p0),top1=topAt(p1);
             const bed0=bedAt(p0),bed1=bedAt(p1);
             const line0=blendAt(face.projected,p0,face.xyz),line1=blendAt(face.projected,p1,face.xyz);
-            const uv=(s,h)=>[s,h];
             const length=Math.hypot(line1[0]-line0[0],line1[2]-line0[2]);
+            const uv=(p,line,distance)=>[distance,p[1]-line[1]];
             // Put the wall's wet edge on the rendered water face itself.
             // Between bed and surface the side remains closed for collision.
             const strip=(a0,b0,a1,b1)=>{
-              emit([a0,b0,a1],[uv(0,a0[1]),uv(length,b0[1]),uv(0,a1[1])],walls,false);
-              emit([b0,b1,a1],[uv(length,b0[1]),uv(length,b1[1]),uv(0,a1[1])],walls,false);
+              emit([a0,b0,a1],[uv(a0,line0,0),uv(b0,line1,length),uv(a1,line0,0)],walls,false);
+              emit([b0,b1,a1],[uv(b0,line1,length),uv(b1,line1,length),uv(a1,line0,0)],walls,false);
             };
             if(top0[1]>line0[1]+.01 && top1[1]>line1[1]+.01){
               strip(top0,top1,line0,line1);

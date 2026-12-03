@@ -44,6 +44,13 @@ const GROUND = /* glsl */`
   variation *= mix(.76, 1.27, zeranaDetail.g);
   diffuseColor.rgb *= mix(vec3(1.0), variation, 1.0 - smoothstep(32.0, 115.0, distanceMeters));
 `;
+const SHORE_WALL = /* glsl */`
+  float waterline=vZeranaTileUv.y;
+  float damp=1.-smoothstep(.06+.16*zeranaDetail.r,.29+.22*zeranaDetail.r,waterline);
+  float deposit=smoothstep(.42,.76,zeranaDetail.b)*damp;
+  diffuseColor.rgb*=mix(vec3(1.),vec3(.57,.62,.48),damp)*mix(.83,1.18,zeranaDetail.g);
+  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.075,.088,.045),deposit*.24);
+`;
 const id = cover => `${LAND_SURFACE_IDS[cover]}.0`;
 const COVER_FUNCTIONS = /* glsl */`
   uniform highp sampler2D zeranaCover;
@@ -295,8 +302,13 @@ const DISTRICT_GROUND = paths => /* glsl */`
 export function addSurfaceDetail(material, detail, anchor, kind, district = null, cover = null, scans = null, courts = null, sky = null) {
   const sport = cover && courts;
   const road = kind === 'road' || kind === 'district-road';
+  const shore = kind === 'shore-wall';
   const wetRoad = road && sky;
-  const scanned = scans && (road || cover || district);
+  const scanned = scans && (road || cover || district || shore);
+  const scanSample = cover ? sampleScan
+    .replace('dFdx(scanUv), scanDy=dFdy(scanUv)','dFdx(projected)/scanPeriod, scanDy=dFdy(projected)/scanPeriod')
+    .replace('if(scanWeight>0.)','scanWeight*=coverInfluence; if(scanWeight>0.)') :
+    shore ? sampleScan.replace('if(scanWeight>0.)','scanWeight*=.42; if(scanWeight>0.)') : sampleScan;
   const scanColor = scanned ? /* glsl */`
     // ECEF phase is shared across cells. Sample the dominant plane at metre scale.
     vec2 projected = weights.x > max(weights.y,weights.z) ? vZeranaPosition.yz :
@@ -305,6 +317,8 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     ${road ? `
       if(concrete){scanLayer=${SCAN.concrete}.; scanPeriod=2.;}
       if(earth){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
+    ` : shore ? `
+      scanLayer=${SCAN.stone}.; scanPeriod=4.;
     ` : district ? `
       scanLayer=${SCAN.grass}.; scanPeriod=2.;
       if(soil>.40) scanLayer=${SCAN.forestFloor}.;
@@ -330,12 +344,11 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       else scanLayer=-1.;
     `}
     vec2 scanUv=projected/scanPeriod;
-    ${cover ? sampleScan.replace('dFdx(scanUv), scanDy=dFdy(scanUv)','dFdx(projected)/scanPeriod, scanDy=dFdy(projected)/scanPeriod')
-      .replace('if(scanWeight>0.)','scanWeight*=coverInfluence; if(scanWeight>0.)') : sampleScan}` : '';
+    ${scanSample}` : '';
   const paths = district?.paths;
-  const tileUv = district || cover;
+  const tileUv = district || cover || shore;
   const appearance = road ? ROAD(kind === 'district-road') : kind === 'imagery' ? IMAGERY :
-    district ? DISTRICT_GROUND(paths) : cover ? COVER_GROUND : GROUND;
+    shore ? SHORE_WALL : district ? DISTRICT_GROUND(paths) : cover ? COVER_GROUND : GROUND;
   const { ecefToEnu: r, ecef } = anchor;
   const basis = new THREE.Matrix3().set(r[0], r[6], -r[3], r[1], r[7], -r[4], r[2], r[8], -r[5]);
   const offset = new THREE.Vector3(
@@ -435,6 +448,10 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       shader.fragmentShader=shader.fragmentShader.replace(rough,rough+'\nroughnessFactor=mix(roughnessFactor,max(.45,scanSurface.b),scanWeight*.8);')
         .replace(normals,normals+'\n'+scanNormal);
     }
+    if(shore)shader.fragmentShader=shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
+      #include <metalnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,.58,damp*.64);
+    `);
     if(wetRoad){
       const currentNormals=scanned ? scanNormal : '#include <normal_fragment_maps>';
       shader.fragmentShader=shader.fragmentShader.replace(currentNormals,`${currentNormals}

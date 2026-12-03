@@ -4,7 +4,7 @@ import { WGS84 } from '../../geo/wgs84.js';
 import { meters } from '../../geo/units.js';
 import type { TerrainHeightSource, HeightReference } from '../terrain/elevation-source.js';
 
-export const HYDRO_VERSION = 'hydro-conditioned-v7';
+export const HYDRO_VERSION = 'hydro-conditioned-v8';
 export type HydroKind = 'CLOSED_STANDING_WATER' | 'COMPACT_STANDING_WATER' | 'FLOWING_WATER' | 'LINEAR_WATERWAY' | 'COASTAL_OPEN_WATER' | 'UNRESOLVED';
 export type Point2 = readonly [number, number];
 export interface HydroFootprint {
@@ -41,6 +41,8 @@ export const HYDRO_POLICY = Object.freeze({
   maxFootprints: 16384,
   maxPoints: 131072,
   maxSampleTests: 150000,
+  // ECEF heights shift the ENU projection of a common boundary slightly.
+  boundaryProjectionToleranceMeters: .001,
   numericalToleranceMeters: 0.00001,
 });
 export type HydroPolicy = typeof HYDRO_POLICY;
