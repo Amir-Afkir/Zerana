@@ -30,10 +30,17 @@ export function normalizeShelter(saved) {
       ...(position ? { position: [...position] } : {}) });
   }
   const carried = saved.carried;
+  const flashlights = new Map();
+  for (const placed of Array.isArray(saved.flashlights) ? saved.flashlights.slice(0, MAX_CHANGES) : []) {
+    if (validRoom(placed?.room) && positionValid(placed.position) && Number.isFinite(placed.yaw) && Math.abs(placed.yaw)<=Math.PI) {
+      flashlights.set(placed.room,{room:placed.room,position:[...placed.position],yaw:placed.yaw});
+    }
+  }
   return { seed: saved.seed, elapsed: Math.min(7 * 86400, positive(saved.elapsed)),
     sheltered: Math.min(NIGHT_SECONDS, positive(saved.sheltered)), complete: saved.complete === true,
     ...(validRoom(saved.refuge) ? { refuge: saved.refuge } : {}),
     ...(validRoom(carried?.room) && validItem(carried.item) ? { carried: { room: carried.room, item: carried.item } } : {}),
+    ...(flashlights.size ? {flashlights:[...flashlights.values()]} : {}),
     changes: Array.from(changes.values()) };
 }
 
@@ -60,8 +67,10 @@ export function findInHouse(seed, room, item) {
 
 export class ShelterMission {
   constructor(saved) {
-    this.state = normalizeShelter(saved);
-    this.changes = new Map(this.state.changes.map(change => [changeKey(change.room, change.item), change]));
+    const {changes,flashlights=[],...state}=normalizeShelter(saved);
+    this.state=state;
+    this.changes=new Map(changes.map(change=>[changeKey(change.room,change.item),change]));
+    this.flashlights=new Map(flashlights.map(placed=>[placed.room,placed]));
   }
 
   get(room, item) { return this.changes.get(changeKey(room, item)); }
@@ -92,6 +101,13 @@ export class ShelterMission {
     return true;
   }
 
+  placeFlashlight(room,position,yaw) {
+    if (this.flashlights.has(room) || this.flashlights.size>=MAX_CHANGES ||
+        !validRoom(room) || !positionValid(position) || !Number.isFinite(yaw) || Math.abs(yaw)>Math.PI) return false;
+    this.flashlights.set(room,{room,position,yaw});
+    return true;
+  }
+
   choose(room) {
     if (this.state.refuge !== room) this.state.sheltered = 0;
     this.state.refuge = room;
@@ -110,5 +126,8 @@ export class ShelterMission {
     return after;
   }
 
-  snapshot() { return { ...this.state, changes: [...this.changes.values()] }; }
+  snapshot() {
+    return {...this.state,changes:[...this.changes.values()],
+      ...(this.flashlights.size ? {flashlights:[...this.flashlights.values()]} : {})};
+  }
 }

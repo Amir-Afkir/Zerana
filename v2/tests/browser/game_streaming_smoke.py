@@ -225,6 +225,58 @@ async def verify_shelter(browser, url):
         await context.close()
 
 
+async def verify_flashlight(browser, url):
+    box = dict(longitude=1.94893679104697, latitude=47.93234733623239,
+               heading=0, pitch=.8935021986, interior=HOUSE)
+    read_save = "JSON.parse(localStorage.getItem('zerana.save'))"
+    actor = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
+    context, page, errors = await setup(browser, url, box, extra_save={'shelter': {'seed':67,'elapsed':472,'changes':[]}})
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        await page.get_by_role('button', name='Fouiller le carton', exact=True).wait_for(timeout=5000)
+        await page.keyboard.press('KeyE')
+        found = await page.evaluate(read_save)
+        assert found['inventory']['items']['flashlight'] == 1
+        assert 'flashlights' not in found['shelter']
+        await page.get_by_role('button', name='Sac', exact=True).click()
+        await page.get_by_role('button', name='Équiper Lampe torche', exact=True).click()
+        clock = await page.locator('#game-shelter-clock').text_content()
+        await page.locator('#game-bag').get_by_role('button', name='Fermer').click()
+        await page.wait_for_function("before=>document.getElementById('game-shelter-clock').textContent!==before",
+                                     arg=clock, timeout=6000)
+        start = await page.evaluate(actor)
+        await page.keyboard.down('ArrowRight')
+        try:
+            await page.wait_for_function(f'origin=>Math.hypot(...Object.keys(origin).map(k=>origin[k]-{actor}[k]))>2.12',
+                                         arg=start, timeout=8000)
+        finally:
+            await page.keyboard.up('ArrowRight')
+        await page.get_by_role('button', name='Poser la lampe torche', exact=True).wait_for(timeout=5000)
+        await page.keyboard.press('KeyE')
+        placed = await page.evaluate(read_save)
+        assert placed['shelter']['flashlights'][0]['room'] == HOUSE, placed
+        assert 'flashlight' not in placed['inventory']['items']
+        assert not errors, errors
+    finally:
+        await context.close()
+
+    location = {key:value for key,value in placed['checkpoint'].items() if key != 'source'}
+    extra = {key:placed[key] for key in ('shelter','inventory')}
+    context, page, errors = await setup(browser, url, location, extra_save=extra)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        await page.get_by_role('button', name='Reprendre la lampe torche', exact=True).wait_for(timeout=5000)
+        await page.keyboard.press('KeyE')
+        retrieved = await page.evaluate(read_save)
+        assert retrieved['inventory']['items']['flashlight'] == 1
+        assert 'flashlights' not in retrieved['shelter']
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
 async def run(url):
     async with async_playwright() as playwright:
         options = dict(headless=True, args=['--no-sandbox', '--use-gl=angle',
@@ -237,6 +289,7 @@ async def run(url):
             await verify_crossing(browser, url)
             await verify_stairs(browser, url)
             await verify_shelter(browser, url)
+            await verify_flashlight(browser, url)
         finally:
             await browser.close()
 
@@ -250,6 +303,6 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             asyncio.run(run(f'http://127.0.0.1:{server.server_port}/Zerana/v2/'))
-            print('Cold and warm resume, street crossing, upstairs resume, and the first shelter mission passed.')
+            print('Cold and warm resume, street crossing, upstairs resume, the first shelter mission, and flashlight placement passed.')
         finally:
             server.shutdown()

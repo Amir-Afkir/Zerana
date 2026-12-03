@@ -5,6 +5,7 @@ const PROP = Object.freeze({
   bag: { size: [.43,.25,.34], label: 'le sac', search: true },
   stool: { size: [.40,.40,.42], label: 'le tabouret', search: false },
   paper: { size: [.42,.014,.30], label: 'les papiers', litter: true },
+  flashlight: { size: [.28,.095,.095], label: 'la lampe torche' },
 });
 
 export { PROP };
@@ -41,7 +42,7 @@ export function shelterLayout(building, {at, width, floor, stair, inside}) {
   }
   const azimuth=Math.atan2(-(right[2]-origin[2]),right[0]-origin[0]);
   const litter=placements.slice(0,4).flatMap(([,x,z])=>fits(x+.31,z+.32,.19,.15) ? [['paper',x+.31,z+.32]] : []);
-  return { camp:point(...camp), lantern:point(camp[0]-.65,camp[1]+.53), azimuth,
+  return { camp:point(...camp), azimuth,
     items:[...placements,...litter].map(([kind,x,z],i)=>({kind, position:point(x,z), yaw:azimuth+((i*17%11)-5)*.084})),
     canPlace(pos, halfWidth, halfDepth){ const [x,z]=local(pos); return fits(x,z,halfWidth,halfDepth); } };
 }

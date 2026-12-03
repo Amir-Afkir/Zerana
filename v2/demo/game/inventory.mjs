@@ -1,7 +1,7 @@
 const slots = [
   { id: 'weapon', label: 'Arme', item: 'bat', name: 'Batte de baseball' },
   { id: 'aid', label: 'Soin', item: 'bandage', name: 'Bandage' },
-  { id: 'tool', label: 'Outil', item: 'flashlight', name: 'Lampe torche' },
+  { id: 'tool', label: 'Outil', item: 'flashlight', name: 'Lampe torche', detail: 'Vise le sol pour la poser' },
   { id: 'radio', label: 'Radio', item: 'radio', name: 'Radio de Nadir', detail: 'Canal 7' },
 ];
 

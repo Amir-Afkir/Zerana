@@ -6,7 +6,7 @@ import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { doorKey, insideBuilding } from '../buildings/portal-plan.mjs';
 import { PROP } from '../buildings/shelter-layout.mjs';
 import { FINDS, ShelterMission, shelterTime } from './shelter-state.mjs';
-import { RefugeLantern } from '../render/refuge-lantern.mjs';
+import { RefugeFlashlight } from '../render/refuge-flashlight.mjs';
 
 const UP=[0,1,0];
 const REACH=2.65;
@@ -84,14 +84,15 @@ function clearCamp(room) {
 }
 
 export class ShelterLayer {
-  constructor(view, initial, onUpdate) {
+  constructor(view, initial, onUpdate, getInventory) {
     this.view=view;
     this.mission=new ShelterMission(initial);
     this.handles=new Set();
     this.rooms=new Map();
     this.onUpdate=onUpdate;
+    this.getInventory=getInventory;
     this.geometry=models();
-    this.lantern=new RefugeLantern(view);
+    this.flashlight=new RefugeFlashlight(view);
     this.material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.89});
     this.previewMaterial=new THREE.MeshBasicMaterial({color:0xc2e2ad,transparent:true,opacity:.46,depthWrite:false});
     this.preview=new THREE.Mesh(this.geometry.get('box'),this.previewMaterial);
@@ -131,10 +132,11 @@ export class ShelterLayer {
       });
       const yaw=plan.shelter.azimuth;
       place('camp',plan.shelter.camp,yaw);
-      const lantern=this.lantern.instance(plan.shelter.lantern);
-      lantern.group.rotation.y=yaw;
-      group.add(lantern.group);
-      const room={id,handle,plan,group,items,lantern,doors:portals.doors.filter(door=>door.plan.building===plan.building)};
+      const room={id,handle,plan,group,items,doors:portals.doors.filter(door=>door.plan.building===plan.building)};
+      const placed=this.mission.flashlights.get(id);
+      if (placed && Math.abs(placed.position[1]-plan.floor)<.14 &&
+          itemFits(plan.shelter,{kind:'flashlight',yaw:placed.yaw},placed.position))
+        this.mountFlashlight(room,placed.position,placed.yaw);
       handle.rooms.push(room);
       this.rooms.set(id,room);
       portals.cell.root.add(group);
@@ -157,7 +159,7 @@ export class ShelterLayer {
 
   dispose() {
     for (const handle of this.handles) this.release(handle);
-    this.lantern.dispose();
+    this.flashlight.dispose();
     for (const geometry of this.geometry.values()) geometry.dispose();
     this.material.dispose();
     this.previewMaterial.dispose();
@@ -173,6 +175,13 @@ export class ShelterLayer {
     return null;
   }
 
+  mountFlashlight(room,position,yaw) {
+    const mesh=this.flashlight.instance(position,yaw);
+    room.group.add(mesh);
+    room.flashlight={kind:'flashlight',position,yaw,mesh};
+    this.flashlight.invalidate();
+  }
+
   dropLocation(room, point, direction, physics, frame, item) {
     const measured=Math.hypot(direction[0],direction[2]);
     if (measured<.1) return null;
@@ -181,6 +190,7 @@ export class ShelterLayer {
     const pos=[point[0]+direction[0]*reach/measured,room.plan.floor,point[2]+direction[2]*reach/measured];
     const radius=radiusOf(item);
     if (!itemFits(room.plan.shelter,item,pos) || distance(point,pos)<radius+.35 ||
+        (room.flashlight && distance(room.flashlight.position,pos)<radius+radiusOf(room.flashlight)+CONTACT) ||
         room.items.some(other=>other!==item && other.mesh.visible && !PROP[other.kind].litter &&
           distance(other.position,pos)<radius+radiusOf(other)+CONTACT)) return null;
     const goal=ecefToThreeLocal(threeLocalToEcef([pos[0],pos[1]+.24,pos[2]],cell),frame);
@@ -209,7 +219,8 @@ export class ShelterLayer {
     this.ray.origin.fromArray(camera);
     this.ray.direction.fromArray(direction).normalize();
     let best=null, nearest=Infinity;
-    for (const item of room.items) {
+    const items=room.flashlight ? [...room.items,room.flashlight] : room.items;
+    for (const item of items) {
       this.point.fromArray(item.position);
       this.point.y+=PROP[item.kind].size[1]*.55;
       const meters=this.ray.origin.distanceTo(this.point);
@@ -222,17 +233,24 @@ export class ShelterLayer {
       return {kind:'choose',label:'Établir le refuge',room};
     }
     if (best) {
+      if (best.kind==='flashlight') return {room,kind:'take-flashlight',label:'Reprendre la lampe torche'};
       const {search,label,litter}=PROP[best.kind];
       if (litter) return {room,item:best,kind:'clean',label:`Ramasser ${label}`};
       const searched=this.mission.get(room.id,best.id)?.searched;
       return {room,item:best,kind:search&&!searched?'search':'carry',label:`${search&&!searched?'Fouiller':'Prendre'} ${label}`};
     }
+    const inventory=this.getInventory?.();
+    if (!this.mission.flashlights.has(room.id) && inventory?.equipped==='flashlight' && inventory.items.flashlight>0) {
+      const item={kind:'flashlight',yaw:Math.atan2(-direction[2],direction[0])};
+      const position=this.dropLocation(room,point,direction,physics,frame,item);
+      if (position) return {kind:'place-flashlight',label:'Poser la lampe torche',room,item,position};
+    }
     return null;
   }
 
-  interact(pose, frame, physics, allowReturn=false) {
+  interact(pose, frame, physics, afterDoor=false) {
     const action=this.suggest(pose,frame,physics);
-    if (!action || action.kind==='return'&&!allowReturn) return null;
+    if (!action || (!afterDoor && ['return','place-flashlight'].includes(action.kind))) return null;
     const {room,item,position}=action;
     switch(action.kind) {
       case 'search': {
@@ -240,11 +258,21 @@ export class ShelterLayer {
         if (!result) return {message:'Fouille indisponible.'};
         return {loot:result.item,message:result.item ? `${FINDS[result.item]} dans le sac.` : 'Rien à récupérer.'};
       }
+      case 'place-flashlight':
+        if (!this.mission.placeFlashlight(room.id,position,item.yaw)) return {message:'Impossible de poser la lampe ici.'};
+        this.mountFlashlight(room,position,item.yaw);
+        return {spent:'flashlight',message:'Lampe posée et allumée.'};
+      case 'take-flashlight':
+        this.mission.flashlights.delete(room.id);
+        room.flashlight.mesh.removeFromParent();
+        room.flashlight=undefined;
+        this.flashlight.invalidate();
+        return {loot:'flashlight',message:'Lampe torche remise dans le sac.'};
       case 'carry':
         if (!this.mission.carry(room.id,item.id)) return {message:'Impossible de prendre cet objet.'};
         item.mesh.visible=false;
         this.collide(room.handle);
-        this.lantern.invalidate();
+        this.flashlight.invalidate();
         return {noise:pose.footEcef,message:`Tu portes ${PROP[item.kind].label}. Vise un espace libre pour le poser.`};
       case 'clean':
         if (!this.mission.updateItem(room.id,item.id,{removed:true})) return {message:'Impossible de ramasser ces papiers.'};
@@ -277,7 +305,7 @@ export class ShelterLayer {
     item.mesh.position.fromArray(position);
     item.mesh.visible=true;
     this.collide(room.handle);
-    this.lantern.invalidate();
+    this.flashlight.invalidate();
   }
 
   update(dt, pose, frame, physics) {
@@ -287,10 +315,15 @@ export class ShelterLayer {
     const cleared=refuge ? !clearCamp(refuge) : false;
     const secured=Boolean(refuge?.doors.every(door=>!door.target&&door.progress<.10));
     const clock=this.mission.tick(dt,Boolean(here?.room===refuge && cleared && secured));
-    const near=here?.room ?? (refuge?.handle.cell.root.visible &&
-      distance(refuge.plan.shelter.lantern,ecefToThreeLocal(pose.footEcef,refuge.handle.cell.packet.anchor))<5 ? refuge : null);
-    const doorMotion=near?.doors.map(door=>Math.round(door.progress*8)).join('/');
-    this.lantern.focus(near?.lantern,clock.phase,dt,doorMotion);
+    let nearest, range=10;
+    for (const room of this.rooms.values()) {
+      if (!room.flashlight || !room.handle.cell.root.visible) continue;
+      const player=ecefToThreeLocal(pose.footEcef,room.handle.cell.packet.anchor);
+      const meters=distance(room.flashlight.position,player);
+      if (meters<range) {nearest=room;range=meters;}
+    }
+    const doorMotion=nearest?.doors.map(door=>Math.round(door.progress*8)).join('/');
+    this.flashlight.focus(nearest?.flashlight.mesh,doorMotion);
     this.nextPrompt=(this.nextPrompt??0)-dt;
     if (this.nextPrompt<=0) {
       this.nextPrompt=.12;
@@ -301,7 +334,7 @@ export class ShelterLayer {
       const action=this.suggest(pose,frame,physics,here);
       this.preview.visible=Boolean(action?.position);
       if (action?.position) {
-        this.preview.geometry=this.geometry.get(action.item.kind);
+        this.preview.geometry=action.item.kind==='flashlight' ? this.flashlight.body : this.geometry.get(action.item.kind);
         this.preview.position.fromArray(ecefToThreeLocal(threeLocalToEcef(action.position,action.room.handle.cell.packet.anchor),frame));
         const direction=transformDirection([Math.cos(action.item.yaw),0,-Math.sin(action.item.yaw)],
           frameTransform(action.room.handle.cell.packet.anchor,frame));
@@ -309,7 +342,8 @@ export class ShelterLayer {
       }
       this.onUpdate?.({...clock,room:here?.room.id,remaining:here ? clearCamp(here.room) : null,
         refuge: this.mission.state.refuge, secured, sheltered: this.mission.state.sheltered,
-        complete:this.mission.state.complete,carrying:Boolean(this.mission.state.carried),action:action?.label});
+        complete:this.mission.state.complete,carrying:Boolean(this.mission.state.carried),action:action?.label,
+        actionAfterDoor:action?.kind==='return'||action?.kind==='place-flashlight'});
     }
     return clock;
   }

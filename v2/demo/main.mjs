@@ -734,7 +734,7 @@ function applyShelterLight(clock,inside=false) {
 }
 
 export async function loadGameWorld({longitude,latitude,source='mapbox',heading,pitch,zombie,onDamage,doors,interior,interiorHeight,
-  onDoorPrompt,continuing,shelter,onShelterUpdate}){
+  onDoorPrompt,continuing,shelter,onShelterUpdate,getInventory}){
   if(initializationError)throw new Error('Zerana n’a pas pu démarrer le rendu 3D.');
   if(!Number.isFinite(longitude)||Math.abs(longitude)>180||!Number.isFinite(latitude)||Math.abs(latitude)>85.0511287798066){
     throw new Error('Les coordonnées de départ sont invalides.');
@@ -754,7 +754,7 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   zombieEncounter=undefined;
   zombieFactory=undefined;
   shelterLayer?.dispose();
-  shelterLayer=shelter ? new ShelterLayer(view,shelter,onShelterUpdate) : undefined;
+  shelterLayer=shelter ? new ShelterLayer(view,shelter,onShelterUpdate,getInventory) : undefined;
   details.shelter=shelterLayer;
   details.buildings.shelterEnabled=Boolean(shelterLayer);
   window.__ZERANA_GAME_VIEW_DEBUG__ = null;
@@ -927,10 +927,10 @@ export function gameZombieSnapshot(){
 
 export function gameShelterSnapshot(){ return shelterLayer?.snapshot(); }
 
-export function interactShelter(allowReturn=false){
+export function interactShelter(afterDoor=false){
   if (!shelterLayer || !gameControls || !playerSession?.active || busy || document.hidden) return null;
   const {lastPose,physics}=playerSession;
-  const result=shelterLayer.interact(lastPose,world,physics,allowReturn);
+  const result=shelterLayer.interact(lastPose,world,physics,afterDoor);
   if (result?.noise && shelterLayer.time.phase==='night') zombieEncounter?.disturb(result.noise);
   return result;
 }

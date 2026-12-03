@@ -81,7 +81,7 @@ function startGame() {
   const offline = { source: 'district', longitude: 1.949214, latitude: 47.932406 };
   let state, scene, track, timer, deadline, worldModule, runtime, preparation, nextAction, modalAction, modalOtherAction;
   let ambienceScene, handoffTimer, wheelInput, combatTimer;
-  let doorAction, shelterAction, previousPhase, completedFirstNight;
+  let doorAction, shelterAction, shelterActionAfterDoor, previousPhase, completedFirstNight;
   let skipIntro = false;
   let remaining = null;
   let beat = 0, attempt = 0, name = '', homeQuery = '', destination, candidate, record;
@@ -259,10 +259,12 @@ function startGame() {
       if (revision !== attempt) return;
       doorAction=undefined;
       shelterAction=undefined;
+      shelterActionAfterDoor=false;
       previousPhase=undefined;
       completedFirstNight=Boolean(point.shelter?.complete);
       await runtime.loadGameWorld({ ...point, continuing, shelter:continuing ? point.shelter : newShelter(),
-        onDamage: takeDamage, onDoorPrompt: showDoorAction, onShelterUpdate: showShelter });
+        onDamage: takeDamage, onDoorPrompt: showDoorAction, onShelterUpdate: showShelter,
+        getInventory:()=>record?.inventory });
       if (revision !== attempt) return;
       return runtime.waitForGameView();
     })().then(view => ({ view }), error => ({ error }));
@@ -384,7 +386,7 @@ function startGame() {
 
   function refreshInteraction() {
     const doorLabel=doorAction ? doorAction==='open' ? 'Ouvrir la porte' : 'Fermer la porte' : '';
-    const label=shelterAction==='Reposer l’objet à sa place' && doorLabel ? doorLabel : shelterAction || doorLabel;
+    const label=shelterActionAfterDoor && doorLabel ? doorLabel : shelterAction || doorLabel;
     doorButton.hidden=!label || state!=='playing';
     if (label && $('game-door-label').textContent!==label) $('game-door-label').textContent=label;
   }
@@ -408,6 +410,7 @@ function startGame() {
       'Le refuge est prêt. Reste à l’intérieur cette nuit.';
     if ($('game-shelter-objective').textContent!==objective) $('game-shelter-objective').textContent=objective;
     shelterAction=status.action;
+    shelterActionAfterDoor=status.actionAfterDoor;
     refreshInteraction();
     if (phase!==previousPhase || track!==(phase==='night'?'night':'outdoors')) {
       track=phase==='night'?'night':'outdoors';
@@ -430,6 +433,11 @@ function startGame() {
     if (result) {
       if (result.loot) {
         record.inventory.items[result.loot]=(record.inventory.items[result.loot]??0)+1;
+        inventory.render(record.inventory);
+      }
+      if (result.spent) {
+        record.inventory.items[result.spent]--;
+        record.inventory=normalizeInventory(record.inventory);
         inventory.render(record.inventory);
       }
       if (result.noise && ambienceScene) ambience.cue('scrape');
