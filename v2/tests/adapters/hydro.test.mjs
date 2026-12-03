@@ -692,3 +692,35 @@ test('surveyed park pools replace the fused provider outline and keep the mapped
   assert.equal(deferredStructures,0);
   assert.equal(resolveRoadSurfaceStyle(routes.edges[0].attributes).paintMode,ROAD_MATERIAL_MODE.steppingStones);
 });
+
+test('park elevation uses the same fit in adjacent raster contexts and bounds the feathered terrain',async()=>{
+  const {applyPasteurElevation,pasteurReliefTouches}=await import('../../demo/hydro/pasteur-elevation.mjs');
+  const evidence=[
+    {layer:'elevation',tile:'15/16557/11403',sha256:'a'.repeat(64)},
+    {layer:'elevation',tile:'15/16558/11403',sha256:'b'.repeat(64)},
+  ];
+  assert.equal(pasteurReliefTouches([evidence[0]]),true);
+  assert.equal(applyPasteurElevation(sourceHeight,[evidence[0]]),sourceHeight);
+  const fit=applyPasteurElevation(sourceHeight,evidence);
+  const other=applyPasteurElevation(sourceHeight,[...evidence].reverse());
+  assert.equal(fit.evidenceId,other.evidenceId);
+  assert.equal(fit.verticalReference,sourceHeight.verticalReference);
+
+  const position=(longitude,latitude)=>geodeticDegrees(longitude,latitude,0);
+  const boundary=position(1.91128,47.90762);
+  assert.equal(fit.heightAt(boundary),sourceHeight.heightAt(boundary));
+  assert.ok(Math.abs(fit.heightAt(position(1.9112801,47.90762))-10)<1e-8);
+  const pool=position(1.91184,47.90772);
+  assert.equal(fit.heightAt(pool),other.heightAt(pool));
+  assert.ok(Math.abs(fit.heightAt(pool)-sourceHeight.heightAt(pool))>.1);
+
+  for(const [w,s,e,n] of [[1.91173,47.90754,1.91193,47.90782],[1.91124,47.90748,1.91163,47.90773]]){
+    const project=p=>projectMercator(p.longitudeRad,p.latitudeRad);
+    const a=project(position(w,n)),b=project(position(e,s));
+    const {minimumMeters,maximumMeters}=fit.heightBounds(a.u,a.v,b.u,b.v);
+    for(let i=0;i<=10;i++)for(let j=0;j<=10;j++){
+      const height=fit.heightAt(position(w+(e-w)*i/10,s+(n-s)*j/10));
+      assert.ok(height>=minimumMeters-1e-8&&height<=maximumMeters+1e-8);
+    }
+  }
+});

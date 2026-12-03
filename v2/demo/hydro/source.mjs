@@ -33,6 +33,7 @@ import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts
 import { cutShore, mappedBanks, shoreFace } from './shore-mesh.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
+import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
 import { LANDSCAPE_SURVEY_CREDIT, loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
@@ -157,10 +158,15 @@ export class HydroSource {
     // The hydro source level and its canonical context are fixed. Start the
     // DEM independently, then verify the vectors cover that same context.
     const elevations=(async()=>{
-      const raw=await this.raster({cells:context.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
+      const loaded=await this.raster({cells:context.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
         allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,
-        onFirstRelief:earlyRelief&&onRelief?preview=>onRelief({...preview,key,partial:true}):undefined});
+        onFirstRelief:earlyRelief&&onRelief?preview=>{
+          if(!pasteurReliefTouches(preview.evidence))onRelief({...preview,key,partial:true});
+        }:undefined});
       abort(providerSignal);
+      const source=applyPasteurElevation(loaded.source,loaded.evidence);
+      const raw=source===loaded.source?loaded:{...loaded,source,elevationSurvey:source.evidenceId,
+        attributions:[...loaded.attributions,PASTEUR_ELEVATION_CREDIT]};
       const relief={key,source:raw.source,evidence:raw.evidence,attributions:raw.attributions,elevationZoom:raw.elevationZoom};
       onRelief?.(relief);
       return {raw,relief};
@@ -187,7 +193,8 @@ export class HydroSource {
     if(ownerIndex<0)throw new Error('HYDRO_CONTEXT_INCOMPLETE');
     const reads=readset([...tiles.map(t=>({layer:'vector',tile:`${t.z}/${t.x}/${t.y}`,sha256:t.digest})),
       ...raw.evidence.filter(e=>e.layer==='elevation').map(e=>({layer:'elevation',tile:e.tile,sha256:e.sha256}))]);
-    const revision=await digest(engineering?[HYDRO_POLICY,key,reads,REAL_ENGINEERING_VERSION]:[HYDRO_POLICY,key,reads]);abort(signal);
+    const revision=await digest([HYDRO_POLICY,key,reads,...(raw.elevationSurvey?[raw.elevationSurvey]:[]),
+      ...(engineering?[REAL_ENGINEERING_VERSION]:[])]);abort(signal);
     const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision,surveyUsed ? surveyedBasin : undefined);
     let source=new HydroConditionedElevationSource(raw.source,profile);
     const region=regionFromProfile(geometry[ownerIndex],profile,tiles.map(t=>t.sourceKey));
@@ -245,6 +252,7 @@ export class HydroSource {
     const keepWaterVisuals=requiredBytes+visualBytes<=WATER_LIMITS.regionBytes;
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
     const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
+      basinSurvey:surveyUsed,elevationSurvey:raw.elevationSurvey,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[LANDSCAPE_SURVEY_CREDIT]:[]),
         ...(surveyUsed?[BASIN_SURVEY_CREDIT]:[])],
@@ -281,7 +289,8 @@ export class HydroSource {
       });
       if(!vector||!elevation)return [];
       const surveyRevision=region.landscape?.intersects({level:tile.z,x:tile.x,y:tile.y}) ? `/${region.landscape.revision}` : '';
-      const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}`;
+      const elevationSurvey=region.elevationSurvey&&pasteurReliefTouches([elevation]) ? `/${region.elevationSurvey}` : '';
+      const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
     return {source:region.raw,attributions:region.attributions,profile:region.profile,landscape:region.landscape,
@@ -296,7 +305,8 @@ export class HydroSource {
       // Borrow the whole warm context so that a bridge in an adjacent sector
       // does not depend on the player crossing into that sector first.
       const available=tiles.some(tile=>tile.features.some(feature=>feature.attributes.structure==='bridge'));
-      const profiles=available?buildBridgeProfiles(buildRoadGraph(tiles),region.source,region.profile):[];
+      const graph=available?buildRoadGraph(tiles):null;
+      const profiles=graph?buildBridgeProfiles(region.basinSurvey?surveyBasinCrossing(graph):graph,region.source,region.profile):[];
       const merged=new Map([...profiles,...region.bridgeProfiles].map(bridge=>[bridge.key,bridge]));
       const preview=[...merged.values()].map(({widthMeters,thicknessMeters,stations})=>({
         widthMeters,thicknessMeters,stations:stations.map(({u,v,heightMeters})=>({u,v,heightMeters})),

@@ -4,7 +4,7 @@ import { WGS84 } from '../../geo/wgs84.js';
 import { meters } from '../../geo/units.js';
 import type { TerrainHeightSource, HeightReference } from '../terrain/elevation-source.js';
 
-export const HYDRO_VERSION = 'hydro-conditioned-v9';
+export const HYDRO_VERSION = 'hydro-conditioned-v10';
 export type HydroKind = 'CLOSED_STANDING_WATER' | 'COMPACT_STANDING_WATER' | 'FLOWING_WATER' | 'LINEAR_WATERWAY' | 'COASTAL_OPEN_WATER' | 'UNRESOLVED';
 export type Point2 = readonly [number, number];
 export interface HydroFootprint {
