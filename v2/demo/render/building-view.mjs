@@ -309,14 +309,14 @@ function houseWindow(data,edge,left,right,low,high,palette,variant){
   const ring=(inset,face)=>[
     [left+inset,low+inset],[left+inset,high-inset],[right-inset,high-inset],[right-inset,low+inset],
   ].map(([x,y])=>wallPoint(edge,x,y,face));
-  // Two overlapping profiles leave a bevel and a darker rebate where the sash meets the frame.
+  // Both profiles share the rebate edge, so the join is closed from either side.
   const frame=ring(0,-depth+.055), rebate=ring(frameWidth,-depth+.035);
-  const sash=ring(frameWidth,-depth+.047), seal=ring(frameWidth+sashWidth,-depth+.015);
+  const seal=ring(frameWidth+sashWidth,-depth+.006);
   const outerTint=color.clone().multiplyScalar(.79);
   for(let i=0;i<4;i++){
     const next=(i+1)%4;
     data.polygon([frame[i],frame[next],rebate[next],rebate[i]],outerTint,finish);
-    data.polygon([sash[i],sash[next],seal[next],seal[i]],color,finish);
+    data.polygon([rebate[i],rebate[next],seal[next],seal[i]],color,finish);
   }
   const clear=frameWidth+sashWidth;
   const x0=left+clear,x1=right-clear,y0=low+clear,y1=high-clear;
@@ -327,12 +327,12 @@ function houseWindow(data,edge,left,right,low,high,palette,variant){
   if(x1-x0>.47){
     const centre=x0+(x1-x0)*(traditional || variant<.64 ? .5 : .64);
     const half=traditional ? .023 : .025;
-    const barDepth=-depth+.042;
-    glazingBar(data,edge,centre-half,centre+half,y0,y1,barDepth,-depth+.004,color,finish,false);
+    const barDepth=-depth+.024;
+    glazingBar(data,edge,centre-half,centre+half,y0-.012,y1+.012,barDepth,-depth+.003,color,finish,false);
     if(traditional&&y1-y0>.74){
       for(const ratio of [.34,.68]){
         const y=y0+(y1-y0)*ratio;
-        for(const [a,b] of [[x0,centre-half],[centre+half,x1]])
+        for(const [a,b] of [[x0-.012,centre-half],[centre+half,x1+.012]])
           glazingBar(data,edge,a,b,y-.013,y+.013,barDepth,-depth+.004,color,FINISH.paintedRails,true);
       }
     }
