@@ -757,3 +757,37 @@ test('park elevation uses the same fit in adjacent raster contexts and bounds th
     }
   }
 });
+
+test('Loire terrain corrects a high river ramp with the same datum fit in neighbouring tiles',async t=>{
+  const {applyLoireElevation,loireReliefTouches}=await import('../../demo/hydro/loire-elevation.mjs');
+  const {default:loire}=await import('../../demo/regional/catalog/loire-elevation.json');
+  const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json(loire));
+  const tile=(x,y)=>({layer:'elevation',tile:`15/${x}/${y}`,sha256:'c'.repeat(64)});
+  const calibration=tile(16557,11404),west=tile(16556,11404),south=tile(16557,11405);
+  const raw={...sourceHeight,heightAt:p=>p.latitudeRad*180/Math.PI<47.8971?103:96,
+    heightBounds:()=>({minimumMeters:96,maximumMeters:103})};
+  assert.equal(loireReliefTouches([tile(16555,11402)]),false);
+  assert.equal(await applyLoireElevation(raw,[tile(16555,11402)]),raw);
+  assert.equal(await applyLoireElevation(raw,[west]),raw);
+  const [a,b]=await Promise.all([applyLoireElevation(raw,[west,calibration]),applyLoireElevation(raw,[calibration,south])]);
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(a.evidenceId,b.evidenceId);
+  assert.equal(a.verticalReference,raw.verticalReference);
+  const ramp=geodeticDegrees(1.9061,47.8963,0);
+  assert.equal(raw.heightAt(ramp),103);
+  assert.equal(a.heightAt(ramp),b.heightAt(ramp));
+  assert.ok(a.heightAt(ramp)>85&&a.heightAt(ramp)<94);
+  assert.equal(a.heightAt(geodeticDegrees(1.9002,47.8963,0)),103);
+  const mercator=(lon,lat)=>{
+    const p=geodeticDegrees(lon,lat,0);
+    return projectMercator(p.longitudeRad,p.latitudeRad);
+  };
+  for(const [w,s,e,n] of [[1.905,47.8954,1.9061,47.8964],[1.9001,47.8956,1.9007,47.8961]]){
+    const from=mercator(w,n),to=mercator(e,s);
+    const limits=a.heightBounds(from.u,from.v,to.u,to.v);
+    for(let i=0;i<8;i++)for(let j=0;j<8;j++){
+      const observed=a.heightAt(geodeticDegrees(w+(e-w)*i/7,s+(n-s)*j/7,0));
+      assert.ok(observed>=limits.minimumMeters-1e-8&&observed<=limits.maximumMeters+1e-8);
+    }
+  }
+});

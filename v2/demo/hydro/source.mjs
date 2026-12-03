@@ -34,6 +34,7 @@ import { cutShore, mappedBanks, shoreFace } from './shore-mesh.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
+import { applyLoireElevation, LOIRE_ELEVATION_CREDIT, loireReliefTouches } from './loire-elevation.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
 import { loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
@@ -160,12 +161,17 @@ export class HydroSource {
       const loaded=await this.raster({cells:context.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
         allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,
         onFirstRelief:earlyRelief&&onRelief?preview=>{
-          if(!pasteurReliefTouches(preview.evidence))onRelief({...preview,key,partial:true});
+          if(!pasteurReliefTouches(preview.evidence)&&!loireReliefTouches(preview.evidence))
+            onRelief({...preview,key,partial:true});
         }:undefined});
       abort(providerSignal);
-      const source=applyPasteurElevation(loaded.source,loaded.evidence);
-      const raw=source===loaded.source?loaded:{...loaded,source,elevationSurvey:source.evidenceId,
-        attributions:[...loaded.attributions,PASTEUR_ELEVATION_CREDIT]};
+      const pasteur=applyPasteurElevation(loaded.source,loaded.evidence);
+      const source=await applyLoireElevation(pasteur,loaded.evidence);
+      const surveys=[
+        ...(pasteur!==loaded.source?[{id:pasteur.evidenceId,touches:pasteurReliefTouches,credit:PASTEUR_ELEVATION_CREDIT}]:[]),
+        ...(source!==pasteur?[{id:source.evidenceId,touches:loireReliefTouches,credit:LOIRE_ELEVATION_CREDIT}]:[]),
+      ];
+      const raw={...loaded,source,surveys,attributions:[...loaded.attributions,...surveys.map(survey=>survey.credit)]};
       const relief={key,source:raw.source,evidence:raw.evidence,attributions:raw.attributions,elevationZoom:raw.elevationZoom};
       onRelief?.(relief);
       return {raw,relief};
@@ -192,7 +198,7 @@ export class HydroSource {
     if(ownerIndex<0)throw new Error('HYDRO_CONTEXT_INCOMPLETE');
     const reads=readset([...tiles.map(t=>({layer:'vector',tile:`${t.z}/${t.x}/${t.y}`,sha256:t.digest})),
       ...raw.evidence.filter(e=>e.layer==='elevation').map(e=>({layer:'elevation',tile:e.tile,sha256:e.sha256}))]);
-    const revision=await digest([HYDRO_POLICY,key,reads,...(raw.elevationSurvey?[raw.elevationSurvey]:[]),
+    const revision=await digest([HYDRO_POLICY,key,reads,...raw.surveys.map(survey=>survey.id),
       ...(engineering?[REAL_ENGINEERING_VERSION]:[])]);abort(signal);
     const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision,surveyUsed ? surveyedBasin : undefined);
     let source=new HydroConditionedElevationSource(raw.source,profile);
@@ -251,7 +257,7 @@ export class HydroSource {
     const keepWaterVisuals=requiredBytes+visualBytes<=WATER_LIMITS.regionBytes;
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
     const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
-      basinSurvey:surveyUsed,elevationSurvey:raw.elevationSurvey,
+      basinSurvey:surveyUsed,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
         ...(surveyUsed?[BASIN_SURVEY_CREDIT]:[])],
@@ -289,7 +295,8 @@ export class HydroSource {
       if(!vector||!elevation)return [];
       const landscapeRevision=region.landscape?.revisionAt({level:tile.z,x:tile.x,y:tile.y});
       const surveyRevision=landscapeRevision ? `/${landscapeRevision}` : '';
-      const elevationSurvey=region.elevationSurvey&&pasteurReliefTouches([elevation]) ? `/${region.elevationSurvey}` : '';
+      const elevationSurvey=region.elevationSurveys.filter(survey=>survey.touches([elevation]))
+        .map(survey=>`/${survey.id}`).join('');
       const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
