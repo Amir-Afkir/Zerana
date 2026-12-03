@@ -65,7 +65,8 @@ export function waterMaterial(cell,distantCoverage=null,view){
       #ifndef DISTANT_WATER
       attribute float shoreInfluence;
       attribute vec2 flowAxis;
-      varying vec2 waterFlow;
+      attribute vec2 flowCurrent;
+      varying vec2 waterFlow, waterCurrent;
       #endif
       varying vec2 waterUv;
       varying vec3 waterNormal, waterEast, waterView;
@@ -80,6 +81,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #else
         waterBank=shoreInfluence;
         waterFlow=flowAxis;
+        waterCurrent=flowCurrent;
         waterNormal=normalize(normalMatrix*normal);
         #endif
         waterEast=normalize(normalMatrix*vec3(1.0,0.0,0.0));
@@ -104,11 +106,28 @@ export function waterMaterial(cell,distantCoverage=null,view){
       #ifdef DISTANT_WATER
       uniform sampler2D waterCoverage;
       #else
-      varying vec2 waterFlow;
+      varying vec2 waterFlow, waterCurrent;
       #endif
       ${waterOptics(sky)}
       ${reflections?reflectionFragment:''}
-      ${grain?'uniform sampler2D waterGrain;':''}
+      ${grain?/* glsl */`
+      uniform sampler2D waterGrain;
+      vec2 riverGrain(vec2 uv,vec2 current,float alongBank){
+        vec2 drift=current*mix(.31,.125,alongBank);
+        float phase=fract(waterTime/13.);
+        // Blend two alternating passes through the repeating noise. Each
+        // pass wraps while its weight is zero, even when the flow bends.
+        vec2 a=texture2D(waterGrain,uv-drift*phase).rb;
+        vec2 b=texture2D(waterGrain,uv-drift*fract(phase+.5)).rb;
+        return mix(a,b,smoothstep(0.,1.,abs(2.*phase-1.)))-.5;
+      }
+      vec2 surfaceWaterGrain(vec2 uv,vec2 current,float bank){
+        float weight=smoothstep(.018,.18,length(current));
+        if(weight>=1.)return riverGrain(uv,current,bank);
+        vec2 wind=texture2D(waterGrain,uv+waterTime*vec2(.010,-.006)).rb-.5;
+        if(weight<=0.)return wind;
+        return mix(wind,riverGrain(uv,current,bank),weight);
+      }`:''}
       #include <fog_pars_fragment>
 
       vec2 wave(vec2 uv, vec2 cycles, float speed, float strength){
@@ -143,6 +162,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         float bank=smoothstep(.06,.94,waterBank);
         float flow=0.;
         float bankGrain=0.;
+        float sedimentGrain=0.;
         vec3 n=normalize(waterNormal);
         #ifdef DISTANT_WATER
         if(texture2D(waterCoverage,waterUv).r>.5) discard;
@@ -153,21 +173,28 @@ export function waterMaterial(cell,distantCoverage=null,view){
         vec3 south=cross(east,normal);
         vec2 axis=waterFlow*(1.-distant);
         flow=min(1.,length(axis));
+        vec2 current=waterCurrent*(1.-distant);
         // Broad winds change the direction and strength of the smaller ripples.
         vec2 wind=wave(waterUv,vec2(211.0,83.0),.037,.13)
             +wave(waterUv,vec2(-109.0,283.0),.047,.10);
         vec2 waveUv=waterUv+wind;
-        ${grain?`vec2 surfaceGrain=texture2D(waterGrain,waterUv*.5+waterTime*vec2(.014,-.008)).rb-.5;
-          waveUv+=.16*surfaceGrain;`:''}
-        vec2 ripples=channelWave(waveUv,vec2(947.,173.),.16,.012,axis)
-            +channelWave(waveUv,vec2(-281.,1511.),.26,.014,axis)
+        ${grain?`vec2 surfaceGrain=surfaceWaterGrain(waterUv*.5,current,bank);
+          waveUv+=mix(.13,.42,flow)*surfaceGrain;`:''}
+        vec2 broad=channelWave(waveUv,vec2(947.,173.),.16,.012,axis)
+            +channelWave(waveUv,vec2(-281.,1511.),.26,.014,axis);
+        vec2 ripples=broad*mix(1.,.56,flow)
             +channelWave(waveUv,vec2(3713.,3203.),.40,.019,axis)
             +channelWave(waveUv,vec2(7949.,-7877.),.62,.015,axis)
             +channelWave(waveUv,vec2(3029.,5689.),.83,.014*flow,axis);
         float windStrength=.73+1.70*length(wind);
-        bankGrain=clamp(.5+9.*(ripples.x+wind.y*.23),0.,1.);
-        ${grain?'ripples+=.027*surfaceGrain;':''}
-        ripples*=windStrength*mix(.73,1.23,flow)*mix(1.0,.48,bank)*(1.0-.82*distant);
+        float shear=bank*(1.-.58*bank)*flow;
+        ${grain?`vec2 curl=vec2(-surfaceGrain.y,surfaceGrain.x);
+        ripples+=mix(.020,.068,flow)*surfaceGrain+.18*shear*curl;
+        windStrength*=mix(1.,.72+.65*smoothstep(-.30,.18,surfaceGrain.x),flow);
+        sedimentGrain=smoothstep(-.12,.19,.81*surfaceGrain.x+.43*surfaceGrain.y);
+        `:''}
+        bankGrain=clamp(.5+8.*(length(ripples)-.035+wind.y*.15),0.,1.);
+        ripples*=windStrength*mix(.62,1.45,flow)*mix(1.0,mix(.37,.86,flow),bank)*(1.0-.82*distant);
         n=normalize(normal+east*ripples.x+south*ripples.y);
         #endif
         vec3 eye=normalize(waterView);
@@ -182,7 +209,9 @@ export function waterMaterial(cell,distantCoverage=null,view){
         // Narrow contact band. Colour variations follow the mapped bank and disappear with distance.
         float contact=smoothstep(.84,.99,waterBank)*(1.-distant);
         water=mix(water,water*vec3(.68,.75,.66),contact*(.13+.34*bankGrain));
-        water+=vec3(.065,.060,.044)*flow*contact*smoothstep(.77,1.,bankGrain);
+        water+=vec3(.055,.058,.051)*flow*contact*smoothstep(.75,1.,bankGrain);
+        float sediment=bank*flow*(1.-fresnel)*(.14+.24*sedimentGrain);
+        water=mix(water,water*vec3(1.13,1.02,.86)+sedimentGrain*vec3(.022,.014,.006),sediment);
         #endif
 
         #ifndef DISTANT_WATER
@@ -199,6 +228,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #include <colorspace_fragment>
         #include <fog_fragment>
       }`});
+  material.defaultAttributeValues.flowCurrent=[0,0];
   updateWaterMaterial(material,cell,performance.now()/1000);
   return material;
 }
@@ -236,6 +266,7 @@ export function waterGeometry(packet){
   geometry.setAttribute('uv',new THREE.BufferAttribute(packet.uvs,2));
   geometry.setAttribute('shoreInfluence',new THREE.BufferAttribute(packet.shoreInfluence,1,true));
   geometry.setAttribute('flowAxis',new THREE.BufferAttribute(packet.flowAxis,2,true));
+  if(packet.flowCurrent)geometry.setAttribute('flowCurrent',new THREE.BufferAttribute(packet.flowCurrent,2,true));
   geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
   geometry.computeBoundingBox();geometry.computeBoundingSphere();
   return geometry;

@@ -116,21 +116,28 @@ test('water shoreline tint does not treat a shared source core as a bank',()=>{
 test('mapped axes orient river ripples across cells while the enclosed basin stays calm',()=>{
  const u=(x+.5)/2**z, v=(y+.48)/2**z;
  const river=localRing(190,110,320,137), pond=localRing(236,156,250,169);
- const run=reverse=>[x,x+1].map(owner=>{
+ const run=(reverse,directed=false)=>[x,x+1].map(owner=>{
   const g=geometry(owner), edges=river.map(p=>[value(p.u),value(p.v)]);
   g.visualBanks=[edges[0].concat(edges[1]),edges[2].concat(edges[3])];
-  g.visualAxes=[reverse?[u+.6/2**z,v,u-.6/2**z,v,240,.86]:[u-.6/2**z,v,u+.6/2**z,v,240,.86]];
+  const axis=reverse?[u+.6/2**z,v,u-.6/2**z,v,240,.86]:[u-.6/2**z,v,u+.6/2**z,v,240,.86];
+  g.visualAxes=[directed?[...axis,true]:axis];
   const t=terrain(cellId(z,owner,y)), p=buildWaterSurface(standingRegion(g,[pond],[pond],[river]),t);
-  const samples=visualSamples(p,owner).map((point,i)=>({...point,flow:Array.from(p.flowAxis.slice(i*2,i*2+2))}));
+  const samples=visualSamples(p,owner).map((point,i)=>({...point,flow:Array.from(p.flowAxis.slice(i*2,i*2+2)),
+    current:Array.from(p.flowCurrent?.slice(i*2,i*2+2)??[0,0])}));
   return samples;
  });
  const [west,east]=run(false);
- const seam=(samples,u)=>samples.filter(p=>p.u===u).map(p=>[p.v,p.shore,p.flow]).sort((a,b)=>a[0]-b[0]);
+ const seam=(samples,u)=>samples.filter(p=>p.u===u).map(p=>[p.v,p.shore,p.flow,p.current]).sort((a,b)=>a[0]-b[0]);
  assert.deepEqual(seam(west,256),seam(east,0));
  assert.deepEqual(run(true),[west,east],'axis orientation is independent of source line winding');
  assert.ok(west.some(p=>p.v===110&&p.shore===255&&p.flow[0]>80&&p.flow[1]===0));
  assert.ok(west.some(p=>p.v===128&&p.shore===0&&p.flow[0]>80));
  assert.ok(west.some(p=>p.v===156&&p.shore===255&&p.flow.every(component=>component===0)));
+ const [upstream,downstream]=run(true,true);
+ assert.deepEqual(seam(upstream,256),seam(downstream,0),'advection keeps the same signed direction across the tile seam');
+ assert.ok(upstream.some(p=>p.v===110&&p.flow[0]>80&&p.current[0]<-80&&p.current[1]===0));
+ assert.ok(run(false,true)[0].some(p=>p.v===110&&p.current[0]>80));
+ assert.ok(upstream.filter(p=>p.v>=156).every(p=>p.current.every(component=>component===0)));
 });
 
 test('water raw-terrain proof retains open-triangle provenance beside a deep closed basin',()=>{
@@ -179,6 +186,7 @@ test('water packet validates bounds, datum and terrain revision without changing
  assert.throws(()=>validateWaterPacket({...p,shoreInfluence:new Float32Array(p.shoreInfluence.length)},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,flowAxis:new Int8Array(0)},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,flowAxis:new Uint8Array(p.flowAxis.length)},t),/CONTRACT/);
+ assert.throws(()=>validateWaterPacket({...p,flowCurrent:new Int8Array(1)},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,terrainSourceId:'other'},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,verticalReference:'UNRESOLVED_DATUM_PREVIEW'},t),/CONTRACT/);
  assert.throws(()=>validateWaterPacket({...p,heightAuthority:'observed'},t),/CONTRACT/);

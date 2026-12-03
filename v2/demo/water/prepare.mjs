@@ -7,6 +7,7 @@ import { canonicalBasinRings } from '../../src/generation/hydro/profiles.ts';
 import { metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { stitchPondOutlines } from './stitch-pond.mjs';
 import { reconcilePondContours } from './reconcile-ponds.mjs';
+import { loireCurrentAxes } from '../regional/loire-current.mjs';
 
 const WIDTH={RIVER:6,CANAL:4,STREAM:1.5,DRAIN:1,DITCH:.8};
 const VISUAL_FLOW={RIVER:[240,.86],CANAL:[26,.37],STREAM:[9,.94],DRAIN:[5,.48],DITCH:[4,.32]};
@@ -210,5 +211,7 @@ function prepare(tile,standing,visual,roadContourSources){
       }
     }
   }
-  return {sourceKey:tile.sourceKey,core:tile.core,z:tile.z,x:tile.x,y:tile.y,primitives,basins,deferredWaterways,...visual};
+  const currents=primitives.length?loireCurrentAxes(tile.core):[];
+  return {sourceKey:tile.sourceKey,core:tile.core,z:tile.z,x:tile.x,y:tile.y,primitives,basins,deferredWaterways,...visual,
+    ...(currents.length?{visualAxes:[...currents,...visual.visualAxes]}:{})};
 }

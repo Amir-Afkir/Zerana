@@ -21,6 +21,8 @@ export interface WaterPacket {
   readonly shoreInfluence:Uint8Array;
   /** Signed double-angle direction and strength of the nearby mapped axis, for ripples only. */
   readonly flowAxis:Int8Array;
+  /** Signed downstream direction where an oriented trace is available. */
+  readonly flowCurrent?:Int8Array;
   readonly triangleCount:number;readonly areaSquareMeters:number;readonly regionKey:string;
   readonly enclosedLevels:number;readonly deferredWaterways:number;
   readonly minLevelMeters:number|null;readonly maxLevelMeters:number|null;
@@ -31,6 +33,7 @@ export interface WaterPacket {
 }
 export function waterPacketBytes(p:WaterPacket):number {
   return p.positions.byteLength+p.normals.byteLength+p.uvs.byteLength+p.indices.byteLength+p.shoreInfluence.byteLength+p.flowAxis.byteLength+
+    (p.flowCurrent?.byteLength??0)+
     p.readSet.length*256+p.sourceTiles.length*256+2048;
 }
 
@@ -94,10 +97,14 @@ function bankInfluence(index:BankIndex,u:number,v:number):number {
   return Math.round(255*(1-Math.sqrt(nearestSquared)/SHORE_REACH_METERS));
 }
 
-function rippleAxis(axes:readonly WaterAxisSegment[],u:number,v:number):readonly [number,number] {
+type WaterFlow=readonly [axisX:number,axisY:number,currentX:number,currentY:number];
+const STILL_FLOW:WaterFlow=[0,0,0,0];
+
+function rippleAxes(axes:readonly WaterAxisSegment[],u:number,v:number):WaterFlow {
   let xx=0, xy=0, total=0, strength=0;
+  let eastward=0,southward=0,directedTotal=0,directedStrength=0;
   const [east,south]=metricFactors(v);
-  for(const [a,b,c,d,reach,power] of axes){
+  for(const [a,b,c,d,reach,power,directed] of axes){
     const x=(u-a)*east, y=(v-b)*south, dx=(c-a)*east, dy=(d-b)*south;
     const length=dx*dx+dy*dy;
     if(length<.0001)continue;
@@ -112,8 +119,18 @@ function rippleAxis(axes:readonly WaterAxisSegment[],u:number,v:number):readonly
     xy+=2*dx*dy/length*weight;
     total+=weight;
     strength=Math.max(strength,influence);
+    if(directed){
+      const factor=weight/Math.sqrt(length);
+      eastward+=dx*factor;
+      southward+=dy*factor;
+      directedTotal+=weight;
+      directedStrength=Math.max(directedStrength,influence);
+    }
   }
-  return total>1e-8 ? [Math.round(127*strength*xx/total),Math.round(127*strength*xy/total)] : [0,0];
+  if(total<=1e-8)return STILL_FLOW;
+  const factor=directedTotal>1e-8?127*directedStrength/directedTotal:0;
+  return [Math.round(127*strength*xx/total),Math.round(127*strength*xy/total),
+    Math.round(eastward*factor),Math.round(southward*factor)];
 }
 export function validateWaterReadSet(reads:readonly WaterRead[]):void {
   if(!Array.isArray(reads)||reads.length>128)throw new Error('WATER_READSET_CONTRACT');
@@ -160,15 +177,20 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
   const axes=r.geometry.visualAxes?.filter(axis=>close(axis,axis[4]))??[];
   if(axes.length>MAX_VISUAL_AXES){
     const distance=([u,v,x,y]:WaterAxisSegment)=>Math.hypot((u+x-west-east)*mx,(v+y-north-south)*my);
-    axes.sort((a,b)=>distance(a)-distance(b)).length=MAX_VISUAL_AXES;
+    axes.sort((a,b)=>Number(!!b[6])-Number(!!a[6])||distance(a)-distance(b)).length=MAX_VISUAL_AXES;
   }
-  const flowCache=new Map<string,readonly [number,number]>();
+  const currentVisuals:number[]|null=axes.some(axis=>axis[6])?[]:null;
+  const flowCache=new Map<string,WaterFlow>();
   let operations=0,area=0,minLevel=Infinity,maxLevel=-Infinity;
   const uOffset=Math.floor(t.id.x*2**(20-t.id.level)/256)*256,vOffset=Math.floor(t.id.y*2**(20-t.id.level)/256)*256;
   const vertex=(p:Polygon[number],basinKey:string|null):number=>{
     const u=value(p.u),v=value(p.v);let h=basinKey?r.basinLevels.get(basinKey):undefined;
     // A waterway entering an enclosed footprint uses its shared boundary level.
-    if(h===undefined)for(const b of r.geometry.basins)if(pointInRing(p,b.rings[0]!)!=='outside'&&b.rings.slice(1).every(ring=>pointInRing(p,ring)==='outside')){h=r.basinLevels.get(b.key);break;}
+    if(h===undefined)for(const b of r.geometry.basins)if(pointInRing(p,b.rings[0]!)!=='outside'&&b.rings.slice(1).every(ring=>pointInRing(p,ring)==='outside')){
+      h=r.basinLevels.get(b.key);
+      if(h!==undefined)basinKey=b.key;
+      break;
+    }
     h??=hydroLevel(r,u,v);if(!Number.isFinite(h))throw new Error('WATER_HEIGHT_UNRESOLVED');
     // Use source banks, including islands. Cell cuts and estimated ribbon
     // outlines do not contribute to the bank shading.
@@ -188,18 +210,18 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
         if (cached===undefined) bank.values.set(point,shore);
       }
     }
-    let flow:readonly [number,number]=[0,0];
+    let flow=STILL_FLOW;
     if(!still&&axes.length){
-      flow=flowCache.get(point)??rippleAxis(axes,u,v);
+      flow=flowCache.get(point)??rippleAxes(axes,u,v);
       flowCache.set(point,flow);
     }
-    const k=`${point}/${h}/${shore}/${flow[0]}/${flow[1]}`,old=vertices.get(k);if(old!==undefined)return old;
+    const k=`${point}/${h}/${shore}/${flow[0]}/${flow[1]}/${flow[2]}/${flow[3]}`,old=vertices.get(k);if(old!==undefined)return old;
     if(vertices.size>=L.maxVertices)throw new Error('WATER_VERTEX_BUDGET');
     const geo=unprojectMercator({u,v}),local=ecefToThreeLocal(geodeticToEcef(geodeticRadians(geo.longitudeRad,geo.latitudeRad,meters(h+lift))),t.anchor);
     const cl=Math.cos(geo.longitudeRad),sl=Math.sin(geo.longitudeRad),cp=Math.cos(geo.latitudeRad),sp=Math.sin(geo.latitudeRad);
     const normal=enuToThree(rotate(t.anchor.ecefToEnu,vector(cp*cl,cp*sl,sp)));
     const index=vertices.size;vertices.set(k,index);positions.push(...local.map(Math.fround));normals.push(...normal);
-    shoreVisuals.push(shore);flowVisuals.push(...flow);heights.push(h);
+    shoreVisuals.push(shore);flowVisuals.push(flow[0],flow[1]);currentVisuals?.push(flow[2],flow[3]);heights.push(h);
     uvs.push(u*2**20-uOffset,v*2**20-vOffset);return index;
   };
   const emit=(p:Polygon,basinKey:string|null):void=>{
@@ -243,6 +265,7 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
     positions:new Float32Array(positions),normals:new Float32Array(normals),uvs:new Float32Array(uvs),indices:new Uint16Array(indices),
     shoreInfluence:new Uint8Array(shoreVisuals),
     flowAxis:new Int8Array(flowVisuals),
+    ...(currentVisuals?.some(Boolean)?{flowCurrent:new Int8Array(currentVisuals)}:{}),
     triangleCount:indices.length/3,areaSquareMeters:area,regionKey:r.key,enclosedLevels:r.basinLevels.size,
     deferredWaterways:r.geometry.deferredWaterways,minLevelMeters:minLevel===Infinity?null:minLevel,maxLevelMeters:maxLevel===-Infinity?null:maxLevel,
     sourceTiles:r.sourceTiles,readSet,verticalReference:r.verticalReference,heightAuthority:r.heightAuthority,renderLiftMeters:lift,...(conditioned?{hydroRevision:options.hydroRevision!}:{}),
@@ -255,6 +278,7 @@ export function validateWaterPacket(p:WaterPacket,t:TerrainCellPacket):void {
     !(p.positions instanceof Float32Array)||!(p.normals instanceof Float32Array)||!(p.uvs instanceof Float32Array)||!(p.indices instanceof Uint16Array)||
     !(p.shoreInfluence instanceof Uint8Array)||p.shoreInfluence.length!==p.positions.length/3||
     !(p.flowAxis instanceof Int8Array)||p.flowAxis.length!==p.positions.length/3*2||
+    (p.flowCurrent!==undefined&&(!(p.flowCurrent instanceof Int8Array)||p.flowCurrent.length!==p.flowAxis.length))||
     p.positions.length%3||p.normals.length!==p.positions.length||p.uvs.length!==p.positions.length/3*2||p.positions.length/3>L.maxVertices||
     p.indices.length%3||p.triangleCount!==p.indices.length/3||p.triangleCount>L.maxTriangles||p.indices.some(i=>i>=p.positions.length/3)||
     ![p.positions,p.normals,p.uvs].every(b=>b.every(Number.isFinite))||!Number.isFinite(p.areaSquareMeters)||p.areaSquareMeters<0||

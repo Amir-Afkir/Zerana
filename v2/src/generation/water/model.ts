@@ -18,7 +18,7 @@ export interface EnclosedBasin {
   readonly samples:readonly {readonly point:RoadPoint;readonly weight:number}[];
 }
 export type WaterBankSegment=readonly [u:number,v:number,nextU:number,nextV:number];
-export type WaterAxisSegment=readonly [u:number,v:number,nextU:number,nextV:number,reachMeters:number,strength:number];
+export type WaterAxisSegment=readonly [u:number,v:number,nextU:number,nextV:number,reachMeters:number,strength:number,directed?:true];
 export const waterVisualContextBytes=(g:WaterGeometry):number=>(g.visualAxes?.length??0)*96+(g.visualBanks?.length??0)*80;
 export interface WaterGeometry {
   readonly sourceKey:string; readonly core:ExactBox; readonly z:number; readonly x:number; readonly y:number;

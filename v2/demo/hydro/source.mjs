@@ -35,6 +35,7 @@ import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
 import { applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches } from './loire-elevation.mjs';
+import { LOIRE_CURRENT_REVISION, LOIRE_CURRENT_CREDIT } from '../regional/loire-current.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
 import { loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
@@ -197,10 +198,12 @@ export class HydroSource {
     const geometry=reconcilePondRoadEdges(graphContext,prepareHydroWaterGeometries(tiles));
     const ownerIndex=tiles.findIndex(t=>t.x===x&&t.y===y);
     if(ownerIndex<0)throw new Error('HYDRO_CONTEXT_INCOMPLETE');
+    const mappedCurrent=geometry[ownerIndex].visualAxes?.some(axis=>axis[6]);
     const reads=readset([...tiles.map(t=>({layer:'vector',tile:`${t.z}/${t.x}/${t.y}`,sha256:t.digest})),
       ...raw.evidence.filter(e=>e.layer==='elevation').map(e=>({layer:'elevation',tile:e.tile,sha256:e.sha256}))]);
     const revision=await digest([HYDRO_POLICY,key,reads,...raw.surveys.map(survey=>survey.id),
       ...new Set(data.tiles.map(tile=>tile.trailSurveyRevision).filter(Boolean)),
+      ...(mappedCurrent?[LOIRE_CURRENT_REVISION]:[]),
       ...(engineering?[REAL_ENGINEERING_VERSION]:[])]);abort(signal);
     const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision,surveyUsed ? surveyedBasin : undefined);
     let source=new HydroConditionedElevationSource(raw.source,profile);
@@ -263,6 +266,7 @@ export class HydroSource {
       basinSurvey:surveyUsed,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       attributions:[...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
+        ...(mappedCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),
         ...(surveyUsed?[BASIN_SURVEY_CREDIT]:[])],
       estimatedBytes:requiredBytes+(keepWaterVisuals?visualBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
