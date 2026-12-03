@@ -232,6 +232,17 @@ test('perimeter changes reuse the join buffers and rebasing only moves the join 
   horizon.setPhotoReference(false);
   assert.equal(waterEdge.array[0],255);
 
+  const liftedCover={...cover,...square(2.08),colors:new Uint8Array(12).fill(255),complete:true};
+  horizon.installScenery([{id:tile,revision:'lifted-cover',anchor,layers:[liftedCover]}],anchor);
+  assert.equal(horizon.join.geometry,geometry);
+  const farHeight=()=>positions.array[4];
+  assert.ok(Math.abs(farHeight()-2.18)<1e-6,'the perimeter slightly overlaps the water drawn above the DEM');
+  assert.ok(Math.abs(positions.array[10]-2.08)<1e-6,'dry ground keeps the displayed elevation');
+  horizon.setPhotoReference(true);
+  assert.ok(Math.abs(farHeight()-2)<1e-6,'the perimeter meets the raw DEM in photo mode');
+  horizon.setPhotoReference(false);
+  assert.ok(Math.abs(farHeight()-2.18)<1e-6);
+
   const initialVersion = positions.version, initialEdges = horizon.joinEdges;
   const next = createGeoAnchor(geodeticDegrees(2.341,48.861,54));
   horizon.sync(next,[west],[packet]);

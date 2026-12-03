@@ -12,6 +12,7 @@ import { CANOPY_STRIDE } from '../hydro/canopy-preview.mjs';
 const MAX_MASK_SIDE = 256;
 const MAX_DETAILED_CELLS = 25;
 const MAX_JOIN_SUBDIVISIONS = 64;
+const WATER_JOIN_OVERLAP_METERS = .10;
 const MAX_SCENERY_SECTORS = 16;
 const MAX_SCENERY_BYTES = 12 * 1024 * 1024;
 const SCENERY_COVERAGE = {cover:'cover',road:'roads',water:'water',buildings:'buildings',trees:'vegetation'};
@@ -177,7 +178,9 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water) {
     }), coverage, !!facades, waterCover ? water : undefined);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = `scenery-${kind}`;
-  return {...record, kind, mesh, texture, waterCover, triangles: indices.length / 3, complete: kind === 'cover' && layer.complete === true};
+  const complete = kind === 'cover' && layer.complete === true;
+  return {...record, kind, mesh, texture, waterCover, triangles: indices.length / 3, complete,
+    subdivisions: complete ? Math.sqrt(count) - 1 : 0};
 }
 
 function removeSceneryLayer({ mesh, mask, texture }) {
@@ -195,6 +198,12 @@ function place(mesh, from, world) {
   mesh.matrixWorldNeedsUpdate = true;
 }
 
+function waterTexel(map, u, v) {
+  const col = Math.min(map.width-1,Math.max(0,Math.floor(u*map.width)));
+  const row = Math.min(map.height-1,Math.max(0,Math.floor(v*map.height)));
+  return map.data[(row*map.width+col)*4+3];
+}
+
 function sampleRelief({id, subdivisions:n, valid, mesh}, u, v) {
   const scale = 2 ** id.level;
   let x = (u * scale - id.x);
@@ -205,26 +214,36 @@ function sampleRelief({id, subdivisions:n, valid, mesh}, u, v) {
   const col = Math.min(n - 1, Math.floor(x)), row = Math.min(n - 1, Math.floor(y));
   const dx = x - col, dy = y - row, a = row * (n + 1) + col;
   const corners = dx + dy <= 1 ? [a, a + 1, a + n + 1] : [a + n + 2, a + 1, a + n + 1];
-  if (corners.some(index => !valid[index])) return null;
+  if (valid && corners.some(index => !valid[index])) return null;
   const weights = dx + dy <= 1 ? [1 - dx - dy, dx,dy] : [dx + dy - 1,1 - dy,1 - dx];
   const positions = mesh.geometry.attributes.position.array;
   const coordinate = axis => corners.reduce((sum,index,i) => sum + positions[index * 3 + axis] * weights[i], 0);
   return [coordinate(0), coordinate(1), coordinate(2)];
 }
 
-function joinedEdge(packet, side, tile) {
+function joinedEdge(packet, side, tile, anchor = tile.anchor) {
   const {id, subdivisions:n} = packet;
-  const scale = 2 ** id.level, frame = frameTransform(tile.anchor, packet.anchor);
+  const scale = 2 ** id.level, frame = frameTransform(anchor, packet.anchor);
+  const waterMap = tile.waterCover ? tile.texture.image : null, tileScale = 2 ** tile.id.level;
   const positions = [], indices = [], coordinates = [];
+  const waterWeights = tile.complete ? [] : null;
   const point = step => {
     const [row,col] = side.at(step,n);
     const u = (id.x + col / n) / scale, v = (id.y + row / n) / scale;
     const sample = sampleRelief(tile,u,v);
     if (!sample) return null;
+    let wet = 0;
+    if (waterMap) {
+      const x = u*tileScale-tile.id.x, y = v*tileScale-tile.id.y;
+      const localX = x-Math.round((x-.5)/tileScale)*tileScale;
+      wet = waterTexel(waterMap,localX,y);
+      // Bridge subpixel gaps left by the two independently rasterized edges.
+      sample[1] += WATER_JOIN_OVERLAP_METERS*wet/255;
+    }
     const coarse = transformPoint(sample,frame);
     const offset = (row * (n + 1) + col) * 3;
     const detailed = packet.positions.subarray(offset,offset+3);
-    return {coarse, detailed, u, v, gap: Math.hypot(coarse[0]-detailed[0],coarse[1]-detailed[1],coarse[2]-detailed[2])};
+    return {coarse, detailed, u, v, wet, gap: Math.hypot(coarse[0]-detailed[0],coarse[1]-detailed[1],coarse[2]-detailed[2])};
   };
   let previous = point(0);
   for (let step = 1; step <= n; step++) {
@@ -233,6 +252,7 @@ function joinedEdge(packet, side, tile) {
       const a = positions.length / 3;
       positions.push(...previous.detailed,...previous.coarse,...current.detailed,...current.coarse);
       coordinates.push(previous.u,previous.v,current.u,current.v);
+      waterWeights?.push(previous.wet,current.wet);
       indices.push(a,a + 1,a + 2,a + 1,a + 3,a + 2);
     }
     previous = current;
@@ -242,7 +262,8 @@ function joinedEdge(packet, side, tile) {
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return {anchor:packet.anchor, positions:geometry.attributes.position.array, normals:geometry.attributes.normal.array, coordinates};
+  return {anchor:packet.anchor, positions:geometry.attributes.position.array, normals:geometry.attributes.normal.array,
+    coordinates,waterWeights};
 }
 
 function joinGeometry(quadCapacity) {
@@ -449,7 +470,7 @@ export class ReliefHorizon {
     }
     if (changed) {
       this.syncReliefCoverage();
-      this.syncJoinWater();
+      this.joinDetail();
     }
   }
 
@@ -490,24 +511,39 @@ export class ReliefHorizon {
   }
 
   detailEdges() {
-    if (!this.tiles.size || !this.detailedPackets.length || !this.cells.length) return [];
+    if (!this.detailedPackets.length || !this.cells.length) return [];
     const active = new Set(this.cells.map(tileKey));
-    const level = this.tiles.values().next().value.id.level;
+    const reliefLevel = this.tiles.values().next().value?.id.level;
+    const covers = [];
+    if (this.sceneryRoot.visible && this.sceneryLayers.cover !== false) {
+      for (const {anchor,layers} of this.scenery.values()) {
+        const cover = layers.find(layer => layer.complete && Number.isInteger(layer.subdivisions) && layer.subdivisions > 0);
+        if (cover) covers.push({cover,anchor});
+      }
+      covers.sort((a,b) => b.cover.id.level - a.cover.id.level);
+    }
     const edges = [];
     for (const packet of this.detailedPackets.slice(0,MAX_DETAILED_CELLS)) {
       const {id} = packet;
-      if (!active.has(tileKey(id)) || id.level < level || packet.subdivisions > MAX_JOIN_SUBDIVISIONS) continue;
+      if (!active.has(tileKey(id)) || packet.subdivisions > MAX_JOIN_SUBDIVISIONS) continue;
       let byTile = this.joinEdgesByPacket.get(packet);
       if (!byTile) this.joinEdgesByPacket.set(packet,byTile = new WeakMap());
-      const wrap = 2 ** id.level, scale = 2 ** (id.level - level);
+      const wrap = 2 ** id.level;
+      const reliefScale = reliefLevel !== undefined && id.level >= reliefLevel ? 2 ** (id.level - reliefLevel) : 0;
       for (const side of SIDES) {
         const x = (id.x + side.dx + wrap) % wrap, y = id.y + side.dy;
-        if (y < 0 || y >= wrap || active.has(tileKey({level:id.level,x,y}))) continue;
-        const tile = this.tiles.get(tileKey({level,x:Math.floor(x / scale),y:Math.floor(y / scale)}));
-        if (!tile?.valid) continue;
+        const neighbour = {level:id.level,x,y};
+        if (y < 0 || y >= wrap || active.has(tileKey(neighbour))) continue;
+        // The coverage mask exposes the lifted scenery mesh beyond this edge.
+        // Join those actual triangles to avoid exposing a seam above the raw DEM.
+        const scenery = covers.find(({cover}) => containsCell(cover.id,neighbour));
+        const tile = scenery?.cover ?? (reliefScale ? this.tiles.get(tileKey({
+          level:reliefLevel,x:Math.floor(x / reliefScale),y:Math.floor(y / reliefScale),
+        })) : undefined);
+        if (!tile) continue;
         let bySide = byTile.get(tile);
         if (!bySide) byTile.set(tile,bySide = new Map());
-        if (!bySide.has(side)) bySide.set(side,joinedEdge(packet,side,tile));
+        if (!bySide.has(side)) bySide.set(side,joinedEdge(packet,side,tile,scenery?.anchor));
         const edge = bySide.get(side);
         if (edge) edges.push(edge);
       }
@@ -526,6 +562,7 @@ export class ReliefHorizon {
     const color = reliefGroundColor(this.detailedPackets[0].anchor);
     if (unchanged) {
       this.join.material.color.setHex(color);
+      this.syncJoinWater();
       return;
     }
     this.joinEdges = edges;
@@ -565,18 +602,19 @@ export class ReliefHorizon {
     }
     const levels=[...new Set([...maps.keys()].map(key=>Number(key.split('/')[0])))].sort((a,b)=>b-a);
     let offset=0;
-    for(const {coordinates} of this.joinEdges)for(let i=0;i<coordinates.length;i+=2){
-      let wet=0;
-      for(const level of levels){
-        const n=2**level, u=(coordinates[i]%1)*n, v=coordinates[i+1]*n;
-        const x=Math.floor(u), y=Math.floor(v), map=maps.get(tileKey({level,x,y}));
-        if(!map)continue;
-        const col=Math.floor((u-x)*map.width), row=Math.floor((v-y)*map.height);
-        wet=map.data[(row*map.width+col)*4+3];
-        break;
+    for(const {coordinates,waterWeights} of this.joinEdges){
+      for(let i=0;i<coordinates.length;i+=2){
+        let wet=waterWeights?.[i/2]??0;
+        if(!waterWeights)for(const level of levels){
+          const n=2**level, u=(coordinates[i]%1)*n, v=coordinates[i+1]*n;
+          const x=Math.floor(u), y=Math.floor(v), map=maps.get(tileKey({level,x,y}));
+          if(!map)continue;
+          wet=waterTexel(map,u-x,v-y);
+          break;
+        }
+        waterEdge.array[offset++]=wet;
+        waterEdge.array[offset++]=wet;
       }
-      waterEdge.array[offset++]=wet;
-      waterEdge.array[offset++]=wet;
     }
     waterEdge.needsUpdate=true;
   }
@@ -587,7 +625,7 @@ export class ReliefHorizon {
     if (this.sceneryRoot.visible === !enabled) return;
     this.sceneryRoot.visible = !enabled;
     this.syncReliefCoverage();
-    this.syncJoinWater();
+    this.joinDetail();
   }
 
   setSceneryLayers(options) {
@@ -598,7 +636,7 @@ export class ReliefHorizon {
       this.updateLayerVisibility(layer);
     }
     this.syncReliefCoverage();
-    if(Object.hasOwn(options,'cover'))this.syncJoinWater();
+    if(Object.hasOwn(options,'cover'))this.joinDetail();
   }
 
   setSceneryLighting(lighting) {
