@@ -1445,8 +1445,11 @@ export class BuildingView {
     return {handle,plan,mesh,resources,bytes,uploads:[mesh,...mesh.children]};
   }
 
-  async compileInterior({mesh}) {
-    await this.view.renderer?.compileAsync(mesh,this.view.camera,this.view.scene);
+  compileInterior({mesh}) {
+    // An approach can be cancelled on the next frame, which releases its stair
+    // material. Prepare the program without polling the disposable material.
+    try { this.view.renderer?.compile(mesh,this.view.camera,this.view.scene); }
+    catch { /* The actual draw can still build the program. */ }
   }
 
   commitInterior({handle,plan,mesh,resources}) {

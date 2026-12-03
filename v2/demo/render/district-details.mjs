@@ -111,14 +111,12 @@ export class DistrictDetails {
     if (!this.pendingInterior) {
       const interior=this.buildings.stageInterior(detail.building,plan);
       if (!interior) return false;
-      const pending={detail,interior,compiled:false};
-      this.pendingInterior=pending;
-      // The material can still be drawn normally if early compilation is unavailable.
-      this.buildings.compileInterior(interior).catch(()=>{}).then(()=>{pending.compiled=true;});
+      this.pendingInterior={detail,interior};
+      this.buildings.compileInterior(interior);
       return true;
     }
-    const {interior,compiled}=this.pendingInterior;
-    if (!compiled || !allowUpload) return false;
+    if (!allowUpload) return false;
+    const {interior}=this.pendingInterior;
     try { this.buildings.view.warmMesh(interior.uploads.shift()); }
     catch { interior.uploads.length=0; }
     if (!interior.uploads.length) {
@@ -153,7 +151,7 @@ export class DistrictDetails {
           const staged=this.buildings.stageInterior(detail.building,room);
           if (!staged) continue;
           this.installInterior(detail,staged);
-          this.buildings.compileInterior(staged).catch(()=>{});
+          this.buildings.compileInterior(staged);
         }
       }
       if (interior && insideBuilding(foot[0],foot[2],interior.building)) {
