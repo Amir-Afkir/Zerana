@@ -57,6 +57,9 @@ test('hydro adapter: a complete ground/water/collider cohort is constructed befo
  validatePacket(surveyed,job());
  materialIds[0]=255;
  assert.throws(()=>validatePacket(surveyed,job()),/INVALID_STREAM_LAND_COVER/);
+ const rgba=b.landCover.rgba.slice();
+ rgba[3]=128;
+ assert.throws(()=>validatePacket({...b,landCover:{...b.landCover,rgba}},job()),/INVALID_STREAM_LAND_COVER/);
 });
 test('hydro adapter: adjacent cells and recycling share the source and water revision with no HTTP',async()=>{
  const f=fixture();let attempts=0;const a=await build(f,3,signal(),()=>attempts++),b=await build(f,4,signal(),()=>attempts++),c=await build(f,3,signal(),()=>attempts++);

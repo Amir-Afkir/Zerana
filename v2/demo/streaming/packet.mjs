@@ -3,7 +3,7 @@ import { validateHydroCohort } from '../hydro/cohort.mjs';
 import { waterPacketBytes } from '../../src/generation/water/surface.ts';
 import { WATER_VERSION } from '../../src/generation/water/model.ts';
 import { environmentPacketBytes } from '../../src/generation/environment/debug-packet.ts';
-import { LAND_COVER_SIZE, LAND_COVER_VERSION, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { LAND_COVER_SIZE, LAND_COVER_TEXEL, LAND_COVER_VERSION, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { SPORT_COURTS } from '../../src/generation/environment/sport-court.ts';
 import { validateRoadSurface, roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
@@ -94,7 +94,9 @@ export function validatePacket(bundle, job) {
       !(cover.rgba instanceof Uint8Array)||cover.rgba.length!==LAND_COVER_SIZE**2*4||
       (cover.materialIds!==undefined&&(!(cover.materialIds instanceof Uint8Array)||
         cover.materialIds.length!==LAND_COVER_SIZE**2||cover.materialIds.some(value=>value>MAX_LAND_SURFACE_ID)))||
-      cover.rgba.some((value,index)=>index%4===3&&value!==255))throw new Error('INVALID_STREAM_LAND_COVER');
+      cover.rgba.some((value,index)=>index%4===3&&value!==LAND_COVER_TEXEL.opaque&&
+        (!cover.materialIds||value>LAND_COVER_TEXEL.sampleMask||(value&LAND_COVER_TEXEL.surfaceMask)>MAX_LAND_SURFACE_ID)))
+      throw new Error('INVALID_STREAM_LAND_COVER');
     if (cover.sportCourts) {
       const {mask,layouts}=cover.sportCourts, stride=SPORT_COURTS.valuesPerCourt;
       const courts=layouts?.length/stride;

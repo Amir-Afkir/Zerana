@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cellId } from '../dist/geo/mercator-cell-scheme.js';
-import { buildLandCover, LAND_SURFACE_IDS as S } from '../dist/generation/environment/land-cover.js';
+import { buildLandCover, LAND_COVER_TEXEL, LAND_SURFACE_IDS as S } from '../dist/generation/environment/land-cover.js';
 import { canonicalizeEnvironmentTile,clipEnvironmentCell } from '../dist/generation/environment/kernel.js';
 import { fraction } from '../dist/generation/roads/exact.js';
 import { bounds } from '../dist/generation/water/geometry.js';
@@ -58,8 +58,8 @@ test('hydro cover paints only the effective basin and restores the cover under i
   assert.equal(material(fixed,20,40),S.ASPHALT);
   assert.equal(material(fixed,20,28),S.GRASS);
   assert.equal(material(fixed,42,40),S.WATER);
-  assert.deepEqual(pixel(fixed,42,40),pixel(dry,42,40),'the bank retains its underlying paving colour');
-  assert.deepEqual(pixel(fixed,42,28),pixel(dry,42,28),'the waterline does not paint a blue halo over grass');
+  assert.deepEqual(pixel(fixed,42,40),[...pixel(dry,42,40).slice(0,3),S.ASPHALT],'the bank retains its underlying paving');
+  assert.deepEqual(pixel(fixed,42,28),[...pixel(dry,42,28).slice(0,3),S.GRASS],'the waterline retains its ground material');
   for(let y=24;y<48;y++)for(let x=29;x<50;x++)assert.equal(material(fixed,x,y),S.WATER);
   assert.equal(material(dry,42,40),S.ASPHALT);
   assert.ok(!dry.materialIds.includes(S.WATER));
@@ -102,6 +102,11 @@ test('sand near a mapped bank gets a damp finish across a cell boundary',()=>{
   assert.equal(material(texture,62,32),S.WET_SAND);
   assert.equal(material(texture,48,32),S.BEACH);
   assert.equal(material(texture,4,32),S.SAND);
+  const [wet,transition,dry]=[pixel(texture,62,32),pixel(texture,57,32),pixel(texture,48,32)];
+  assert.equal(wet[3]&LAND_COVER_TEXEL.surfaceMask,S.BEACH);
+  assert.equal(transition[3]&LAND_COVER_TEXEL.surfaceMask,S.BEACH);
+  assert.equal(dry[3],LAND_COVER_TEXEL.opaque);
+  assert.ok(wet[0]<transition[0]&&transition[0]<dry[0]);
 });
 
 test('land use alone leaves the ground material undetermined',()=>{

@@ -5,6 +5,7 @@ import {VectorTile} from '@mapbox/vector-tile';
 import {decodeVectorSnapshot,environmentPaths} from '../../demo/environment/vector-snapshot.mjs';
 import {RoadSource} from '../../demo/roads/road-source.mjs';
 import {buildRoadGraph} from '../../src/generation/roads/kernel.ts';
+import {LAND_COVER_TEXEL,LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {COVER_EDGE_BIT,COVER_ID_MASK,groundCoverTexture,stitchGroundCover} from '../../demo/render/ground-cover.mjs';
 const id={z:16,x:32768,y:32768},meta={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
 const cell={scheme:'web-mercator',level:19,x:262147,y:262147};
@@ -123,7 +124,7 @@ test('court-mask texture follows its ground finish through imagery toggles and r
 
 test('adjacent ground textures share the same samples across their edge',()=>{
  const side=4, padded=side+2;
- const tile=(color,id)=>groundCoverTexture({size:side,rgba:Uint8Array.from({length:side**2*4},(_,i)=>color+i),
+ const tile=(color,id)=>groundCoverTexture({size:side,rgba:Uint8Array.from({length:side**2*4},(_,i)=>i%4===3?255:color+i),
   materialIds:new Uint8Array(side**2).fill(id)});
  const west=tile(32,1),east=tile(88,24),northEast=tile(120,14);
  const pixel=(tile,x,y)=>Array.from(tile.texture.image.data.subarray(4*(y*padded+x),4*(y*padded+x+1)));
@@ -144,4 +145,22 @@ test('adjacent ground textures share the same samples across their edge',()=>{
  stitchGroundCover(west,(x,y)=>x===1?(y===1?northEast.source:y===0?east.source:null):null);
  assert.equal(west.texture.version,previousVersion);
  for(const {texture} of [west,east,northEast])texture.dispose();
+});
+
+test('a water texel shares the underlying sand and moisture with the dry cell beside it',()=>{
+ const side=4,stride=side+2;
+ const tile=(material,alpha)=>groundCoverTexture({size:side,
+  rgba:Uint8Array.from({length:side**2*4},(_,i)=>i%4===3?alpha:165),
+  materialIds:new Uint8Array(side**2).fill(material)});
+ const wetSand=S.SAND|(2<<LAND_COVER_TEXEL.moistureShift);
+ const west=tile(S.SAND,LAND_COVER_TEXEL.opaque),east=tile(S.WATER,wetSand);
+ const sample=(tile,x,y)=>tile.texture.image.data[4*(y*stride+x)+3];
+ assert.equal(sample(east,2,2),wetSand);
+ stitchGroundCover(west,(x,y)=>x===1&&y===0?east.source:null);
+ stitchGroundCover(east,(x,y)=>x===-1&&y===0?west.source:null);
+ assert.equal(sample(west,side,2),S.SAND|COVER_EDGE_BIT);
+ assert.equal(sample(west,side+1,2),wetSand|COVER_EDGE_BIT);
+ assert.equal(sample(east,1,2),wetSand|COVER_EDGE_BIT);
+ assert.equal(east.source.materialIds[0],S.WATER);
+ for(const {texture} of [west,east])texture.dispose();
 });
