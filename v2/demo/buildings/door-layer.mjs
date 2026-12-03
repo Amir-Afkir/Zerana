@@ -5,6 +5,7 @@ import { doorKey, insideBuilding, MAX_SAVED_DOORS } from './portal-plan.mjs';
 import { DoorVisuals } from '../render/door-visuals.mjs';
 
 const REACH = 2.45;
+const APPROACH_REACH = 4.20;
 const ROTATION = Math.PI * .52;
 const DURATION = .42;
 const CLEARANCE = .38;
@@ -65,6 +66,7 @@ export class DoorLayer {
     this.resumeInteriorHeight = interiorHeight;
     this.onPrompt = onPrompt;
     this.approaching = null;
+    this.probeTimer = 0;
     this.prompt(null);
   }
 
@@ -116,8 +118,8 @@ export class DoorLayer {
     this.animating.clear();
   }
 
-  nearby(records, pose, frame, reach=REACH) {
-    let best=null, nearest=reach;
+  nearby(records, pose, frame, includeApproach=false) {
+    let best=null, nearest=includeApproach ? APPROACH_REACH : REACH;
     for (const detail of records.values()) {
       const handle=detail.portals;
       if (!handle?.cell.root.visible) continue;
@@ -128,8 +130,10 @@ export class DoorLayer {
         const {hinge,dx,dz,width,floor}=door.plan;
         const ox=hinge[0]+dx*width/2-x, oz=hinge[2]+dz*width/2-z;
         const distance=Math.hypot(ox,oz);
+        // Beyond interaction range, warm only an entrance the player is looking toward.
+        const cone=distance<REACH ? .60 : .80;
         if (distance<.04 || distance>=nearest || Math.abs(y-floor)>1.05 ||
-            fx*ox+fz*oz<distance*.60) continue;
+            fx*ox+fz*oz<distance*cone || (distance>=REACH&&!door.room)) continue;
         const max = Math.max(0,(distance-.20)/distance);
         const target = transformPoint([x+ox*max,y+1,z+oz*max],frameTransform(handle.cell.packet.anchor,frame));
         const from = [pose.foot[0],pose.foot[1]+1,pose.foot[2]];
@@ -182,8 +186,8 @@ export class DoorLayer {
     this.probeTimer=(this.probeTimer ?? 0)-dt;
     if (this.probeTimer>0) return;
     this.probeTimer=.10;
-    const nearby=this.nearby(records,pose,frame,REACH+1.35);
-    this.approaching=nearby?.door??null;
+    const nearby=this.nearby(records,pose,frame,true);
+    this.approaching=nearby?.door.room ? nearby.door : null;
     this.prompt(nearby&&nearby.distance<REACH ? nearby.door.target?'close':'open' : null);
   }
 

@@ -5,6 +5,27 @@ import { districtApproach, districtMapPoint } from './district-paving.mjs';
 const SAMPLE_SCALE=2**48;
 const HALF_WALL=.19;
 
+/** Surveyed vegetation is preserved. Estimated hedges also leave room for
+ * the entrance chosen by the building generator, including wide garage bays. */
+export function clearHedgeEntrances(furnishings,doors) {
+  if (!doors.length) return furnishings;
+  return furnishings.filter(item=>{
+    if(item.kind!=='hedge'||item.origin!=='inferred'||!item.id.startsWith('mapped/hedge/parcel-hedge/'))return true;
+    const [x,y,z]=item.position;
+    const sin=Math.sin(item.bearingRad),cos=Math.cos(item.bearingRad);
+    return !doors.some(({hinge,dx,dz,width,floor,loading})=>{
+      if (y>floor+1.5||y+item.heightMeters<floor-.2) return false;
+      const rx=x-hinge[0], rz=z-hinge[2];
+      const along=rx*dx+rz*dz-width*.5;
+      const outward=rx*dz-rz*dx;
+      const lengthAlong=Math.abs(dx*sin+dz*cos),widthAlong=Math.abs(dx*cos-dz*sin);
+      const halfAcross=(lengthAlong*item.lengthMeters+widthAlong*item.widthMeters)*.5;
+      const halfDepth=(lengthAlong*item.widthMeters+widthAlong*item.lengthMeters)*.5;
+      return outward+halfDepth>.08&&outward-halfDepth<(loading?9:5.8)&&Math.abs(along)<width*.5+.17+halfAcross;
+    });
+  });
+}
+
 /** Reuse the same street edge and threshold as the paving mask. Reserve every
  * opening along this facade before fitting any stonework or planting. */
 export function districtGarden(terrain,building,approaches,seed) {

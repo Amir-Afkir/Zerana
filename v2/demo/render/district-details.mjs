@@ -111,12 +111,17 @@ export class DistrictDetails {
     if (!this.pendingInterior) {
       const interior=this.buildings.stageInterior(detail.building,plan);
       if (!interior) return false;
-      this.pendingInterior={detail,interior};
-      this.buildings.compileInterior(interior);
+      this.pendingInterior={detail,interior,compiled:false};
       return true;
     }
     if (!allowUpload) return false;
-    const {interior}=this.pendingInterior;
+    const work=this.pendingInterior;
+    const {interior}=work;
+    if (!work.compiled) {
+      this.buildings.compileInterior(interior);
+      work.compiled=true;
+      return true;
+    }
     try { this.buildings.view.warmMesh(interior.uploads.shift()); }
     catch { interior.uploads.length=0; }
     if (!interior.uploads.length) {
@@ -230,7 +235,7 @@ export class DistrictDetails {
         const road = detail.road;
         const gardenPlants=detail.building?.gardenWalls.flatMap(wall=>wall.plant?[wall.plant]:[]);
         if (this.stream.config.profile === 'district'||road.bundle.dressing) detail.trees = this.greenery.stage(road.cell,
-          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet },gardenPlants);
+          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet },gardenPlants,detail.building?.doors);
         const bytes = (detail.building?.stats.bytes || 0) + (detail.trees?.stats.bytes || 0);
         for (const [key, record] of this.records) if (this.bytes + bytes > this.geometryBudget && !shown.has(key) &&
           !active?.has(key) && (!wanted?.has(key) || active?.has(detail.key))) {
@@ -286,6 +291,7 @@ export class DistrictDetails {
       interiors: detail.building?.interiors.size || 0,
       stairs: detail.building?.doors.reduce((count,door)=>count+Math.max(0,door.storeys-1),0) || 0,
       gardenWalls:detail.building?.gardenWalls.length || 0,
+      parcelHedges:detail.trees?.furnishings.filter(item=>item.id?.startsWith('mapped/hedge/parcel-hedge/')).length??0,
       trees: detail.trees?.trees.length || 0,
       surveyedTrees: detail.trees?.trees.filter(tree=>tree.id.startsWith('mapped/tree/ign-crown/')).length??0,
       forestFerns: detail.trees?.ferns.length || 0,

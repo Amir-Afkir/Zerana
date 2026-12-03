@@ -1,11 +1,12 @@
 """Compile an IGN LiDAR / CoSIA excerpt into ground classes and vegetation.
 
-Run with the MNS, MNT, LiDAR class GeoTIFF, CoSIA PNG from the same WMS
-request grid, and the BD TOPO hedge GeoJSON. Requires numpy, scipy,
-rasterio, pyproj and shapely. The game receives only the compact result.
+Run with the MNS, MNT, LiDAR class GeoTIFF and CoSIA PNG from the same WMS
+grid, the BD TOPO hedges and buildings, and the cadastral parcels. Requires
+numpy, scipy, rasterio, pyproj and shapely. Only the compiled result ships.
 """
 import argparse
 import base64
+import gzip
 import json
 import math
 import struct
@@ -21,8 +22,8 @@ from rasterio.errors import NotGeoreferencedWarning
 from scipy import ndimage
 from scipy.spatial import cKDTree
 from shapely import contains_xy, transform
-from shapely.geometry import box, shape
-from shapely.ops import unary_union
+from shapely.geometry import LineString, box, shape
+from shapely.ops import linemerge, unary_union
 
 
 CLASSES = ['UNKNOWN','HARDSCAPE','GRAVEL','DIRT','WOOD','SCRUB','GRASS','CROPS','VINEYARD','SNOW']
@@ -70,6 +71,90 @@ def hedgerows(path, extent):
             yield [f"{data['cleabs']}/{index}", coordinates, round(min(4,height),2), round(min(4,width)*.5,2)]
 
 
+def parcel_hedges(parcels, buildings, known_axes, height, vegetation, cover, frame, lambert, lon_lat):
+    """Follow parcel edges only where LiDAR measures a continuous low canopy.
+
+    Paved gaps, mapped shrubs behind an existing hedge, building edges and
+    isolated trees cannot contribute evidence for an estimated hedge.
+    """
+    extent = box(*frame.bounds).buffer(-2)
+    world_bounds = box(*lambert.transform_bounds(*frame.bounds, direction='INVERSE'))
+    def projected_polygons(features):
+        for feature in features:
+            polygon = shape(feature['geometry'])
+            if polygon.is_valid and polygon.intersects(world_bounds):
+                yield transform(polygon,lambert.transform,interleaved=False)
+
+    with gzip.open(parcels, 'rt') as file:
+        cadastral = list(projected_polygons(json.load(file)['features']))
+    footprints = list(projected_polygons(json.loads(buildings.read_text())['features']))
+    # Exact shared parcel edges are unioned. Only retain inhabited plots and
+    # keep a buffer at the roof / wall contact, where LiDAR mixed returns occur.
+    settlement = unary_union([footprint.buffer(28) for footprint in footprints])
+    exclusions = unary_union([footprint.buffer(.85) for footprint in footprints] +
+        [transform(axis,lambert.transform,interleaved=False).buffer(1.9) for axis in known_axes])
+    clipped = unary_union([polygon.boundary.simplify(.18).intersection(extent) for polygon in cadastral])
+    lines = linemerge(clipped) if clipped.geom_type=='MultiLineString' else clipped
+    candidates = []
+    for boundary in getattr(lines,'geoms',[lines]):
+        if boundary.geom_type!='LineString' or boundary.length<4.2 or not boundary.intersects(settlement):
+            continue
+        points = np.asarray(boundary.coords)
+        segment = np.diff(points,axis=0)
+        lengths = np.linalg.norm(segment,axis=1)
+        stations = np.arange(.25,boundary.length,.50)
+        offsets = np.array([-1.0,-.50,0.,.50,1.0])
+        joints = np.r_[0,np.cumsum(lengths)]
+        at = np.searchsorted(joints,stations,side='right')-1
+        direction = segment[at]/lengths[at,None]
+        normal = np.column_stack((-direction[:,1],direction[:,0]))
+        centers = points[at]+direction*(stations-joints[at])[:,None]
+        strip = centers[:,None,:]+offsets[None,:,None]*normal[:,None,:]
+        cols = np.clip(np.floor((strip[:,:,0]-frame.bounds.left)/frame.res[0]).astype(int),0,frame.width-1)
+        rows = np.clip(np.floor((frame.bounds.top-strip[:,:,1])/frame.res[1]).astype(int),0,frame.height-1)
+        values = height[rows,cols]
+        paving = cover[rows,cols]==1
+        evidence = vegetation[rows,cols] & (values>=.66) & (values<=2.5) & ~paving
+        forbidden = contains_xy(exclusions,centers[:,0],centers[:,1]) | (paving[:,1:4].sum(axis=1)>=2)
+        measured = evidence.sum(axis=1)>=2
+        support = measured & ~forbidden
+        # Bridge at most one sparse return. A classified paved opening always
+        # ends a run, so a recognisable break for a gate remains open.
+        filled = support.copy()
+        filled[1:-1] |= support[:-2]&support[2:]&~forbidden[1:-1]
+        limits = np.flatnonzero(np.diff(np.r_[False,filled,False])).reshape(-1,2)
+        for start,end in limits:
+            if end-start<9 or support[start:end].mean()<.82:
+                continue
+            measured_points = evidence[start:end] & support[start:end,None]
+            profile = values[start:end][measured_points]
+            if np.quantile(profile,.82)-np.quantile(profile,.18)>.86:
+                continue
+            lateral = np.broadcast_to(offsets,measured_points.shape)[measured_points]
+            axis = centers[start:end]+normal[start:end]*float(np.median(lateral))
+            span = LineString(axis).simplify(.24)
+            if span.length<4 or not settlement.covers(span):
+                continue
+            width = np.clip(np.quantile(lateral,.9)-np.quantile(lateral,.1)+.46,.65,1.9)
+            candidates.append((span,round(float(np.median(profile)),2),round(float(width*.5),2)))
+    # Multipart or slightly doubled cadastral edges may describe the same
+    # hedge. Keep the longest trace and reject coincident fragments.
+    accepted = []
+    for axis,tall,radius in sorted(candidates,key=lambda row:(-row[0].length,row[0].bounds)):
+        if len(accepted)+len(known_axes)>=768:
+            break
+        if any(axis.intersection(band).length>axis.length*.56 for band in accepted):
+            continue
+        coordinates = [[round(lon*1e6),round(lat*1e6)] for lon,lat in (lon_lat(*xy) for xy in axis.coords)]
+        if len(set(map(tuple,coordinates)))<2:
+            continue
+        accepted.append(axis.buffer(.8))
+        # The identifier derives from the line coordinates only. No cadastral
+        # parcel identifier or ownership property goes into the game bundle.
+        yield [f"parcel/{coordinates[0][0]}/{coordinates[0][1]}/{coordinates[-1][0]}/{coordinates[-1][1]}",
+               coordinates,tall,radius]
+
+
 def crowns(mask, heights, pines, affine, to_lon_lat, shrub):
     components, _ = ndimage.label(mask, structure=np.ones((3,3),dtype=np.uint8))
     smooth = ndimage.gaussian_filter(np.where(mask,heights,0),1) / np.maximum(.25,ndimage.gaussian_filter(mask.astype(np.float32),1))
@@ -113,7 +198,7 @@ def crowns(mask, heights, pines, affine, to_lon_lat, shrub):
 
 def mercator_grid(ground, seen, dataset):
     west,south,east,north = Transformer.from_crs('EPSG:2154','EPSG:3857',always_xy=True).transform_bounds(*dataset.bounds)
-    width,height = int(np.ceil((east-west)/2.25)),int(np.ceil((north-south)/2.25))
+    width,height = int(np.ceil((east-west)/1.62)),int(np.ceil((north-south)/1.62))
     rows,cols = np.indices((height,width),dtype=np.float64)
     x = west+(cols+.5)*(east-west)/width
     y = north-(rows+.5)*(north-south)/height
@@ -163,7 +248,7 @@ def pack_crowns(plants):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ['surface','terrain','classes','cosia','hedges','out']:
+    for name in ['surface','terrain','classes','cosia','hedges','buildings','parcels','out']:
         parser.add_argument(name,type=Path)
     args = parser.parse_args()
     latlon = Transformer.from_crs('EPSG:2154','EPSG:4326',always_xy=True).transform
@@ -182,13 +267,16 @@ def main():
         west,south,east,north = lambert.transform_bounds(*surface.bounds,direction='INVERSE')
         hedges = list(hedgerows(args.hedges,box(west,south,east,north)))
         axes = [shape({'type':'LineString','coordinates':[(x/1e6,y/1e6) for x,y in coordinates]}) for _,coordinates,_,_ in hedges]
-        protected = unary_union([transform(axis,lambert.transform,interleaved=False).buffer(1.8) for axis in axes])
+        hedges.extend(parcel_hedges(args.parcels,args.buildings,axes,height,green,ground,surface,lambert,latlon))
+        protected = unary_union([transform(LineString([(x/1e6,y/1e6) for x,y in coordinates]),lambert.transform,
+            interleaved=False).buffer(radius+.55 if ident.startswith('parcel/') else 1.8)
+            for ident,coordinates,_,radius in hedges])
         plants = list(crowns(tree_mask,height,pines,surface.transform,latlon,False))
         plants.extend(plant for plant in crowns(shrub_mask,height,pines,surface.transform,latlon,True)
                       if not contains_xy(protected,*lambert.transform(plant[0]/1e6,plant[1]/1e6)))
         plants = thin_crowns(plants)
         mask = mercator_grid(ground,seen,surface)
-    data = dict(version=1,classes=CLASSES,hedges=hedges,**mask,**pack_crowns(plants))
+    data = dict(version=2,classes=CLASSES,hedges=hedges,**mask,**pack_crowns(plants))
     args.out.write_text(json.dumps(data,separators=(',',':'))+'\n')
     print(dict(Counter(row[4] for row in plants)),len(hedges),'hedge lines',mask['width'],mask['height'],args.out.stat().st_size,'bytes')
 

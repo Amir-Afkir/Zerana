@@ -25,11 +25,23 @@ import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
 import { BuildingView } from '../../demo/render/building-view.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
+import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, planInterior } from '../../demo/buildings/portal-plan.mjs';
 import { chooseStairs } from '../../demo/buildings/interior-stairs.mjs';
 import { districtPaving, updateDistrictApproaches } from '../../demo/render/district-paving.mjs';
+import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
 
 const metadata={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
+
+test('only estimated hedge sections that span an exterior entrance are cleared',()=>{
+  const hedge=(x,z,origin='inferred',id='mapped/hedge/parcel-hedge/test')=>
+    ({kind:'hedge',origin,id,position:[x,0,z],bearingRad:Math.PI/2,widthMeters:1,lengthMeters:1.6,heightMeters:1.4});
+  const plantings=[hedge(.5,-3),hedge(2.6,-3),hedge(.5,2),hedge(.5,-8),hedge(.5,-3,'mapped','surveyed')];
+  const door={hinge:[0,0,0],dx:1,dz:0,width:1,floor:0,loading:false};
+  assert.deepEqual(clearHedgeEntrances(plantings,[door]),plantings.slice(1));
+  const garage={...door,width:2.8,loading:true};
+  assert.deepEqual(clearHedgeEntrances(plantings,[garage]),[plantings[2],plantings[4]]);
+});
 const id={z:16,x:32768,y:32768};
 const rect=(w,n,e,s)=>[[w,n],[e,n],[e,s],[w,s]];
 const outer=rect(1024,1024,1100,1112), hole=rect(1040,1040,1055,1070).reverse();
@@ -414,6 +426,16 @@ test('a quick opening keeps the leaf closed until the shared room is ready', () 
   const [entrance,shutter]=portals.doors;
   const records=new Map([['cell',{portals}]]);
 
+  const approach={...pose,foot:[5.25,0,-4.05]};
+  approach.footEcef=threeLocalToEcef(approach.foot,terrain.anchor);
+  doors.update(.10,records,{...approach,forward:[.8,0,.6]},terrain.anchor);
+  assert.equal(doors.approaching,null);
+  doors.update(.10,records,approach,terrain.anchor);
+  assert.equal(doors.approaching,shutter);
+  assert.equal(doors.lastPrompt,null);
+  assert.equal(shutter.progress,0);
+  assert.equal(doors.toggle(records,approach,terrain.anchor),null);
+
   assert.equal(doors.toggle(records,pose,terrain.anchor),'open');
   assert.equal(shutter.room,entrance.plan);
   doors.update(.08,records,pose,terrain.anchor);
@@ -424,6 +446,37 @@ test('a quick opening keeps the leaf closed until the shared room is ready', () 
   assert.equal(entrance.progress,0);
   doors.release(portals);
   doors.dispose();
+});
+
+test('preparing an interior spreads shader and buffer work across available frames',()=>{
+  const plan={id:'house'};
+  const building={interiors:new Set()};
+  const detail={building};
+  const door={handle:{detail},room:plan};
+  const interior={plan,uploads:['room','stairs']};
+  const operations=[];
+  const details=Object.assign(Object.create(DistrictDetails.prototype),{
+    current: candidate=>candidate===detail,
+    doors:{approaching:door,animating:new Set()},
+    buildings:{
+      stageInterior(){operations.push('generate');return interior;},
+      compileInterior(){operations.push('compile');},
+      view:{warmMesh(mesh){operations.push(mesh);}},
+    },
+    installInterior(){building.interiors.add(plan.id);operations.push('install');},
+  });
+  assert.equal(details.updateInterior(false),true);
+  assert.equal(details.updateInterior(false),false);
+  assert.deepEqual(operations,['generate']);
+  assert.equal(details.updateInterior(true),true);
+  assert.deepEqual(operations,['generate','compile']);
+  assert.equal(details.updateInterior(true),true);
+  assert.deepEqual(operations,['generate','compile','room']);
+  assert.equal(details.interiorReady(door),false);
+  assert.equal(details.updateInterior(true),true);
+  assert.deepEqual(operations,['generate','compile','room','stairs','install']);
+  assert.equal(details.interiorReady(door),true);
+  assert.equal(details.updateInterior(true),false);
 });
 
 test('district paving follows the rendered threshold and keeps the façade contact shade local', () => {

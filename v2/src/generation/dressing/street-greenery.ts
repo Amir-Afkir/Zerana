@@ -583,6 +583,8 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   const furnish = (id: string, point: MapPoint, kind: FurnitureKind, bearingRad: number,
     source?: StreetDressingFeature, length?: number, courtScale?: number): void => {
     if (furnishings.length >= STREET_DRESSING_LIMITS.furnishings || ids.has(id)) return;
+    const estimatedHedge=kind==='hedge'&&source?.surveyed;
+    if (estimatedHedge&&paved(point)) return;
     const [baseHeight,baseWidth,baseRun]=FURNITURE_SIZE[kind];
     const size=kind==='boulder'||kind==='stump' ? .65+random(buildingSeed(id+'/form'))*.7 : 1;
     const height=courtScale===undefined?baseHeight*size:Math.max(1.6,2.44*Math.sqrt(courtScale));
@@ -601,7 +603,8 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     }
     if (!ground || (!source && (furnishings.some(item=>inReach(ground,item.position,2))
       || trees.some(tree=>inReach(ground,tree.position,1.5)) || lamps.some(item=>inReach(ground,item.position,1.5))))) return;
-    furnishings.push({ id, position: ground, kind, bearingRad, widthMeters, heightMeters, lengthMeters, ...(source?.label ? {label:source.label.slice(0,96)} : {}), origin: source?'mapped':'inferred' });
+    if (estimatedHedge&&furnishings.some(item=>item.kind==='hedge'&&item.origin==='mapped'&&inReach(ground,item.position,1.1))) return;
+    furnishings.push({ id, position: ground, kind, bearingRad, widthMeters, heightMeters, lengthMeters, ...(source?.label ? {label:source.label.slice(0,96)} : {}), origin: source&&!estimatedHedge?'mapped':'inferred' });
     ids.add(id);
   };
 

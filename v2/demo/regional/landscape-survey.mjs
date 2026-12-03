@@ -3,14 +3,14 @@ import { regionalMercator } from './contract.mjs';
 import { coversSemoySurvey } from './roof-survey.mjs';
 
 const asset=new URL('./catalog/semoy-landscape.json',import.meta.url);
-export const LANDSCAPE_SURVEY_CREDIT='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a>';
+export const LANDSCAPE_SURVEY_CREDIT='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
 
 export function compileLandscapeSurvey({version,bounds,width,height,runs,classes,plantOrigin,plants,hedges}) {
-  if(version!==1||!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||
-    !Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>500000||
+  if(version!==2||!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||
+    !Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>750000||
     !Array.isArray(classes)||classes.length>127||typeof plants!=='string'||plants.length>88000||
     !Array.isArray(plantOrigin)||plantOrigin.length!==2||!plantOrigin.every(Number.isSafeInteger)||
-    !Array.isArray(hedges)||hedges.length>128||typeof runs!=='string')throw new Error('LANDSCAPE_SURVEY_FORMAT');
+    !Array.isArray(hedges)||hedges.length>768||typeof runs!=='string')throw new Error('LANDSCAPE_SURVEY_FORMAT');
   const [west,north,east,south]=bounds;
   if(east<=west||south<=north)throw new Error('LANDSCAPE_SURVEY_BOUNDS');
   const code=atob(runs), pixels=new Uint8Array(width*height);
@@ -38,15 +38,18 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
     crowns.push({id:`ign-crown/${lon}/${lat}`,kind:'tree',coordinates:[regionalMercator([lon/1e6,lat/1e6])],
       heightMeters,radiusMeters,variant,surveyed:true});
   }
-  const boundaries=hedges.map(([id,path,heightMeters,radiusMeters])=>({
-    id:`ign-hedge/${id}`,kind:'hedge',coordinates:path.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])),heightMeters,radiusMeters,
-  }));
+  const boundaries=hedges.map(([id,path,heightMeters,radiusMeters])=>{
+    const estimated=id.startsWith('parcel/');
+    return {id:`${estimated?'parcel-hedge':'ign-hedge'}/${id}`,kind:'hedge',
+      coordinates:path.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])),heightMeters,radiusMeters,
+      surveyed:estimated};
+  });
   const features=[...crowns,...boundaries].map(feature=>{
     const u=feature.coordinates.map(point=>point[0]), v=feature.coordinates.map(point=>point[1]);
     return { feature,bounds:[Math.min(...u),Math.min(...v),Math.max(...u),Math.max(...v)] };
   });
   return {
-    revision:'ign-semoy-landscape-v1',
+    revision:'ign-semoy-landscape-v2',
     surfaces:(u,v)=>sample(u,v)&127,
     vegetationObserved:(u,v)=>(sample(u,v)&128)!==0,
     intersects({level,x,y}){

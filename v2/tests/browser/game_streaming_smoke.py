@@ -140,6 +140,15 @@ async def verify_lazy_door(browser, url):
         await page.wait_for_function(
             'key=>Boolean(JSON.parse(localStorage.getItem("zerana.save")).doors?.includes(key))', arg=HOUSE,
         )
+        await page.keyboard.down('ArrowUp')
+        try:
+            await page.wait_for_function(
+                'key=>JSON.parse(localStorage.getItem("zerana.save")).checkpoint.interior===key',
+                arg=HOUSE, timeout=6000,
+            )
+        finally:
+            await page.keyboard.up('ArrowUp')
+        assert await page.evaluate(loaded) == 1
         assert not errors, errors
     finally:
         await context.close()

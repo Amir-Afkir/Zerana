@@ -9,6 +9,7 @@ import { syntheticBuildingFootprints } from '../dist/generation/buildings/synthe
 import { buildBuildingPacket } from '../dist/generation/buildings/generator.js';
 import { threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { canonicalizeEnvironmentTile, clipEnvironmentCell } from '../dist/generation/environment/kernel.js';
+import { LAND_SURFACE_IDS } from '../dist/generation/environment/land-cover.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
@@ -143,6 +144,20 @@ test('surveyed crowns supplement mapped trees and replace estimated forest cover
   assert.deepEqual(trees.map(tree=>[tree.id,tree.variant,tree.heightMeters]),[
     ['mapped/tree/mapped','street',9],['mapped/tree/survey','conifer',12],
   ]);
+});
+
+test('estimated hedges preserve mapped ones and leave paved openings free',()=>{
+  const terrain=buildTerrainCell(cellId(18,fixtureTile.x,fixtureTile.y),sampler,16);
+  const point=(x,y)=>[(terrain.id.x+x)/2**terrain.id.level,(terrain.id.y+y)/2**terrain.id.level];
+  const mapped={id:'known',kind:'hedge',coordinates:[point(.18,.22),point(.44,.22)]};
+  const estimate=(id,y)=>({id,kind:'hedge',coordinates:[point(.18,y),point(.44,y)],surveyed:true});
+  const landCover={cellKey:`web-mercator/${terrain.id.level}/${terrain.id.x}/${terrain.id.y}`,size:64,
+    materialIds:Uint8Array.from({length:64**2},(_,index)=>index<64*24?LAND_SURFACE_IDS.HARDSCAPE:0)};
+  const {furnishings}=realStreetDressing(terrain,null,{features:[estimate('copy',.22),estimate('dry',.42),
+    estimate('paved',.8),mapped],landCover});
+  assert.ok(furnishings.some(item=>item.id.startsWith('mapped/hedge/known/')&&item.origin==='mapped'));
+  assert.ok(furnishings.some(item=>item.id.startsWith('mapped/hedge/dry/')&&item.origin==='inferred'));
+  assert.ok(!furnishings.some(item=>item.id.startsWith('mapped/hedge/paved/')||item.id.startsWith('mapped/hedge/copy/')));
 });
 
 test('football goals face each other on the shared pitch baseline across cells', () => {

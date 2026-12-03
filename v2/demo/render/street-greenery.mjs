@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 import { treeInstanceAppearance } from './woodland-canopy.mjs';
+import { clearHedgeEntrances } from './district-frontage.mjs';
 
 const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
@@ -328,12 +329,13 @@ export class StreetGreeneryView {
     this.warmedModels = new WeakSet();
   }
 
-  stage(cell, bundle, gardenPlants = []) {
+  stage(cell, bundle, gardenPlants = [], doorPlans = []) {
     const dressing = bundle.dressing ?? (bundle.buildings && districtStreetDressing(cell.packet, bundle.buildings,
       [bundle.roadSurface, bundle.water].filter(Boolean)));
     if (!dressing) return null;
     const { trees, lamps, furnishings: streetFurniture = [], ferns = [] } = dressing;
-    const furnishings=gardenPlants.length ? [...streetFurniture,...gardenPlants] : streetFurniture;
+    const qualified=clearHedgeEntrances(streetFurniture,doorPlans);
+    const furnishings=gardenPlants.length ? [...qualified,...gardenPlants] : qualified;
     if (!trees.length && !lamps.length && !furnishings.length && !ferns.length) return null;
     const group = new THREE.Group();
     const meshes = [], resources = [], loadLevels = [];
