@@ -62,6 +62,7 @@ export class TerrainView{
     this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
+    this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
     this.scans=createScannedMaterials(this.renderer.capabilities.getMaxAnisotropy());
     this.canopies=new WoodlandCanopyAtlases();
     this.surfaceDetail=createSurfaceDetailTexture(this.renderer.capabilities.getMaxAnisotropy());
@@ -178,13 +179,13 @@ export class TerrainView{
     if(samples && ['SNOW','ICE','BEACH','ROCK'].some(kind=>cover.materialIds.includes(LAND_SURFACE_IDS[kind])))this.scans.loadBiomes();
     const {u,v}=projectMercator(packet.anchor.geodetic.longitudeRad,packet.anchor.geodetic.latitudeRad);
     const groundColor=nearMakkah(u,v,4500)?0x9b8876:0x737850;
-    const material=own(new THREE.MeshStandardMaterial({map:texture,color:texture?0xffffff:groundColor,roughness:1,metalness:0}));
+    const material=new THREE.MeshStandardMaterial({map:texture,color:texture?0xffffff:groundColor,roughness:1,metalness:0});
     const district=!texture&&packet.sourceId==='synthetic-district-v1'?districtPaving(packet):null;
     if(district?.paths)material[frontageMask]=own(district.paths);
     if(samples)material[groundCover]=samples;
     const courts=cover?.sportCourts ? sportPaintUniforms(cover.sportCourts,cover.size,own) : null;
     if(courts)material[courtMask]=courts.zeranaCourtMask.value;
-    return addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,samples?.texture,this.scans,courts);
+    return own(addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,samples?.texture,this.scans,courts));
   }
   makePhotoMaterial(texture){return new THREE.MeshBasicMaterial({map:texture,fog:false,toneMapped:false});}
   paintDistrictFrontage(cell,building,trees){

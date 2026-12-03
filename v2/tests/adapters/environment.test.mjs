@@ -67,8 +67,22 @@ test('environment shared source: batch pressure drops optional environmental vie
 // This adapter contract needs no browser/GPU, and catches the first CI failure.
 import * as THREE from 'three';
 import {TerrainView} from '../../demo/render/terrain-view.mjs';
+import {StreetHaze} from '../../demo/render/street-haze.mjs';
 import {createGeoAnchor} from '../../src/geo/enu.ts';
 import {geodeticDegrees} from '../../src/geo/geodetic.ts';
+test('the sunlight shadow fades at its coverage edge while the flashlight keeps its full beam',()=>{
+ const view={haze:new StreetHaze(),resources:new Set(),surfaceDetail:null};
+ const packet={anchor:createGeoAnchor(geodeticDegrees(2.34,48.86,42)),sourceId:'real'};
+ const own=resource=>TerrainView.prototype.own.call(view,resource);
+ const material=TerrainView.prototype.makeGroundMaterial.call(view,packet,null,own);
+ const shader={uniforms:{},vertexShader:'',fragmentShader:'#include <shadowmap_pars_fragment>\n#include <lights_fragment_begin>'};
+ material.onBeforeCompile(shader);
+ assert.ok(shader.uniforms.zeranaDetailMap,'the ground keeps its surface-detail shader');
+ assert.match(shader.fragmentShader,/directionalLightShadow\.shadowIntensity\*sunShadowBorder\(vDirectionalShadowCoord\[ i \]\)/);
+ assert.match(shader.fragmentShader,/spotLightShadow\.shadowIntensity, spotLightShadow\.shadowBias/);
+ assert.match(shader.fragmentShader,/return smoothstep\(/);
+ material.dispose();
+});
 test('environment warm-up computes missing bounds and preserves line primitives',()=>{
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,10,2,0],3));
  const material=new THREE.LineBasicMaterial(),line=new THREE.LineSegments(geometry,material),parent=new THREE.Group();parent.add(line);

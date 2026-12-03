@@ -1,7 +1,19 @@
-const HEIGHT = 'varying float vStreetHeight;';
+import { ShaderChunk } from 'three';
 
-/** Reuse the material fog pass. Only the thin ground layer changes the curve;
- * the ordinary far envelope still reaches complete opacity. */
+const HEIGHT = 'varying float vStreetHeight;';
+const SUN_BORDER = /* glsl */`
+  // Fade the last tenth of the sun's moving shadow map into the far lighting.
+  float sunShadowBorder(vec4 coordinate) {
+    vec2 uv=coordinate.xy/coordinate.w;
+    vec2 nearest=min(uv,1.-uv);
+    return smoothstep(0.,.10,min(nearest.x,nearest.y));
+  }
+`;
+const LIGHTS = ShaderChunk.lights_fragment_begin.replace(
+  'directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias',
+  'directionalLightShadow.shadowIntensity*sunShadowBorder(vDirectionalShadowCoord[ i ]), directionalLightShadow.shadowBias');
+
+/** Blend ground haze and the outer edge of the moving sunlight shadow map. */
 export class StreetHaze {
   constructor() {
     this.applied=new WeakSet();
@@ -23,7 +35,7 @@ export class StreetHaze {
     this.applied.add(material);
     const compile=material.onBeforeCompile, key=material.customProgramCacheKey;
     const priorKey=key===Object.getPrototypeOf(material).customProgramCacheKey?compile.toString():key.call(material);
-    material.customProgramCacheKey=()=>priorKey+'/street-height-haze';
+    material.customProgramCacheKey=()=>priorKey+'/street-height-haze-sun-border';
     material.onBeforeCompile=(shader,renderer)=>{
       compile.call(material,shader,renderer);
       Object.assign(shader.uniforms,this.uniforms);
@@ -44,6 +56,8 @@ export class StreetHaze {
             vStreetHeight=(modelMatrix*streetPosition).y;
           #endif`);
       shader.fragmentShader=shader.fragmentShader
+        .replace('#include <shadowmap_pars_fragment>',`#include <shadowmap_pars_fragment>\n${SUN_BORDER}`)
+        .replace('#include <lights_fragment_begin>',LIGHTS)
         .replace('#include <fog_pars_fragment>',`#include <fog_pars_fragment>
           #ifdef USE_FOG
             ${HEIGHT}
