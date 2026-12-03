@@ -49,7 +49,7 @@ export function mappedBanks(t,footprints,region){
 /** Cut the existing ground lattice against the same faces emitted by water.
  * Dry faces keep the evaluated bank top; wet faces keep the certified bed.
  * A connected hard bank inserts its face through the actual rendered waterline. */
-export function cutShore(t, water, faces, dryPositions, banks) {
+export function cutShore(t, water, faces, dryPositions, banks, bedPositions=t.positions, islandRim=null) {
   const n=t.subdivisions, width=n+1;
   const bins=Array.from({length:n*n},()=>[]);
   for (const face of faces) {
@@ -91,7 +91,19 @@ export function cutShore(t, water, faces, dryPositions, banks) {
     }
     return true;
   };
-  const unchanged=(ids)=>ground.push(ids[0],ids[2],ids[1]);
+  const supportVertices=new Map();
+  const bedVertex=id=>{
+    if(!islandRim?.vertices.has(id))return id;
+    const existing=supportVertices.get(id);
+    if(existing!==undefined)return existing;
+    const index=positions.length/3;
+    positions.push(...read(bedPositions,id));
+    normals.push(...read(t.normals,id));
+    uvs.push(t.uvs[id*2],t.uvs[id*2+1]);
+    supportVertices.set(id,index);
+    return index;
+  };
+  const unchanged=(ids)=>ground.push(bedVertex(ids[0]),bedVertex(ids[2]),bedVertex(ids[1]));
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
     const i=y*width+x, candidates=bins[y*n+x];
     const halves=[
@@ -100,8 +112,10 @@ export function cutShore(t, water, faces, dryPositions, banks) {
     ];
     for(let half=0;half<2;half++){
       const {points,ids}=halves[half];
-      const bed=ids.map(id=>read(t.positions,id)), top=ids.map(id=>read(dryPositions,id));
-      const restored=ids.some(id=>dryPositions[id*3+1]!==t.positions[id*3+1]);
+      const touchesIsland=ids.some(id=>islandRim?.vertices.has(id));
+      const dryGrid=touchesIsland?islandRim.dryPositions:dryPositions;
+      const bed=ids.map(id=>read(bedPositions,id)),top=ids.map(id=>read(dryGrid,id));
+      const restored=touchesIsland||ids.some(id=>dryPositions[id*3+1]!==t.positions[id*3+1]);
       if(!restored){unchanged(ids);continue;}
       const land=top.map(horizontal);
       let dry=[land], wet=[];

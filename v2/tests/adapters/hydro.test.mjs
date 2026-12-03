@@ -63,6 +63,39 @@ test('hydro adapter: adjacent cells and recycling share the source and water rev
  assert.equal(f.calls.vector,1);assert.equal(f.calls.raster,1);assert.equal(attempts,2);assert.equal(a.hydro.revision,b.hydro.revision);
  assert.deepEqual(a.packet.positions,c.packet.positions);assert.deepEqual(a.water.positions,c.water.positions);admitHydroCohort(b,[a]);
 });
+test('hydro adapter: an island crossing a cell seam keeps its dry height and wet rim',async()=>{
+ const island=[[2009,1803],[2009,1893],[2088,1893],[2088,1803]];
+ const tiles=context().map(tile=>{
+  if(tile.x!==x||tile.y!==y)return tile;
+  const environment=canonicalizeEnvironmentTile({z,x,y,providerId:'fixture',version:'1',digest:'a'.repeat(64),layers:[
+   {name:'water',extent:4096,state:'present',features:[{sourceIndex:0,geometry:'polygon',
+    attributes:normalizeMapboxEnvironment('water',{}),
+    paths:[[[0,0],[4096,0],[4096,4096],[0,4096]],island]}]},
+   {name:'waterway',extent:4096,state:'present',features:[]}]});
+  return {...tile,environment};
+ });
+ const f=fixture({tiles}),west=await build(f,3),east=await build(f,4);
+ for(const [offset,bundle] of [[3,west],[4,east]]){
+  validatePacket(bundle,job(offset));
+  assert.ok(bundle.hydro.certificate.passed);
+  assert.ok(bundle.packet.wallStart<bundle.packet.indices.length);
+  assert.ok(bundle.water.triangleCount>0);
+ }
+ admitHydroCohort(east,[west]);
+ const n=2**z,v=(y+1848/4096)/n,g=unprojectMercator({u:(x+.5)/n,v});
+ const bank=45*metricFactors(v)[1]/(4096*n);
+ const frame=createGeoAnchor(geodeticRadians(g.longitudeRad,g.latitudeRad,meters(10)));
+ const physics=new TerrainPhysics([west.packet,east.packet],frame,{allowPreview:true});
+ try{
+  for(const side of [-.01,.01]){
+   for(const [south,depth] of [[0,0],[bank-.07,0],[bank+.07,.6],[10,.6]]){
+    const hit=physics.raycast([side,3,south],[0,-1,0],5);
+    assert.ok(hit,JSON.stringify({side,south}));
+    assert.ok(Math.abs(hit.distance-3-depth)<.01,JSON.stringify({side,south,depth,distance:hit.distance}));
+   }
+  }
+ }finally{physics.dispose();}
+});
 test('hydro adapter: relief arrives while vectors are pending and is reused for adjacent cells',async()=>{
  const f=fixture(),load=f.source.roads.load;
  let finishVectors;

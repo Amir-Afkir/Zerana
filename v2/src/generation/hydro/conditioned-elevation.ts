@@ -4,7 +4,7 @@ import { WGS84 } from '../../geo/wgs84.js';
 import { meters } from '../../geo/units.js';
 import type { TerrainHeightSource, HeightReference } from '../terrain/elevation-source.js';
 
-export const HYDRO_VERSION = 'hydro-conditioned-v10';
+export const HYDRO_VERSION = 'hydro-conditioned-v11';
 export type HydroKind = 'CLOSED_STANDING_WATER' | 'COMPACT_STANDING_WATER' | 'FLOWING_WATER' | 'LINEAR_WATERWAY' | 'COASTAL_OPEN_WATER' | 'UNRESOLVED';
 export type Point2 = readonly [number, number];
 export interface HydroFootprint {
@@ -124,6 +124,39 @@ export class HydroConditionedElevationSource implements TerrainHeightSource {
   sample(p: GeodeticPosition): HydroSample {
     const m = projectMercator(p.longitudeRad, p.latitudeRad);
     return this.sampleUV(m.u, m.v, Number(this.raw.heightAt(p)));
+  }
+  /** Supply a bed underneath half cells touching an island rim. The mesh
+   * clips it to the water outline and reuses the original relief on dry land. */
+  islandBedSupport(west:number,north:number,east:number,south:number):
+    ((u:number,v:number,rawHeight:number)=>number)|null {
+    const reach=this.policy.gridSupportMeters;
+    const [mx,my]=metricFactors(Math.abs(north-.5)>Math.abs(south-.5)?north:south);
+    const rimSupports=this.profile.footprints.flatMap(footprint=>{
+      if(footprint.kind==='UNRESOLVED'||footprint.rings.length<2)return [];
+      const shift=Math.round((footprint.core[0]+footprint.core[2]-west-east)*.5);
+      return footprint.rings.slice(1).flatMap(ring=>{
+        const edges=ring.flatMap((a,i)=>{
+          const b=ring[(i+1)%ring.length]!;
+          return Math.max(a[0],b[0])>=west+shift-reach/mx&&Math.min(a[0],b[0])<=east+shift+reach/mx&&
+            Math.max(a[1],b[1])>=north-reach/my&&Math.min(a[1],b[1])<=south+reach/my ? [[a,b] as const] : [];
+        });
+        return edges.length ? [{footprint,ring,edges,shift}] : [];
+      });
+    });
+    if(!rimSupports.length)return null;
+    return (u,v,rawHeight)=>{
+      const metric=metricFactors(v);
+      let bed=rawHeight;
+      for(const {footprint,ring,edges,shift} of rimSupports){
+        const point:Point2=[u+shift,v];
+        if(!inRing(point,ring)||!edges.some(([a,b])=>distanceToSegment(point,a,b,metric)<=reach))continue;
+        const level=footprint.level??this.profile.levelAt(u,v);
+        if(!Number.isFinite(level))throw new Error('HYDRO_PROFILE_UNRESOLVED');
+        bed=Math.min(bed,level-clearance(footprint.kind,this.policy));
+      }
+      if(rawHeight-bed>this.policy.maxLoweringMeters)throw new Error('HYDRO_CLEARANCE_LIMIT');
+      return bed;
+    };
   }
   sampleUV(u: number, v: number, rawHeight: number): HydroSample {
     if (!Number.isFinite(rawHeight) || Math.abs(rawHeight) > 100000) throw new Error('HYDRO_RAW_HEIGHT_INVALID');

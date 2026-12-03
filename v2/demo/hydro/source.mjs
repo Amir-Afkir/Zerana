@@ -340,8 +340,16 @@ export class HydroSource {
     const standing=r.profile.footprints.some(f=>f.kind==='CLOSED_STANDING_WATER');
     const roads=r.profile.footprints.some(f=>roadBank(f.kind))?shoreRoads(r.graph,job.id,standing):[];
     const compactBasins=r.profile.footprints.some(f=>f.kind==='COMPACT_STANDING_WATER');
+    const cellScale=2**job.id.level;
+    const islandBed=r.source.islandBedSupport(job.id.x/cellScale,job.id.y/cellScale,
+      (job.id.x+1)/cellScale,(job.id.y+1)/cellScale);
     const rawPositions=new Float32Array(packet.positions.length),rawHeightsMeters=new Float64Array(packet.heightsMeters.length);
-    const dryPositions=roads.length||compactBasins?packet.positions.slice():null;
+    const restoreBanks=roads.length>0||compactBasins;
+    const dryPositions=restoreBanks||islandBed?packet.positions.slice():null;
+    const islandRim=islandBed?{
+      vertices:new Set(),dryPositions:r.roadCut?new Float32Array(packet.positions.length):rawPositions,
+    }:null;
+    let bedPositions=packet.positions;
     let maxLoweringMeters=0,modifiedSamples=0,restoredSamples=0;
     const scale=2**(job.id.level+5);
     for(let y=0;y<=32;y++)for(let x=0;x<=32;x++){
@@ -350,9 +358,23 @@ export class HydroSource {
       rawHeightsMeters[i]=r.raw.heightAt(position);
       rawPositions.set(ecefToThreeLocal(geodeticToEcef(geodeticRadians(g.longitudeRad,g.latitudeRad,meters(rawHeightsMeters[i]))),packet.anchor),i*3);
       const cutHeight=rawHeightsMeters[i]-(r.roadCut?.loweringAt(position)??0);
+      if(islandRim&&r.roadCut){
+        const top=geodeticRadians(g.longitudeRad,g.latitudeRad,meters(cutHeight));
+        islandRim.dryPositions.set(ecefToThreeLocal(geodeticToEcef(top),packet.anchor),i*3);
+      }
       const lowered=cutHeight-packet.heightsMeters[i]>1e-7;
-      const sample=r.field||dryPositions&&lowered?r.source.sampleUV(u,v,cutHeight):null;
+      const sample=r.field||restoreBanks&&lowered?r.source.sampleUV(u,v,cutHeight):null;
       const d=cutHeight-(sample?.heightMeters??packet.heightsMeters[i]);maxLoweringMeters=Math.max(maxLoweringMeters,d);if(d>1e-7)modifiedSamples++;
+      const supportedHeight=lowered?undefined:islandBed?.(u,v,cutHeight);
+      if(supportedHeight!==undefined&&supportedHeight<packet.heightsMeters[i]-1e-7){
+        if(bedPositions===packet.positions)bedPositions=packet.positions.slice();
+        const point=geodeticRadians(g.longitudeRad,g.latitudeRad,meters(supportedHeight));
+        bedPositions.set(ecefToThreeLocal(geodeticToEcef(point),packet.anchor),i*3);
+        maxLoweringMeters=Math.max(maxLoweringMeters,cutHeight-supportedHeight);
+        if(d<=1e-7)modifiedSamples++;
+        islandRim.vertices.add(i);
+        restoredSamples++;
+      }
       if(dryPositions&&sample&&d>1e-7){
         const compact=sample.kind==='COMPACT_STANDING_WATER';
         const influence=compact?1:roadBank(sample.kind)?roadInfluence(u,v,roads,metricAt([u,v]),sample.kind==='CLOSED_STANDING_WATER'):0;
@@ -378,7 +400,8 @@ export class HydroSource {
         if(isOpenWater)openWaterTriangleCount++;
       }}:{})});
     if(!openWaterTriangles)openWaterTriangleCount=water.triangleCount;
-    const certificate=certifyHydroTriangles(packet,water);
+    const bed=bedPositions===packet.positions?packet:{...packet,positions:bedPositions};
+    const certificate=certifyHydroTriangles(bed,water);
     if(!certificate.passed)throw new Error('HYDRO_TRIANGLE_CONFLICT');
     const rawCertificate=certifyHydroTriangles({...packet,positions:rawPositions},water,openWaterTriangles??undefined);
     const maxWaterAboveRawTerrainMeters=rawCertificate.maxWaterAboveTerrainMeters;
@@ -391,17 +414,18 @@ export class HydroSource {
     // Ground, water and elevated bridges own separate surfaces. Ambiguous
     // crossings remain deferred until a source provides a bridge trace.
     const deferredStructures=r.deferredStructures;
-    const shore=restoredSamples?cutShore(packet,water,faces,dryPositions,mappedBanks(packet,r.profile.footprints,r.region)):null;
+    const shore=restoredSamples?cutShore(packet,water,faces,dryPositions,
+      mappedBanks(packet,r.profile.footprints,r.region),bedPositions,islandRim):null;
     const shoreProof=shore&&water.triangleCount?certifyHydroTriangles({
       ...shore.packet,indices:shore.packet.indices.subarray(0,shore.packet.wallStart),
     },water,undefined,shore.contacts):null;
     if(shoreProof&&!shoreProof.passed)throw Error('HYDRO_SHORE_INTERSECTION');
-    const roadTerrain=shore?{...packet,positions:dryPositions}:packet;
+    const roadTerrain=shore?{...packet,positions:dryPositions}:bed;
     const bridgeProfiles=job.bridgeOpen===true?r.bridgeProfiles.map(profile=>['lift','bascule'].includes(profile.structuralStyle)
       ? {...profile,openFraction:1} : profile):r.bridgeProfiles;
     const crossings=job.streetDetails||job.visuals ? collectRoadCrossings(r.graph,job.id,r.crossingPoints) : [];
     const bridges=prepareBridgeMeshes(roadTerrain,bridgeProfiles,{cutGround:true,crossings});
-    const baseGround=shore?.packet??packet;
+    const baseGround=shore?.packet??bed;
     const ground=cutTerrainForRoads(baseGround,bridges.terrainContacts,water);
     const groundProof=ground!==baseGround&&water.triangleCount?certifyHydroTriangles({
       ...ground,indices:ground.indices.subarray(0,ground.wallStart),
