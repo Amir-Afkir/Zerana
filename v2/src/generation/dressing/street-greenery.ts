@@ -1,6 +1,6 @@
 import { DISTRICT_GRID, syntheticDistrictGardens } from '../buildings/synthetic.js';
 import { buildingSeed } from '../buildings/model.js';
-import { haramPavingAt, makkahClockBaseAt } from '../landmarks/catalog.js';
+import { haramPavingAt, makkahClockBaseAt, PASTEUR_FOUNTAIN_SITE, siteLocal } from '../landmarks/catalog.js';
 import type { BuildingPacket, BuildingVertex } from '../buildings/model.js';
 import { parcelFrame } from '../environment/parcel.js';
 import { sportCourtFrame, sportForPitch } from '../environment/sport-court.js';
@@ -565,7 +565,16 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   const envelopes = buildings?.terrainSourceId === terrain.sourceId ? buildings.buildings : [];
   const blocked = (point: Point, radius: number): boolean =>
     envelopes.some(building => buildingOccupies(point,radius,building)) || exclusions.some(exclude => exclude(point,radius));
-  const acceptsDressing = (point: MapPoint):boolean => owned(point)&&!haramPavingAt(...point)&&!makkahClockBaseAt(...point);
+  const fountain=PASTEUR_FOUNTAIN_SITE;
+  const nearFountain=fountain.u>=west-8/fountain.mx&&fountain.u<=east+8/fountain.mx&&
+    fountain.v>=north-8/fountain.mz&&fountain.v<=south+8/fountain.mz;
+  const fountainRock = (point: MapPoint):boolean => {
+    if(!nearFountain)return false;
+    const [x,z]=siteLocal(fountain,...point);
+    return Math.abs(x)<4.8&&z>-2.9&&z<3.35;
+  };
+  const acceptsDressing = (point: MapPoint):boolean => owned(point)&&!haramPavingAt(...point)&&
+    !makkahClockBaseAt(...point)&&!fountainRock(point);
   const position = (point: MapPoint, radius: number, checked = false): Point | undefined => {
     if (!acceptsDressing(point) || !checked && classifications(point).some(a => a.water === 'WATER_AREA')) return undefined;
     const ground = sampleGround(point);

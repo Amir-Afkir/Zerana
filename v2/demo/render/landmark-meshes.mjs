@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { EIFFEL_FIRST_DECK, EIFFEL_FOOTING } from '../../src/generation/landmarks/catalog.ts';
 import { makkahClock } from './makkah-clock.mjs';
 import { makkahHaram } from './makkah-haram.mjs';
+import { pasteurFountain } from './pasteur-fountain.mjs';
 
 const v=(x,y,z)=>new THREE.Vector3(x,y,z);
 function builder() {
@@ -11,9 +12,11 @@ function builder() {
     const g=geometry.index ? geometry.toNonIndexed() : geometry;
     if (g!==geometry) geometry.dispose();
     g.deleteAttribute('uv');
-    const colors=new Float32Array(g.attributes.position.count*3), color=new THREE.Color(hex);
-    for(let i=0;i<colors.length;i+=3) color.toArray(colors,i);
-    g.setAttribute('color',new THREE.BufferAttribute(colors,3));
+    if(hex!==undefined||!g.hasAttribute('color')){
+      const colors=new Float32Array(g.attributes.position.count*3), color=new THREE.Color(hex);
+      for(let i=0;i<colors.length;i+=3) color.toArray(colors,i);
+      g.setAttribute('color',new THREE.BufferAttribute(colors,3));
+    }
     parts.push(g);
   };
   const beam=(a,b,width,color,depth=width)=>{
@@ -130,6 +133,7 @@ export function landmarkGeometry(site,near=true) {
   if(site.form==='tower')tower(g,near);
   else if(site.form==='haram')makkahHaram(g,near);
   else if(site.form==='clock-complex')makkahClock(g,near);
+  else if(site.form==='fountain')pasteurFountain(g,near);
   else amphitheatre(g,near);
   return g.finish();
 }

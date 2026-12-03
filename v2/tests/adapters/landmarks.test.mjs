@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {haramPavingAt,LANDMARKS,MAKKAH_HARAM,MAKKAH_HARAM_SITE,MAKKAH_CLOCK_SITE,siteMercator} from '../../src/generation/landmarks/catalog.ts';
+import {haramPavingAt,LANDMARKS,MAKKAH_HARAM,MAKKAH_HARAM_SITE,MAKKAH_CLOCK_SITE,PASTEUR_FOUNTAIN_SITE,siteMercator} from '../../src/generation/landmarks/catalog.ts';
 import {landmarkGeometry} from '../../demo/render/landmark-meshes.mjs';
 import {LandmarkView,landmarkCollider,landmarkSpawnView} from '../../demo/render/landmarks.mjs';
 import {segmentTriangle} from '../../src/physics/geometry.ts';
@@ -28,6 +28,14 @@ test('direct coordinates select only the monument under the requested point',()=
   assert.equal(landmarkDestination('custom',2.2968,48.8585),undefined);
   assert.equal(landmarkDestination('custom',1.949214,47.932406),undefined);
   assert.equal(landmarkDestination('custom',0,85.0511287799),undefined);
+});
+
+test('the Parc Pasteur fountain directs its arrival to the dry approach and leaves the pool path clear',()=>{
+  const site=PASTEUR_FOUNTAIN_SITE;
+  assert.deepEqual(landmarkArrival(site,site.lon,site.lat),[1.91172,47.90743]);
+  const collider=landmarkCollider(site);
+  assert.ok(collider.query({min:[-4,.2,-4],max:[4,2,4]}).length>0);
+  assert.equal(collider.query({min:[-4,.2,4],max:[4,2,9]}).length,0);
 });
 
 test('the Paris coordinate link frames the entire model before and after terrain streaming',async()=>{

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { EIFFEL_FOOTING, LANDMARKS, MAKKAH_HARAM, MAKKAH_HARAM_SITE, MAKKAH_CLOCK_SITE, MAKKAH_CLOCK_TOWERS, siteLocal, siteMercator } from '../../src/generation/landmarks/catalog.ts';
+import { EIFFEL_FOOTING, LANDMARKS, MAKKAH_HARAM, MAKKAH_HARAM_SITE, MAKKAH_CLOCK_SITE, MAKKAH_CLOCK_TOWERS, PASTEUR_FOUNTAIN_SITE, siteLocal, siteMercator } from '../../src/generation/landmarks/catalog.ts';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees, geodeticRadians } from '../../src/geo/geodetic.ts';
 import { projectMercator, unprojectMercator } from '../../src/geo/mercator.ts';
@@ -36,6 +36,10 @@ function groundAt(site,cells,x,z){
 }
 
 function terrainBase(site,sample) {
+  if(site.form==='fountain'){
+    const shoulders=[sample(-5.4,3.8),sample(5.4,3.8)].filter(Number.isFinite);
+    return shoulders.length===2 ? Math.min(...shoulders)-.13 : undefined;
+  }
   if(site.form==='haram'){
     // These points share the graded Mataf elevation, including the spawn apron.
     return sample(0,0)??sample(MAKKAH_HARAM.gate.x,191)??sample(-17,31);
@@ -72,6 +76,9 @@ export function landmarkCollider(site) {
     for(const {x,z,width,depth,height,rotation} of haramObstacles)piers(x,z,width/2,depth/2,height,rotation);
   } else if(site.form==='clock-complex') {
     for(const {x,z,width,depth,height} of MAKKAH_CLOCK_TOWERS)piers(x,z,width/2,depth/2,height);
+  } else if(site.form==='fountain') {
+    piers(0,-.8,3.4,2.1,3.12);
+    for(const side of [-1,1])piers(2.62*side,2.1,.86,.61,2);
   } else {
     for(let i=0;i<80;i++){const a=i*Math.PI/40,r=Math.sin((i+.5)*Math.PI/40)<.10?1:.86;piers(Math.cos(a)*r*94.5,Math.sin(a)*r*78,.85,1.03,8.2);}
   }
@@ -90,6 +97,10 @@ export class LandmarkView {
     root.removeFromParent();
   }
   dispose(){this.clear();this.material?.dispose();this.haramMaterial?.dispose();}
+  get foregroundPending(){
+    const entry=this.sites.get(PASTEUR_FOUNTAIN_SITE.id);
+    return !!entry?.foreground&&!entry.ready&&!entry.failed;
+  }
   request(entry,high) {
     if (this.pending || entry.failed || entry.workerFailed) return;
     const request={entry,high};
@@ -136,7 +147,7 @@ export class LandmarkView {
     this.lastUpdate=now;
     const lon=position.longitudeRad*180/Math.PI,lat=position.latitudeRad*180/Math.PI;
     const dist=site=>Math.hypot((site.lon-lon)*111200*Math.cos(position.latitudeRad),(site.lat-lat)*111200);
-    const nearby=LANDMARKS.filter(site=>dist(site)<1800);
+    const nearby=LANDMARKS.filter(site=>dist(site)<(site.form==='fountain'?480:1800));
     if(!nearby.length && !this.sites.size)return;
     this.material??=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9});
     let changed=physics!==this.physics || this.collisionChanged; this.collisionChanged=false;
@@ -156,7 +167,7 @@ export class LandmarkView {
         })):this.material;
         const root=new THREE.Group(), mesh=new THREE.Mesh(new THREE.BufferGeometry(),material);
         mesh.rotation.y=site.rotation;mesh.receiveShadow=true;
-        mesh.castShadow=site.form==='haram'||site.form==='clock-complex';
+        mesh.castShadow=site.form==='haram'||site.form==='clock-complex'||site.form==='fountain';
         root.name=site.name;root.add(mesh);view.patchRoot.add(root);
         entry={site,root,mesh,base:flatBase??site.baseEstimate,grounded:flatBase!==undefined,collider:landmarkCollider(site)};
         this.sites.set(site.id,entry);changed=true;built=true;
@@ -170,9 +181,11 @@ export class LandmarkView {
         }
       }
       entry.anchor??=createGeoAnchor(geodeticDegrees(site.lon,site.lat,entry.base));
-      if(!entry.ready) this.request(entry,false);
-      else if (!entry.high && dist(site)<380) this.request(entry,true);
-      else if (entry.high && dist(site)>510) this.request(entry,false);
+      const near=site.form==='fountain'?120:380,far=site.form==='fountain'?160:510;
+      entry.foreground=dist(site)<near;
+      if(!entry.ready) this.request(entry,site.form==='fountain'&&entry.foreground);
+      else if (!entry.high && entry.foreground) this.request(entry,true);
+      else if (entry.high && dist(site)>far) this.request(entry,false);
       this.place(entry,view.world);
     }
     if(changed && physics)physics.setLandmarks([...this.sites.values()].filter(e=>e.ready).map(e=>({anchor:e.anchor,index:e.collider})));

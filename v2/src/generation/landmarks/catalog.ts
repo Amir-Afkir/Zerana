@@ -3,7 +3,7 @@ import { degrees, toRadians } from '../../geo/units.js';
 import { metricAt } from '../roads/footprint.js';
 import { inRing } from '../hydro/conditioned-elevation.js';
 
-type Form = 'tower' | 'amphitheatre' | 'pyramid' | 'haram' | 'clock-complex';
+type Form = 'tower' | 'amphitheatre' | 'pyramid' | 'haram' | 'clock-complex' | 'fountain';
 function site(id:string,name:string,form:Form,lon:number,lat:number,width:number,depth:number,height:number,
   rotation:number,baseEstimate:number) {
   const {u,v}=projectMercator(toRadians(degrees(lon)),toRadians(degrees(lat)));
@@ -24,6 +24,8 @@ export const MAKKAH_HARAM = {
 } as const;
 export const MAKKAH_HARAM_SITE = site('Q428858','Masjid al-Haram','haram',39.8261756249,21.4224978703,440,680,139,0,300);
 export const MAKKAH_CLOCK_SITE = site('Q189476','Abraj Al Bait','clock-complex',39.82556896,21.41818134,360,340,601,0,308);
+export const PASTEUR_FOUNTAIN_SITE = site('Q56795354','La Source humaine','fountain',
+  1.911884,47.907866,10.4,8.6,5.9,-.21,111.42);
 export const MAKKAH_CLOCK_TOWERS = [
   {x:0,z:0,width:74,depth:76,height:601},
   {x:-129,z:-29,width:56,depth:60,height:232},
@@ -43,6 +45,7 @@ export const LANDMARKS = [
   site('Q238623','Pyramide de Mykérinos','pyramid',31.12830,29.97250,102.2,104.6,61,0,75),
   MAKKAH_HARAM_SITE,
   MAKKAH_CLOCK_SITE,
+  PASTEUR_FOUNTAIN_SITE,
 ] as const;
 export type Landmark=typeof LANDMARKS[number];
 

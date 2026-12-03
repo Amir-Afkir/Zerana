@@ -477,7 +477,7 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     if(result)attribution(result.attributions);if(bootstrap)attribution(bootstrap.bundles.flatMap(b=>b.attributions));
     view.setPhotoReference(config.imagery&&photoReference);
     syncHorizon();
-    if(site)landmarks.update({enabled:true,physics:playerSession.physics,position,flatBase:flatLandmarkBase,horizon,force:true});
+    if(showLandmarks)landmarks.update({enabled:true,physics:playerSession.physics,position,flatBase:flatLandmarkBase,horizon,force:true});
     revision++;rebases=0;modes();
     if(gameMode&&playerSession.player){
       playerSession.prepareWalkView();
@@ -872,7 +872,7 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
   const waitSignal = signal ? AbortSignal.any([signal,launch.signal]) : launch.signal;
   return new Promise((resolve,reject)=>{
     let frame, timer, keys, settledFrames=0;
-    let reason='world-rebuilding', playable=false, sceneryDeadline;
+    let reason='world-rebuilding', playable=false, sceneryDeadline, landmarkDeadline;
     const started = performance.now();
     function clean(){
       if(frame!==undefined)cancelAnimationFrame(frame);
@@ -915,6 +915,10 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
         if(!reason&&districtScenery&&!districtScenery.ready&&!districtScenery.failed.size){
           sceneryDeadline??=performance.now()+1600;
           if(performance.now()<sceneryDeadline)reason='distant-district';
+        }
+        if(!reason&&landmarks.foregroundPending){
+          landmarkDeadline??=performance.now()+750;
+          if(performance.now()<landmarkDeadline)reason='nearby-landmark';
         }
       }else reason = 'world-rebuilding';
     }

@@ -34,6 +34,7 @@ export function landmarkDestination(place,lon,lat){
 }
 
 export function landmarkArrival(site,lon,lat){
+  if(site?.form==='fountain')return [1.91172,47.90743];
   if(site?.form==='haram'){
     const {u,v}=projectMercator(toRadians(degrees(lon)),toRadians(degrees(lat)));
     if(Math.hypot(...siteLocal(site,u,v))<18)return LANDMARK_PLACES.mataf.arrival;
