@@ -8,13 +8,14 @@ import { isPublicMapboxToken } from '../site-token.mjs';
 import { MAX_MVT_BYTES } from './mvt-roads.mjs';
 import { decodeVectorSnapshot } from '../environment/vector-snapshot.mjs';
 import { syntheticDistrictRoadLines } from '../../src/generation/buildings/synthetic.ts';
+import { enrichSemoyRoofs,ROOF_SURVEY_CREDIT } from '../regional/roof-survey.mjs';
 
 export const ROAD_HTTP_LIMIT=32;
 const TILESET='mapbox.mapbox-streets-v8';
 const MAX_BUILDING_BATCH_BYTES=2*1048576;
 const MAX_VECTOR_BATCH_BYTES=32*1048576;
 const tileKey=({z,x,y})=>`${z}/${x}/${y}`;
-const withoutBuildings=t=>({...t,buildings:[],buildingBytes:0,decodedBytes:t.decodedBytes-(t.buildingBytes||0)});
+const withoutBuildings=t=>({...t,buildings:[],buildingBytes:0,roofSurveyMatches:0,decodedBytes:t.decodedBytes-(t.buildingBytes||0)});
 const withoutEnvironment=t=>({...withoutBuildings(t),environment:null,environmentError:'ENV_BATCH_BUDGET',
   crossings:[],dressingFeatures:[],structureBytes:0,decodedBytes:t.roadDecodedBytes??t.decodedBytes});
 const aborted=signal=>{if(signal.aborted)throw new DOMException('Cancelled','AbortError');};
@@ -97,6 +98,8 @@ export class RoadSource {
             encoded={bytes,digest:await sha(bytes)};
           }
           tile=decodeVectorSnapshot(encoded.bytes,id,{providerId:TILESET,version:this.metadata.version,digest:encoded.digest},includeBuildings);
+          if(includeBuildings)tile=await enrichSemoyRoofs(tile);
+          aborted(signal);
           if(needsDownload)this.encoded.set(key,encoded,encoded.bytes.byteLength+256);
           this.decodedSnapshots++;this.cache.set(cacheKey,tile,tile.decodedBytes);
         }
@@ -118,7 +121,8 @@ export class RoadSource {
         }
       }
       if(owners)tiles.sort((a,b)=>tileKey(a).localeCompare(tileKey(b)));
-      return {tiles,attribution:this.metadata.attribution,attempts,sourceZoom:z,cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
+      const attribution=tiles.some(tile=>tile.roofSurveyMatches) ? `${this.metadata.attribution} · ${ROOF_SURVEY_CREDIT}` : this.metadata.attribution;
+      return {tiles,attribution,attempts,sourceZoom:z,cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){error.attempts=attempts;throw error;}
   }
 }

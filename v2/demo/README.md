@@ -69,6 +69,10 @@ Sers le dossier produit sur le domaine de la démo ou un hôte HTTP(S) avec CORS
 Indique son URL dans `ZERANA_DEMO_REGIONAL_URL` au lancement ou au build.
 Mapbox couvre les cellules sans données régionales.
 
+Les toits relevés à Semoy utilisent les [contours BD TOPO](https://geoservices.ign.fr/bdtopo) et les modèles [LiDAR HD de l’IGN](https://geoservices.ign.fr/lidarhd), sous [Licence Ouverte 2.0](https://www.etalab.gouv.fr/licence-ouverte-open-licence/). Le catalogue contient 196 ajustements calculés à partir des données téléchargées le 3 décembre 2026. Le jeu associe ces observations aux emprises Mapbox par recouvrement, en conservant leurs identifiants.
+
+Le script `v2/scripts/fit-roof-survey.py` reconstruit le catalogue à partir de la couche WFS `BDTOPO_V3:batiment` et des rasters `IGNF_LIDAR-HD_MNS_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93` et `IGNF_LIDAR-HD_MNT_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93`. L’extrait BD TOPO couvre `1.945,47.929,1.955,47.936` en CRS84. Les deux rasters couvrent `621180,6759230,622050,6760090` en Lambert-93 à 50 cm.
+
 | Mode | Comportement |
 | --- | --- |
 | `source=district` | Quartier procédural hors ligne, avec façades, arbres et collisions des murs. Démarrage par défaut en l’absence de token. |

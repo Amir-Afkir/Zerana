@@ -19,6 +19,9 @@ import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { MetricPlayer } from '../../src/runtime/metric-player.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { normalizeBuildingProperties } from '../../demo/buildings/mapbox-buildings.mjs';
+import { applyRoofSurvey,compileRoofSurvey } from '../../demo/regional/roof-survey.mjs';
+import { regionalMercator } from '../../demo/regional/contract.mjs';
+import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
 import { BuildingView } from '../../demo/render/building-view.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
@@ -74,6 +77,46 @@ test('shared tile decodes a building footprint, courtyard and measured propertie
   assert.equal(b.featureId,'42');
   assert.equal(b.holes.length,1);
   assert.ok(t.decodedBytes>t.roadDecodedBytes&&t.buildingBytes>0);
+});
+
+test('survey roofs retain the mapped identity and reject competing footprint matches',()=>{
+  const ring=[[1949000,47932000],[1949190,47932000],[1949190,47932100],[1949000,47932100]];
+  const row=['test-survey',[ring],'gable',4.4,2.1,180,2,'10','20'];
+  const survey=compileRoofSurvey([row]);
+  const outer=ring.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6]));
+  const mapped={id:'street-id',sourceKey:'mapbox/test',outer,holes:[],kind:'residential',use:'unknown',heightMeters:6,levels:null};
+  const tile={buildings:[mapped]};
+  const result=applyRoofSurvey(tile,survey);
+  const [detail]=result.buildings;
+  assert.equal(result.roofSurveyMatches,1);
+  assert.equal(detail.id,mapped.id);
+  assert.equal(detail.sourceKey,mapped.sourceKey);
+  assert.equal(detail.outer,mapped.outer);
+  assert.equal(detail.roofSurveyed,true);
+  assert.equal(detail.roofMaterial,'tile');
+  assert.equal(detail.wallMaterial,'stone');
+  assert.equal(detail.heightReference,'eave');
+  assert.equal(detail.levels,2);
+  assert.equal(applyRoofSurvey(tile,compileRoofSurvey([row,['another-survey',...row.slice(1)]])).roofSurveyMatches,0);
+  assert.equal(applyRoofSurvey({buildings:[mapped,{...mapped,id:'neighbor'}]},survey).roofSurveyMatches,0);
+  assert.equal(applyRoofSurvey({buildings:[{...mapped,roofHint:'flat'}]},survey).buildings[0].roofHint,'flat');
+});
+
+test('fitted roof panels cover a notched outline and leave its courtyard open',()=>{
+  const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} vs ${b}`);
+  const outer=[[0,0,0],[9,0,0],[9,0,3],[8,0,3],[8,0,6],[0,0,6]];
+  const holes=[[[2,0,1],[2,0,2],[4,0,2],[4,0,1]]];
+  const polygonArea=points=>Math.abs(points.reduce((sum,[x,,z],i)=>{
+    const [u,,v]=points[(i+1)%points.length];
+    return sum+x*v-z*u;
+  },0))*.5;
+  for(const roofStyle of ['gable','hip','shed']){
+    const result=fittedRoofFaces({outer,holes,roofStyle,roofAuthority:'surveyed',roofHeight:2.1,roofDirectionDegrees:180},5);
+    near(result.surface.reduce((sum,panel)=>sum+polygonArea(panel),0),polygonArea(outer)-polygonArea(holes[0]));
+    near(Math.max(...result.surface.flat().map(point=>point[1])),7.1);
+    assert.ok(result.surface.every(panel=>panel.every(point=>point[1]>=5)));
+    assert.ok(result.walls.length>0);
+  }
 });
 
 test('buffered geometry is held by its source-core owner and retains a rotated ring key',()=>{

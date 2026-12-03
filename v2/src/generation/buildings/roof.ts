@@ -45,3 +45,37 @@ export function pitchedRoofFrame(
     ridgeLength: lengths[axis]!, span: lengths[1 - axis]!,
   };
 }
+
+/** Recover the roof axes of a compact polygon whose mapped edges have extra
+ * nodes. The walls still follow the original, unsimplified outline. */
+export function compactRoofAxis(ring: readonly BuildingVertex[], orientation?: RoofOrientation, directionDegrees?: number):
+  { direction: number; span: number } | null {
+  if (ring.length<5 || ring.length>24) return null;
+  const [ox,,oz]=ring[0]!, points=ring.map(([x,,z])=>[x-ox,z-oz] as const);
+  const area=Math.abs(points.reduce((sum,[x,z],i)=> {
+    const [a,b]=points[(i+1)%points.length]!;
+    return sum+x*b-z*a;
+  },0))*.5;
+  const extent=(x:number,z:number):number=>{
+    const values=points.map(point=>point[0]*x+point[1]*z);
+    return Math.max(...values)-Math.min(...values);
+  };
+  let best: { x:number; z:number; length:number; span:number } | undefined;
+  for (const [i,[x,z]] of points.entries()) {
+    const [a,b]=points[(i+1)%points.length]!, dx=a-x, dz=b-z, size=Math.hypot(dx,dz);
+    if(size<1.4)continue;
+    const u=dx/size,v=dz/size, length=extent(u,v),span=extent(-v,u);
+    if(!best||length*span<best.length*best.span-1e-6)best={x:u,z:v,length,span};
+  }
+  if(!best||area<.88*best.length*best.span||Math.min(best.length,best.span)<3.15||
+    Math.max(best.length,best.span)>Math.min(best.length,best.span)*3.1)return null;
+  if(directionDegrees!==undefined){
+    const [dx,dz]=roofDownhill(directionDegrees);
+    return {direction:directionDegrees,span:extent(dx,dz)};
+  }
+  const across=(best.length<best.span)!==(orientation==='across');
+  const [x,z]=across ? [-best.z,best.x] : [best.x,best.z];
+  const span=across ? best.length : best.span;
+  const direction=(Math.atan2(-z,-x)*180/Math.PI+360)%360;
+  return {direction,span};
+}

@@ -16,7 +16,7 @@ import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import { BUILDING_LIMITS as L, BUILDING_VERSION, buildingPacketBytes, buildingSeed } from './model.js';
 import type { BuildingFootprint, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle } from './model.js';
-import { pitchedRoofFrame } from './roof.js';
+import { compactRoofAxis, pitchedRoofFrame } from './roof.js';
 
 export { syntheticBuildingFootprints } from './synthetic.js';
 export { buildingPacketBytes, validateBuildingPacket } from './model.js';
@@ -332,17 +332,22 @@ function floorCount(footprint: BuildingFootprint, seed: number): number {
 
 function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVertex[])[],
   footprintSpan: number, profile: BuildingProfile, seed: number, height: number,
-): { roofStyle: RoofStyle; height: number; roofHeight: number; roofAuthority: NonNullable<GeneratedBuilding['roofAuthority']> } {
+): { roofStyle: RoofStyle; height: number; roofHeight: number; roofDirectionDegrees?: number;
+     roofAuthority: NonNullable<GeneratedBuilding['roofAuthority']> } {
   const frame = pitchedRoofFrame(local[0]!,footprint.roofOrientation,footprint.roofDirectionDegrees);
-  const supportsRidges = frame && local.length === 1 && height >= 3.5;
+  const fitted = !frame && !footprint.roofSurveyed && local.length===1 && footprint.kind==='residential' && height<=11
+    ? compactRoofAxis(local[0]!,footprint.roofOrientation,footprint.roofDirectionDegrees) : null;
+  const supportsRidges = (frame||fitted) && local.length === 1 && height >= 3.5;
   const fallback = profile==='maghreb'||profile==='makkah'&&height<30 ? 'terrace' : profile === 'modern' || profile==='makkah' || !supportsRidges ? 'flat'
     : profile==='japanese' ? (seed%3===0?'gable':'hip')
     : profile === 'coastal' ? (seed % 5 ? 'terrace' : 'hip') : (seed % 4 ? 'gable' : 'hip');
   const requested = footprint.roofHint ?? fallback;
   const requiresFrame = requested === 'gable' || requested === 'hip' || requested === 'pyramid' || requested === 'mansard';
-  const unsupported = requiresFrame && !supportsRidges;
+  const surveyedPitch=footprint.roofSurveyed && footprint.roofDirectionDegrees!==undefined && (requested==='gable'||requested==='hip');
+  const fittedPitch=requested==='gable'||requested==='hip' ? fitted : null;
+  const unsupported = requiresFrame && !(frame && supportsRidges || fittedPitch && supportsRidges || surveyedPitch);
   const eaveHeight = footprint.heightMeters !== null && footprint.heightReference === 'eave';
-  const span = frame?.span ?? footprintSpan;
+  const span = frame?.span ?? fitted?.span ?? footprintSpan;
   const naturalRise = requested === 'terrace' ? 0.39 : Math.min(requested === 'mansard' ? 4 : 2.9,span * .25,height * .27);
   const roofHeight = requested === 'flat' ? 0 : Math.min(requested === 'terrace' ? 1.2 : 30,eaveHeight ? 350 - height : height - 1.8,
     Math.max(0,footprint.roofHeightMeters ?? naturalRise));
@@ -351,7 +356,9 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
     return { roofStyle: 'flat', height: wallHeight + roofHeight, roofHeight: 0,
       roofAuthority: footprint.roofHint ? 'simplified' : 'estimated' };
   }
-  return { roofStyle: requested, height: wallHeight, roofHeight, roofAuthority: footprint.roofHint ? 'tagged' : 'estimated' };
+  return { roofStyle: requested, height: wallHeight, roofHeight,
+    ...(fittedPitch ? {roofDirectionDegrees:fittedPitch.direction} : {}),
+    roofAuthority: footprint.roofSurveyed ? 'surveyed' : footprint.roofHint ? 'tagged' : 'estimated' };
 }
 
 /** Give inferred roofs a silhouette of their own while retaining the eaves

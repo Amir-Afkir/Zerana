@@ -1,0 +1,100 @@
+import { regionalMercator } from './contract.mjs';
+import { normalizeBuildingProperties } from '../buildings/properties.mjs';
+
+export const ROOF_SURVEY_CREDIT='<a href="https://geoservices.ign.fr/lidarhd">© IGN · LiDAR HD et BD TOPO</a>';
+const semoyAsset=new URL('./catalog/semoy-roofs.json',import.meta.url);
+const [west,north]=regionalMercator([1.943,47.937]);
+const [east,south]=regionalMercator([1.959,47.928]);
+
+export function coversSemoySurvey({z,x,y}) {
+  const scale=2**z;
+  return x/scale<=east && (x+1)/scale>=west && y/scale<=south && (y+1)/scale>=north;
+}
+
+function box(ring) {
+  return ring.reduce(([w,n,e,s],[x,y])=>[Math.min(w,x),Math.min(n,y),Math.max(e,x),Math.max(s,y)],
+    [Infinity,Infinity,-Infinity,-Infinity]);
+}
+
+function contains([x,y],ring) {
+  let inside=false;
+  for(let i=0,j=ring.length-1;i<ring.length;j=i++) {
+    const [a,b]=ring[i], [c,d]=ring[j];
+    if((b>y)!==(d>y) && x<(c-a)*(y-b)/(d-b)+a)inside=!inside;
+  }
+  return inside;
+}
+
+function inFootprint(point,rings) {
+  if(!contains(point,rings[0]))return false;
+  for(let i=1;i<rings.length;i++)if(contains(point,rings[i]))return false;
+  return true;
+}
+
+function agreement(rings,bounds,observation) {
+  const [a,b,c,d]=observation.bounds, [w,n,e,s]=bounds;
+  const width=Math.min(c,e)-Math.max(a,w), depth=Math.min(d,s)-Math.max(b,n);
+  const overlap=width*depth;
+  if(width<=0||depth<=0||overlap < .60*((c-a)*(d-b)+(e-w)*(s-n)-overlap))return 0;
+  const left=Math.min(a,w), top=Math.min(b,n);
+  const dx=(Math.max(c,e)-left)/7, dy=(Math.max(d,s)-top)/7;
+  let shared=0, union=0;
+  for(let i=0;i<7;i++)for(let j=0;j<7;j++){
+    const point=[left+(i+.5)*dx,top+(j+.5)*dy];
+    const one=inFootprint(point,rings), two=inFootprint(point,observation.rings);
+    shared+=Number(one&&two);
+    union+=Number(one||two);
+  }
+  return union>=12 ? shared/union : 0;
+}
+
+export function compileRoofSurvey(rows) {
+  return rows.map(([id,outline,roofHint,eave,roofHeightMeters,bearing,levels,roofMaterial,wallMaterial])=>{
+    const rings=outline.map(ring=>ring.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])));
+    const source=normalizeBuildingProperties({levels,roof_material:roofMaterial,facade_material:wallMaterial});
+    return {id,rings,bounds:box(rings[0]),source,roofHint,eave,roofHeightMeters,bearing};
+  });
+}
+
+export function applyRoofSurvey(tile,observations) {
+  if(!tile.buildings?.length)return tile;
+  const matches=new Map(), claims=new Map();
+  for(const building of tile.buildings){
+    const rings=[building.outer,...building.holes], bounds=box(rings[0]);
+    let best, first=0, second=0;
+    for(const survey of observations){
+      const score=agreement(rings,bounds,survey);
+      if(score>first){second=first;first=score;best=survey;}
+      else if(score>second)second=score;
+    }
+    if(!best||first<.67||second>=.55&&first-second<.15)continue;
+    matches.set(building,best);
+    claims.set(best.id,(claims.get(best.id)??0)+1);
+  }
+  let roofSurveyMatches=0;
+  const buildings=tile.buildings.map(building=>{
+    const match=matches.get(building);
+    if(!match||claims.get(match.id)!==1)return building;
+    const {source,roofHint,eave,roofHeightMeters,bearing}=match;
+    roofSurveyMatches++;
+    return {...building,
+      regionCode:building.regionCode??'FR-CVL',
+      ...(source.wallMaterial&&!building.wallMaterial?{wallMaterial:source.wallMaterial}:{}),
+      ...(source.roofMaterial&&!building.roofMaterial?{roofMaterial:source.roofMaterial}:{}),
+      ...(!building.roofHint?{
+        heightMeters:eave,heightReference:'eave',roofHint,roofHeightMeters,roofSurveyed:true,roofDirectionDegrees:bearing??undefined,
+        levels:building.levels??source.levels,
+      }:{}),
+    };
+  });
+  return {...tile,buildings,roofSurveyMatches};
+}
+
+let semoy;
+export async function enrichSemoyRoofs(tile) {
+  if(!tile.buildings?.length||!coversSemoySurvey(tile))return tile;
+  semoy??=fetch(semoyAsset,{signal:AbortSignal.timeout(2400)})
+    .then(response=>response.ok?response.json():[]).then(compileRoofSurvey).catch(()=>[]);
+  const observations=await semoy;
+  return observations.length ? applyRoofSurvey(tile,observations) : tile;
+}

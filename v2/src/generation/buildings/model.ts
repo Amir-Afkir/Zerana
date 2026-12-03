@@ -58,6 +58,7 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly levels: number | null;
   readonly roofHint?: RoofStyle;
   readonly roofHeightMeters?: number;
+  readonly roofSurveyed?: true;
   readonly entryEdge?: number;
 }
 
@@ -75,7 +76,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly kind: BuildingKind;
   readonly profile: BuildingProfile;
   readonly roofStyle: RoofStyle;
-  readonly roofAuthority?: 'tagged' | 'estimated' | 'simplified';
+  readonly roofAuthority?: 'tagged' | 'estimated' | 'surveyed' | 'simplified';
   readonly wallColor: number;
   readonly roofColor: number;
   readonly trimColor: number;
@@ -163,7 +164,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       !buildingProfiles.includes(b.profile)||
       !['gable','hip','flat','terrace','shed','pyramid','mansard'].includes(b.roofStyle)||
       !['mapped','levels','estimated'].includes(b.heightAuthority)||
-      (b.roofAuthority!==undefined&&!['tagged','estimated','simplified'].includes(b.roofAuthority))||
+      (b.roofAuthority!==undefined&&!['tagged','estimated','surveyed','simplified'].includes(b.roofAuthority))||
       (b.roofOrientation!==undefined&&!['along','across'].includes(b.roofOrientation))||
       (b.roofDirectionDegrees!==undefined&&(!Number.isFinite(b.roofDirectionDegrees)||b.roofDirectionDegrees<0||b.roofDirectionDegrees>=360))||
       (b.use!==undefined&&!Object.hasOwn(BUILDING_USE_COLORS,b.use))||

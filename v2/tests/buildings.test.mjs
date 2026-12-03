@@ -4,10 +4,10 @@ import { geodeticDegrees } from '../dist/geo/geodetic.js';
 import { cellId, MercatorCellScheme } from '../dist/geo/mercator-cell-scheme.js';
 import { projectMercator } from '../dist/geo/mercator.js';
 import { degrees, meters } from '../dist/geo/units.js';
-import { buildBuildingPacket, buildingPacketBytes, validateBuildingPacket } from '../dist/generation/buildings/generator.js';
+import { buildBuildingPacket, buildingPacketBytes, buildingVisualStyle, validateBuildingPacket } from '../dist/generation/buildings/generator.js';
 import { BUILDING_LIMITS, fitBuildingPacket } from '../dist/generation/buildings/model.js';
 import { LANDMARKS, MAKKAH_CLOCK_SITE, MAKKAH_HARAM_SITE } from '../dist/generation/landmarks/catalog.js';
-import { pitchedRoofFrame } from '../dist/generation/buildings/roof.js';
+import { compactRoofAxis, pitchedRoofFrame } from '../dist/generation/buildings/roof.js';
 import { DISTRICT_GRID, syntheticBuildingFootprints, syntheticDistrictRoadLines, syntheticDistrictStreetStart } from '../dist/generation/buildings/synthetic.js';
 import { buildTerrainCell } from '../dist/generation/terrain/terrain-builder.js';
 import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
@@ -297,6 +297,21 @@ test('roof ridge follows documented long edge, across hint or downhill axis',()=
   assert.equal(pitchedRoofFrame(flat,'across').ridgeLength,8);
   assert.equal(pitchedRoofFrame(flat,undefined,90).ridgeLength,8);
   assert.equal(pitchedRoofFrame([...flat].reverse(),undefined,180).ridgeLength,12);
+});
+
+test('a compact mapped outline with extra nodes can carry a ridge, while a deep wing stays ambiguous',()=>{
+  const detailed=[[0,0,0],[6,0,0],[12,0,0],[12,0,7],[10,0,8],[0,0,8]];
+  const layout=compactRoofAxis(detailed);
+  assert.ok(layout);
+  assert.ok(Math.abs(layout.span-8)<.01);
+  assert.ok(Math.abs(compactRoofAxis(detailed,'across').span-12)<.01);
+  const footprint={id:'compact',sourceKey:'mapbox-fixture',kind:'residential',regionCode:'FR-CVL',heightMeters:6,levels:1};
+  const style=buildingVisualStyle(footprint,[.505,.347],[detailed],0,0,8);
+  assert.ok(['gable','hip'].includes(style.roofStyle));
+  assert.equal(style.roofDirectionDegrees,layout.direction);
+  assert.equal(style.height+style.roofHeight,6);
+  const wing=[[0,0,0],[12,0,0],[12,0,4],[4,0,4],[4,0,12],[0,0,12]];
+  assert.equal(compactRoofAxis(wing),null);
 });
 
 test('the same house responds to the local region and keeps surveyed materials', () => {

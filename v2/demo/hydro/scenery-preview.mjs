@@ -12,6 +12,7 @@ import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/gen
 import { buildBuildingPacket, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
 import { BUILDING_LIMITS, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
+import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
 import { DISTRICT_GRID, syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 import { metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
@@ -309,6 +310,13 @@ function waterLayer(frame, profile) {
 
 function roofFaces(builder, frame, rings, ground, top, style, owner) {
   const roofColor = colorsOf(style.roofColor);
+  const survey=fittedRoofFaces({...style,outer:ground[0],holes:ground.slice(1)},top);
+  if(survey){
+    for(const panel of survey.surface)builder.face(panel,panel.map(()=>owner),roofColor,true);
+    const wall=colorsOf(style.wallColor);
+    for(const face of survey.walls)builder.face(face,face.map(()=>owner),wall);
+    return;
+  }
   const roof = style.roofHeight > .1 && pitchedRoofFrame(ground[0],style.roofOrientation,style.roofDirectionDegrees);
   if (roof && ['gable','hip','mansard','pyramid'].includes(style.roofStyle) && ground.length === 1) {
     const corners = roof.points.map(point => rings[0][ground[0].indexOf(point)]);

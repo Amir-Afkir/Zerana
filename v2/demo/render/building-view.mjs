@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import earcut from 'earcut';
 import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame, roofDownhill } from '../../src/generation/buildings/roof.ts';
+import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
 import { doorKey, entryRamp, facadeDoorBand, facadeLevels, facadeWindowBand, planInterior, portalDimensions, validDoorKey } from '../buildings/portal-plan.mjs';
 import { districtGarden } from './district-frontage.mjs';
 
@@ -844,6 +845,14 @@ function shedElevation(building, top, outer) {
 }
 
 function buildRoof(data, building, top, palette) {
+  const survey=fittedRoofFaces(building,top);
+  if(survey){
+    data.setRoofAxis([0,0,0],survey.axis);
+    for(const panel of survey.surface)for(let i=1;i+1<panel.length;i++)
+      data.top(panel[0],panel[i],panel[i+1],palette.roof,palette.roofFinish);
+    for(const face of survey.walls)data.polygon(face,palette.wall,palette.wallFinish);
+    return;
+  }
   if (buildPitchedRoof(data, building, top, palette)) return;
   const { outer, holes, roofStyle, roofHeight } = building;
   data.setRoofAxis(outer[0], outer[1]);
