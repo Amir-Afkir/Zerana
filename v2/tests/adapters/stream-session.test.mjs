@@ -345,10 +345,12 @@ test('scenery can arrive after terrain and while another ticket owns the same sl
   const seen = [], signal = new AbortController().signal;
   const send = data => worker.onmessage({data});
   try {
+    assert.equal(pool.sceneryPending, false);
     const terrain = pool.run(first, {}, signal, preview => seen.push(preview));
     send({kind:'result',ticket:first,sceneryPending:true});
     assert.equal((await terrain).ticket, first);
     assert.equal(pool.available, 1);
+    assert.equal(pool.sceneryPending, true);
 
     const next = pool.run(second, {}, signal, () => assert.fail('misrouted preview'));
     const firstSlice = {kind:'scenery',ticket:first,scenery:[{sector:1}],tiles:[],sceneryDone:false};
@@ -356,10 +358,12 @@ test('scenery can arrive after terrain and while another ticket owns the same sl
     send(firstSlice);
     send({kind:'result',ticket:second});
     assert.equal((await next).ticket, second);
+    assert.equal(pool.sceneryPending, true);
     send(lastSlice);
     send(lastSlice);
     assert.deepEqual(seen, [firstSlice,lastSlice]);
     assert.equal(pool.lateResults, 0);
+    assert.equal(pool.sceneryPending, false);
   } finally { pool.dispose(); }
 });
 

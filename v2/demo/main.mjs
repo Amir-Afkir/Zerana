@@ -70,6 +70,7 @@ let districtScenery=null;
 const pendingScenery=new Map();
 const pendingRelief=new Map();
 const MAX_PENDING_SCENERY=16;
+const SCENERY_VISIBLE_SECTORS=4;
 let mapCameraMoved=false,horizonDirty=false,landmarksDirty=false,nextHorizonInstall=0;
 let metricsPending=false,nextMetrics=0,seamCache=null;
 function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error);}
@@ -110,7 +111,8 @@ function syncHorizonCoverage(){
     horizon.setSceneryLighting?.(view.atmosphereLighting);
     horizon.sync(view.world,ready.cover,visible.map(cell=>cell.packet),ready);
     window.__ZERANA_SCENERY_DEBUG__=horizon.scenerySnapshot();
-    atmosphere?.setSceneryVisible(!view.photoReference&&(districtScenery?.present??window.__ZERANA_SCENERY_DEBUG__.sectors>=4));
+    atmosphere?.setSceneryVisible(!view.photoReference&&
+      (districtScenery?.present??horizon.scenery.size>=SCENERY_VISIBLE_SECTORS));
   }catch{/* The playable surfaces have already been committed independently. */}
 }
 function queueScenery(target,scenery,limit=MAX_PENDING_SCENERY){
@@ -912,7 +914,12 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
           settledFrames=0;
           reason='checkpoint-reseated';
         }
-        if(!reason&&districtScenery&&!districtScenery.ready&&!districtScenery.failed.size){
+        const districtPending=districtScenery&&!districtScenery.ready&&!districtScenery.failed.size;
+        // Let the first terrain, water and canopy shaders draw under the
+        // loading screen when the real scenery is already being prepared.
+        const realSceneryPending=streamSession.config?.sceneryPreview&&horizon&&!view.photoReference&&
+          horizon.scenery.size<SCENERY_VISIBLE_SECTORS&&(pendingScenery.size||streamSession.pool?.sceneryPending);
+        if(!reason&&(districtPending||realSceneryPending)){
           sceneryDeadline??=performance.now()+1600;
           if(performance.now()<sceneryDeadline)reason='distant-district';
         }
