@@ -325,7 +325,7 @@ export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket):
       p.colors.some(v => v < 0 || v > 1) ||
       !Array.isArray(p.sourceTiles) || p.sourceTiles.length > 16 || p.sourceTiles.some(s => typeof s !== 'string' || s.length > 128) ||
       ![p.positions, p.normals, p.colors, p.uvs, p.paintCoordinates].every(a => a.every(Number.isFinite)) ||
-      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.stoneWall)) ||
+      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.compactedTrail)) ||
       p.uvs.some(v => v < -1e-7 || v > 1 + 1e-7) || roadSurfaceBytes(p) > ROAD_SURFACE_LIMITS.maxBytes)
     throw new Error('ROAD_SURFACE_PACKET_CONTRACT');
   // The collider is a subsequence of the visible triangles, never a second mesh.

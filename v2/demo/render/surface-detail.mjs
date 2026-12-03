@@ -57,7 +57,7 @@ const COVER_FUNCTIONS = /* glsl */`
 
   int zeranaCoverCode(vec4 texel) { return int(floor(texel.a*255.+.5)); }
   float zeranaCoverId(vec4 texel) { return float(zeranaCoverCode(texel)&${COVER_ID_MASK}); }
-  float zeranaSandMoisture(vec4 texel) {
+  float zeranaShoreMoisture(vec4 texel) {
     return float((zeranaCoverCode(texel)>>${LAND_COVER_TEXEL.moistureShift})&${LAND_COVER_TEXEL.maxMoisture})/${LAND_COVER_TEXEL.maxMoisture}.;
   }
   bool zeranaHardEdge(float id) {
@@ -71,7 +71,7 @@ const COVER_FUNCTIONS = /* glsl */`
     vec4 closest=texelFetch(zeranaCover,lower+ivec2(step(vec2(.5),portion)),0);
     coverId=zeranaCoverId(closest);
     influence=1.;
-    moisture=zeranaSandMoisture(closest);
+    moisture=zeranaShoreMoisture(closest);
     if ((zeranaCoverCode(closest)&${COVER_EDGE_BIT})==0) return closest.rgb;
 
     vec4 sw=texelFetch(zeranaCover,lower,0), se=texelFetch(zeranaCover,lower+ivec2(1,0),0);
@@ -84,7 +84,7 @@ const COVER_FUNCTIONS = /* glsl */`
     portion+=.98*(grain-.5)*portion*(1.-portion)*detail;
     coverId=portion.y<.5?(portion.x<.5?labels.x:labels.y):(portion.x<.5?labels.z:labels.w);
     vec4 weights=vec4((1.-portion.x)*(1.-portion.y),portion.x*(1.-portion.y),(1.-portion.x)*portion.y,portion.x*portion.y);
-    moisture=dot(weights,vec4(zeranaSandMoisture(sw),zeranaSandMoisture(se),zeranaSandMoisture(nw),zeranaSandMoisture(ne)));
+    moisture=dot(weights,vec4(zeranaShoreMoisture(sw),zeranaShoreMoisture(se),zeranaShoreMoisture(nw),zeranaShoreMoisture(ne)));
     float support=dot(weights,vec4(equal(labels,vec4(coverId))));
     // Fade the single material scan through the colour transition. The two
     // sides meet at the same finish even at three-material corners.
@@ -182,6 +182,11 @@ const COVER_GROUND = /* glsl */`
     tint = vec3(1.0);
     relief = .0;
   }
+  if(coverId==${id('GRASS')}||coverId==${id('SCRUB')}||coverId==${id('DIRT')}||coverId==${id('GRAVEL')}||coverId==${id('WETLAND')}){
+    float dampGround=coverMoisture*(.55+.45*smoothstep(.26,.65,zeranaDetail.r));
+    tint*=1.-.19*dampGround;
+    coverRoughness=mix(coverRoughness,.76,dampGround*.72);
+  }
   diffuseColor.rgb *= mix(vec3(1.0), tint, closeDetail*coverInfluence);
   diffuseColor.rgb *= mix(1.,.84+.24*zeranaDetail.g+.08*zeranaDetail.r,closeDetail*(1.-coverInfluence));
   coverRoughness=mix(.95,coverRoughness,coverInfluence);
@@ -207,7 +212,13 @@ const ROAD = district => /* glsl */`
   float antialias = clamp(fwidth(vZeranaRoad.y), .001, .08);
   float alongAA = fwidth(vZeranaRoad.x);
   float paintRange = 1.0 - smoothstep(80.0, 160.0, distanceMeters);
-  if (stoneWall) {
+  if (compactedTrail) {
+    float edge=.85+.15*smoothstep(.2,.8,.68*zeranaDetail.r+.32*zeranaDetail.g);
+    if(across>mix(1.,edge,1.-smoothstep(20.,48.,distanceMeters)))discard;
+    float verge=smoothstep(.53,1.,across);
+    float use=smoothstep(.31,.70,.65*zeranaDetail.r+.35*zeranaDetail.g);
+    diffuseColor.rgb*=mix(vec3(.86+.20*use),vec3(.62,.67,.47),verge*.55);
+  } else if (stoneWall) {
     float dampStone=1.-smoothstep(.20+.08*zeranaDetail.r,.63+.12*zeranaDetail.g,vZeranaRoad.y);
     diffuseColor.rgb*=mix(vec3(1.),vec3(.67,.69,.59),dampStone)*mix(.91,1.08,zeranaDetail.g);
   } else if (mode == ${ROAD_MATERIAL_MODE.steppingStones}.) {
@@ -270,7 +281,8 @@ const ROAD = district => /* glsl */`
 
 const ROAD_CLASSIFICATION = district => /* glsl */`
   float mode = floor(vZeranaRoad.z+.5);
-  bool earth = mode==${ROAD_MATERIAL_MODE.earth}.;
+  bool compactedTrail = mode==${ROAD_MATERIAL_MODE.compactedTrail}.;
+  bool earth = mode==${ROAD_MATERIAL_MODE.earth}. || compactedTrail;
   bool stoneWall = mode==${ROAD_MATERIAL_MODE.stoneWall}.;
   // Mode zero also carries the structure-only bridge faces.
   bool concrete = mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}. || mode==${ROAD_MATERIAL_MODE.steppingStones}.

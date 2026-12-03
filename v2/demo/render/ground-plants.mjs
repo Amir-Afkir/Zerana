@@ -57,13 +57,15 @@ export function groundPlantMaterial(windTime) {
       mat2 turn=mat2(cos(spin),sin(spin),-sin(spin),cos(spin));
       float variation=fract(seed*13.7);
       float tall=step(.73,seed);
-      float height=type==0. ? mix(.07,.27,variation)*(.73+.49*tall) : mix(.15,.38,variation);
+      bool sedge=type>2.5;
+      float height=sedge ? mix(.22,.62,variation) : type==0. ? mix(.07,.27,variation)*(.73+.49*tall) : mix(.15,.38,variation);
       float spread=mix(.79,1.40,variation)*(type==1. ? 1.26 : 1.);
       vec2 bend=vec2(1.,.51)*(.016+.018*tall)*sin(groundPlantClock*1.9+spin+groundPlant.x*.37);
       vec2 onGround=turn*position.xz*spread+bend*position.y*position.y;
       vec3 transformed=groundPlant.xyz+vec3(onGround.x,position.y*height,onGround.y)*fade;
       vec3 tip=mix(vec3(.201,.240,.084),vec3(.298,.275,.109),smoothstep(.76,.99,seed));
       tip=mix(tip,vec3(.123,.172,.051),step(1.5,type)*.62);
+      if(sedge)tip=mix(vec3(.111,.162,.062),vec3(.246,.219,.113),smoothstep(.54,.91,seed));
       vGroundPlantColor=mix(vec3(.068,.086,.031),tip,clamp(position.y+.20,0.,1.));
     `);
     shader.fragmentShader=/* glsl */`
@@ -96,7 +98,7 @@ export function buildGroundPlants(cell,bundle,building,base,material) {
   geometry.setAttribute('groundPlant',new THREE.InstancedBufferAttribute(plots,4));
   const bounds=new THREE.Box3(), root=new THREE.Vector3();
   for (let i=0;i<plots.length;i+=4) bounds.expandByPoint(root.fromArray(plots,i));
-  bounds.expandByScalar(.48);
+  bounds.expandByScalar(.65);
   geometry.boundingBox=bounds;
   geometry.boundingSphere=bounds.getBoundingSphere(new THREE.Sphere());
   const mesh=new THREE.Mesh(geometry,material);

@@ -9,6 +9,7 @@ import { MAX_MVT_BYTES } from './mvt-roads.mjs';
 import { decodeVectorSnapshot } from '../environment/vector-snapshot.mjs';
 import { syntheticDistrictRoadLines } from '../../src/generation/buildings/synthetic.ts';
 import { applyRoofSurvey,loadRoofSurvey,ROOF_SURVEY_CREDIT } from '../regional/roof-survey.mjs';
+import { applyLoireTrailSurvey, LOIRE_TRAIL_CREDIT } from '../regional/trail-survey.mjs';
 
 export const ROAD_HTTP_LIMIT=32;
 const TILESET='mapbox.mapbox-streets-v8';
@@ -105,7 +106,8 @@ export class RoadSource {
             const bytes=await request(`${TILESET}/${key}.vector.pbf`);
             encoded={bytes,digest:await sha(bytes)};
           }
-          tile=decodeVectorSnapshot(encoded.bytes,id,{providerId:TILESET,version:this.metadata.version,digest:encoded.digest},includeBuildings);
+          tile=applyLoireTrailSurvey(decodeVectorSnapshot(encoded.bytes,id,{providerId:TILESET,
+            version:this.metadata.version,digest:encoded.digest},includeBuildings));
           if(tile.buildings?.length&&roofs.has(key)){
             const {observations,revision}=await roofs.get(key);
             tile=applyRoofSurvey(tile,observations,revision);
@@ -132,7 +134,8 @@ export class RoadSource {
         }
       }
       if(owners)tiles.sort((a,b)=>tileKey(a).localeCompare(tileKey(b)));
-      const attribution=tiles.some(tile=>tile.roofSurveyRevision) ? `${this.metadata.attribution} · ${ROOF_SURVEY_CREDIT}` : this.metadata.attribution;
+      const attribution=[this.metadata.attribution,...(tiles.some(tile=>tile.roofSurveyRevision)?[ROOF_SURVEY_CREDIT]:[]),
+        ...(tiles.some(tile=>tile.trailSurveyRevision)?[LOIRE_TRAIL_CREDIT]:[])].join(' · ');
       return {tiles,attribution,attempts,sourceZoom:z,cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){error.attempts=attempts;throw error;}
   }

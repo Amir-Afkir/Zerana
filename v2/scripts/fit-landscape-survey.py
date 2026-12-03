@@ -180,15 +180,15 @@ def parcel_hedges(parcels, buildings, known_axes, height, vegetation, cover, fra
                coordinates,tall,radius]
 
 
-def crowns(mask, heights, pines, affine, to_lon_lat, shrub):
+def crowns(mask, heights, pines, affine, to_lon_lat, shrub, bank=False):
     components, _ = ndimage.label(mask, structure=np.ones((3,3),dtype=np.uint8))
     smooth = ndimage.gaussian_filter(np.where(mask,heights,0),1) / np.maximum(.25,ndimage.gaussian_filter(mask.astype(np.float32),1))
-    peaks = mask & (smooth == ndimage.maximum_filter(smooth, size=7 if shrub else 11))
+    peaks = mask & (smooth == ndimage.maximum_filter(smooth, size=5 if bank else 7 if shrub else 11))
     for component,window in enumerate(ndimage.find_objects(components),1):
         if window is None:
             continue
         rows,cols = np.nonzero(components[window] == component)
-        if rows.size < (8 if shrub else 12):
+        if rows.size < (3 if bank else 8 if shrub else 12):
             continue
         points = np.column_stack((rows+window[0].start, cols+window[1].start))
         positions = points[peaks[points[:,0],points[:,1]]]
@@ -198,13 +198,13 @@ def crowns(mask, heights, pines, affine, to_lon_lat, shrub):
         seeds = []
         for seed in ranked:
             height = smooth[tuple(seed)]
-            distance = (2.65 if shrub else np.clip(1.75+.3*height,3.8,8.5)) / affine.a
+            distance = (2.1 if bank else 2.65 if shrub else np.clip(1.75+.3*height,3.8,8.5)) / affine.a
             if all(np.dot(seed-other,seed-other) >= distance*distance for other in seeds):
                 seeds.append(seed)
         membership = cKDTree(seeds).query(points)[1]
         for i,peak in enumerate(seeds):
             patch = points[membership==i]
-            if len(patch) < (7 if shrub else 10):
+            if len(patch) < (3 if bank else 7 if shrub else 10):
                 continue
             pr,pc = patch.T
             height = float(np.quantile(heights[pr,pc],.92))
@@ -217,7 +217,7 @@ def crowns(mask, heights, pines, affine, to_lon_lat, shrub):
             row,col = peak
             x,y = affine * (col+.5,row+.5)
             lon,lat = to_lon_lat(x,y)
-            species = 2 if shrub else 1 if np.mean(pines[pr,pc]) > .58 else 0
+            species = 4 if bank else 2 if shrub else 1 if np.mean(pines[pr,pc]) > .58 else 0
             yield [round(lon*1e6),round(lat*1e6),round(height,2),round(radius,2),species]
 
 
@@ -246,18 +246,19 @@ def mercator_grid(ground, seen, dataset):
 def thin_crowns(plants):
     # Lower clumps are represented once at the scale of the shrub model.
     # Prefer the largest observed volume among detections of the same clump.
-    ordered = sorted(plants,key=lambda p:(p[4]==2,-p[3]*p[3]*p[2],p[0],p[1]))
+    ordered = sorted(plants,key=lambda p:(p[4] in (2,4),-p[3]*p[3]*p[2],p[0],p[1]))
     bins = {}
     kept = []
     for plant in ordered:
         lon,lat,height,radius,kind = plant
         x,y = lon*.1112*math.cos(math.radians(lat/1e6)),lat*.1112
         ix,iy = math.floor(x/4),math.floor(y/4)
-        separation = 3.2 if kind==2 else min(2.35,.9+radius*.48)
+        low_canopy = kind in (2,4)
+        separation = 2.15 if kind==4 else 3.2 if low_canopy else min(2.35,.9+radius*.48)
         neighbours = [item for dx in [-1,0,1] for dy in [-1,0,1] for item in bins.get((ix+dx,iy+dy),[])]
-        if any((u-x)**2+(v-y)**2 < (separation if shrub==(kind==2) else 1.25)**2 for u,v,shrub in neighbours):
+        if any((u-x)**2+(v-y)**2 < (separation if shrub==low_canopy else 1.25)**2 for u,v,shrub in neighbours):
             continue
-        bins.setdefault((ix,iy),[]).append((x,y,kind==2))
+        bins.setdefault((ix,iy),[]).append((x,y,low_canopy))
         kept.append(plant)
     return sorted(kept)
 
@@ -295,6 +296,12 @@ def main():
         if args.river_orthophoto:
             sand,floodplain=river_surfaces(args.river_orthophoto,cover_labels,above,below,surface.res[0])
             ground[sand]=CLASSES.index('SAND')
+            # Inspect the low canopy along the existing floodplain at finer
+            # spacing than garden shrubs. An identified pavement or channel
+            # remains clear even when a crown casts a LiDAR return over it.
+            river_shrubs=floodplain & green & (height>=.58) & (height<3) & ~sand & np.isin(cover_labels,(8,9,10,11,15,255))
+            ground[river_shrubs & (ground==CLASSES.index('GRASS'))]=CLASSES.index('SCRUB')
+            shrub_mask &= ~river_shrubs
         west,south,east,north = lambert.transform_bounds(*surface.bounds,direction='INVERSE')
         hedges = list(hedgerows(args.hedges,box(west,south,east,north)))
         axes = [shape({'type':'LineString','coordinates':[(x/1e6,y/1e6) for x,y in coordinates]}) for _,coordinates,_,_ in hedges]
@@ -306,6 +313,8 @@ def main():
         plants.extend(plant for plant in crowns(shrub_mask,height,pines,surface.transform,latlon,True)
                       if not contains_xy(protected,*lambert.transform(plant[0]/1e6,plant[1]/1e6)))
         if args.river_orthophoto:
+            plants.extend(plant for plant in crowns(river_shrubs,height,pines,surface.transform,latlon,True,bank=True)
+                          if not contains_xy(protected,*lambert.transform(plant[0]/1e6,plant[1]/1e6)))
             inverse=~surface.transform
             for plant in plants:
                 col,row=inverse*lambert.transform(plant[0]/1e6,plant[1]/1e6)

@@ -17,7 +17,7 @@ const surveys=[
     credit:semoyCredit,covers:coversSemoySurvey},
   {asset:new URL('./catalog/pasteur-landscape.json',import.meta.url),revision:'ign-pasteur-landscape-v1',
     credit:lidarCredit,covers:coversRectangle([1.90968,47.90864],[1.91297,47.90571])},
-  {asset:new URL('./catalog/loire-landscape.json',import.meta.url),revision:'ign-loire-orleans-landscape-v1',
+  {asset:new URL('./catalog/loire-landscape.json',import.meta.url),revision:'ign-loire-orleans-landscape-v2',
     credit:loireCredit,covers:coversRectangle([1.9000,47.89885],[1.9142,47.89360])},
 ];
 const loads=new Map();
@@ -51,7 +51,7 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
   for(let i=0;i<plantData.byteLength;i+=8){
     const lon=plantOrigin[0]+plantData.getUint16(i,true),lat=plantOrigin[1]+plantData.getUint16(i+2,true);
     const heightMeters=plantData.getUint16(i+4,true)/10,radiusMeters=plantData.getUint8(i+6)/20;
-    const variant=['street','conifer','scrub','woodland'][plantData.getUint8(i+7)]??'street';
+    const variant=['street','conifer','scrub','woodland','scrub'][plantData.getUint8(i+7)]??'street';
     crowns.push({id:`ign-crown/${lon}/${lat}`,kind:'tree',coordinates:[regionalMercator([lon/1e6,lat/1e6])],
       heightMeters,radiusMeters,variant,surveyed:true});
   }

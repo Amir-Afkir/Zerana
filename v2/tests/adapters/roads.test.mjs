@@ -6,6 +6,9 @@ import {decodeRoadMvt,MAX_MVT_BYTES} from '../../demo/roads/mvt-roads.mjs';
 import {RoadSource,planRoadTiles,parseRoadMetadata} from '../../demo/roads/road-source.mjs';
 import {buildRoadGraph} from '../../src/generation/roads/kernel.ts';
 import {WeightedLru} from '../../src/streaming/weighted-lru.ts';
+import {applyLoireTrailSurvey} from '../../demo/regional/trail-survey.mjs';
+import {regionalMercator} from '../../demo/regional/contract.mjs';
+import {resolveRoadSurfaceStyle, ROAD_MATERIAL_MODE} from '../../src/generation/roads/surface-style.ts';
 const id={z:16,x:32768,y:32768};
 const meta={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
 const cells=[{scheme:'web-mercator',level:17,x:65536,y:65536}];
@@ -31,6 +34,22 @@ test('MVT ID zero, changed ID, and unsafe integer ID do not determine road ident
  assert.deepEqual(gs.map(g=>g.edges[0].key),Array(3).fill(gs[0].edges[0].key));
 });
 test('actual layer extent is used; never assumes 4096',()=>{assert.equal(decodeRoadMvt(encode({extent:8192}),id,meta).extent,8192);});
+
+test('the surveyed Loire sentier refines a streamed footpath and keeps crossing or paved lines unchanged',()=>{
+ const riverside={z:16,x:33115,y:22809},n=2**16;
+ const point=coordinate=>regionalMercator(coordinate).map((value,axis)=>Math.round((value*n-(axis?riverside.y:riverside.x))*4096));
+ const trail=[[1.90656558,47.89496334],[1.90689681,47.89499612],[1.90693022,47.89499823]].map(point);
+ const spur=[trail[0],point([1.90656558,47.89480])];
+ const fixture=decodeRoadMvt(encode({lines:[trail,spur],extra:{class:'path',type:'footway',surface:'unknown'}}),riverside,meta);
+ const result=applyLoireTrailSurvey(fixture);
+ assert.deepEqual(result.features.map(feature=>feature.lines),[[spur],[trail]]);
+ assert.equal(result.features[0].attributes.pedestrianFinish,undefined);
+ const style=resolveRoadSurfaceStyle(result.features[1].attributes);
+ assert.equal(style.widthMeters,1.15);
+ assert.equal(style.paintMode,ROAD_MATERIAL_MODE.compactedTrail);
+ const paved=decodeRoadMvt(encode({lines:[trail],extra:{class:'path',type:'footway',surface:'paved'}}),riverside,meta);
+ assert.equal(applyLoireTrailSurvey(paved),paved);
+});
 test('empty tile and absent road layer are valid empty datasets',()=>{
  assert.equal(decodeRoadMvt(new Uint8Array(),id,meta).features.length,0);
  assert.equal(decodeRoadMvt(encode({layer:'water'}),id,meta).features.length,0);

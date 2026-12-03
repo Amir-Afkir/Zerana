@@ -77,7 +77,7 @@ for(const [roadClass,mode] of [['primary',2],['street',0]])test(`${roadClass} us
  assert.ok(west.some(([along,across])=>along>1&&Math.abs(across)>.9));
  for(const [along,across] of west)assert.ok(east.some(p=>Math.abs(p[0]-along)<.001&&Math.abs(p[1]-across)<.001));
  const t=terrain();
- assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(ROAD_MATERIAL_MODE.stoneWall+1)},t),/CONTRACT/);
+ assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(ROAD_MATERIAL_MODE.compactedTrail+1)},t),/CONTRACT/);
 });
 for(const [name,lines] of [
  ['right turn',[[[300,900],[1000,900],[1000,1600]]]],

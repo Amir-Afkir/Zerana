@@ -10,7 +10,7 @@ import type { EnvironmentCell } from './kernel.js';
 import type { SurfaceCover } from './model.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v8';
+export const LAND_COVER_VERSION = 'land-cover-materials-v9';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,
@@ -20,6 +20,7 @@ const MAX_INTERSECTIONS = 65536;
 const MAX_SHORE_CHECKS = 65536;
 const DAMP_SAND_METERS = 2;
 const SAND_MOISTURE_REACH_METERS = 4;
+const RIVER_MOISTURE_REACH_METERS = 3.4;
 const DAMP_SAND_BIT = 4;
 export const LAND_COVER_TEXEL = Object.freeze({surfaceMask:31,moistureShift:5,maxMoisture:3,sampleMask:127,opaque:255});
 const COLORS = [
@@ -37,7 +38,7 @@ export interface LandCoverTexture {
   readonly cellKey: string;
   readonly size: typeof LAND_COVER_SIZE;
   /** RGB ground colour. Alpha 255 inherits materialIds; otherwise bits 0–4
-   * select the visible ground and bits 5–6 give its sand moisture. */
+   * select the visible ground and bits 5–6 give its near-shore moisture. */
   readonly rgba: Uint8Array;
   /** Semantic cover used for exclusion, placement and water occupancy. */
   readonly materialIds: Uint8Array;
@@ -61,9 +62,13 @@ function outerArea({rings}: LandCoverArea): number {
   },0));
 }
 
+const riverBankGround = (material: number): boolean => material===LAND_SURFACE_IDS.GRASS || material===LAND_SURFACE_IDS.SCRUB ||
+  material===LAND_SURFACE_IDS.GRAVEL || material===LAND_SURFACE_IDS.DIRT || material===LAND_SURFACE_IDS.WETLAND;
+const sandGround = (material: number): boolean => material===LAND_SURFACE_IDS.SAND || material===LAND_SURFACE_IDS.BEACH;
+
 /** Evaluate moisture and coastal sand from the shared bank geometry, including
  * just outside the cell. Skip source-ownership edges along the water. */
-function sandMoisture(classes: Uint8Array, id: WorldCellId, water: readonly HydroFootprint[]): Uint8Array {
+function shoreMoisture(classes: Uint8Array, id: WorldCellId, water: readonly HydroFootprint[]): Uint8Array {
   const size=LAND_COVER_SIZE, scale=2**id.level, center=(id.x+.5)/scale;
   const moisture=new Uint8Array(size*size);
   const metric=metricFactors((id.y+.5)/scale);
@@ -71,6 +76,7 @@ function sandMoisture(classes: Uint8Array, id: WorldCellId, water: readonly Hydr
   let checks=0;
   for (const {rings,core,kind} of water) {
     const coast=kind==='COASTAL_OPEN_WATER';
+    const river=kind==='FLOWING_WATER';
     const reach=coast?12:SAND_MOISTURE_REACH_METERS;
     const marginX=reach/mx,marginY=reach/my,reachSquared=reach*reach;
     const shift=Math.round(center-(core[0]+core[2])/2);
@@ -88,15 +94,17 @@ function sandMoisture(classes: Uint8Array, id: WorldCellId, water: readonly Hydr
       for (let row=y0;row<y1;row++) for (let col=x0;col<x1;col++) {
         if (++checks>MAX_SHORE_CHECKS) return moisture;
         const at=(size-1-row)*size+col;
-        if (classes[at]!==LAND_SURFACE_IDS.SAND && classes[at]!==LAND_SURFACE_IDS.BEACH) continue;
+        const sand=sandGround(classes[at]!);
+        if (!sand && !(river&&riverBankGround(classes[at]!))) continue;
         const x=(col+.5-ax)*mx,y=(row+.5-ay)*my;
         const t=Math.min(1,Math.max(0,(x*dx+y*dy)/lengthSquared));
         const d2=(x-t*dx)**2+(y-t*dy)**2;
         if(d2>=reachSquared)continue;
         if(coast)classes[at]=LAND_SURFACE_IDS.BEACH;
-        if(d2>=SAND_MOISTURE_REACH_METERS**2)continue;
-        const damp=d2<DAMP_SAND_METERS**2 ? DAMP_SAND_BIT : 0;
-        const strength=Math.round(LAND_COVER_TEXEL.maxMoisture*(1-Math.sqrt(d2)/SAND_MOISTURE_REACH_METERS));
+        const dampReach=sand?SAND_MOISTURE_REACH_METERS:RIVER_MOISTURE_REACH_METERS;
+        if(d2>=dampReach**2)continue;
+        const damp=sand&&d2<DAMP_SAND_METERS**2 ? DAMP_SAND_BIT : 0;
+        const strength=Math.round(LAND_COVER_TEXEL.maxMoisture*(1-Math.sqrt(d2)/dampReach));
         moisture[at]=Math.max(moisture[at]!,damp|strength);
       }
     }
@@ -218,8 +226,8 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
     }
   }
   for(const area of inferred)if(!cover(area,1+LAND_SURFACE_IDS[area.cover]))break;
-  const moisture=water.length&&(classes.includes(LAND_SURFACE_IDS.SAND)||classes.includes(LAND_SURFACE_IDS.BEACH))
-    ? sandMoisture(classes,id,water) : undefined;
+  const moisture=water.length&&(classes.some(sandGround)||
+    water.some(body=>body.kind==='FLOWING_WATER')&&classes.some(riverBankGround)) ? shoreMoisture(classes,id,water) : undefined;
   // The certified mesh owns the visible waterline. Preserve the land colour
   // beneath the coarser wet classifier, which can straddle the actual bank.
   const substrate=effectiveWater?.length ? classes.slice() : classes;
@@ -233,13 +241,15 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   const rgba=new Uint8Array(size*size*4);
   const bareGround=nearMakkah(center,(id.y+.5)/scale,4500)?[155,136,118]:COLORS[0];
   const dampSand=COLORS[LAND_SURFACE_IDS.WET_SAND];
+  const dampBank=[.74,.81,.76] as const;
   for(let i=0;i<classes.length;i++){
     const surface=substrate[i]!, wet=moisture?.[i]??0, level=wet&(DAMP_SAND_BIT-1);
     if((wet&DAMP_SAND_BIT)!==0&&classes[i]!==LAND_SURFACE_IDS.WATER)classes[i]=LAND_SURFACE_IDS.WET_SAND;
     const color=surface===0?bareGround:COLORS[surface]!,offset=i*4;
     for(let channel=0;channel<3;channel++){
       const tone=color[channel]!;
-      rgba[offset+channel]=tone+Math.round((dampSand[channel]!-tone)*level/LAND_COVER_TEXEL.maxMoisture);
+      const dampTone=sandGround(surface)?dampSand[channel]!:tone*dampBank[channel]!;
+      rgba[offset+channel]=tone+Math.round((dampTone-tone)*level/LAND_COVER_TEXEL.maxMoisture);
     }
     rgba[offset+3]=level||surface!==classes[i]
       ? surface|(level<<LAND_COVER_TEXEL.moistureShift) : LAND_COVER_TEXEL.opaque;

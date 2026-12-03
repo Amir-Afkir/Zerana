@@ -6,7 +6,7 @@ import { parcelFrame } from '../environment/parcel.js';
 import { sportCourtFrame, sportForPitch } from '../environment/sport-court.js';
 import { environmentAt } from '../environment/kernel.js';
 import type { EnvironmentCell } from '../environment/kernel.js';
-import { LAND_SURFACE_IDS } from '../environment/land-cover.js';
+import { LAND_COVER_TEXEL, LAND_SURFACE_IDS } from '../environment/land-cover.js';
 import type { LandCoverTexture } from '../environment/land-cover.js';
 import type { EnvironmentAttributes, SurfaceCover } from '../environment/model.js';
 import { fraction, value } from '../roads/exact.js';
@@ -508,9 +508,13 @@ export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTex
     let species=0;
     if (cover) {
       const x=Math.floor((u*scale-terrain.id.x)*cover.size), y=Math.floor((v*scale-terrain.id.y)*cover.size);
-      const material=cover.materialIds[(cover.size-1-y)*cover.size+x];
+      const index=(cover.size-1-y)*cover.size+x;
+      const material=cover.materialIds[index];
       if (!supportsGroundPlants(material)) continue;
       species=material===LAND_SURFACE_IDS.GRASS ? 0 : material===LAND_SURFACE_IDS.SCRUB ? 1 : 2;
+      const sample=cover.rgba?.[index*4+3]??LAND_COVER_TEXEL.opaque;
+      if(species!==2 && sample!==LAND_COVER_TEXEL.opaque &&
+          ((sample>>LAND_COVER_TEXEL.moistureShift)&LAND_COVER_TEXEL.maxMoisture)>=2 && (seed&7)<3)species=3;
     }
     // Alternate connected dense clumps and short ground. Vary individual shoots inside those clumps.
     const stand=.30+.18*Math.sin(column*.295+row*.135)+.15*Math.sin(column*.435-row*.325);
@@ -629,7 +633,9 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
       origin==='inferred'&&(paved(point)||options.vegetationObserved?.(...point))) return;
     const shape=streetTreeShape(id,variant,variant==='woodland'||variant==='conifer'?woodlandDepth(point):1,source);
     const {radiusMeters}=shape;
-    const ground = position(point, origin === 'mapped' ? Math.min(.55, radiusMeters) : Math.max(.55, radiusMeters * .65), origin === 'inferred');
+    const surface=materialAt(point);
+    const surveyedDry=source?.surveyed&&surface!==undefined&&surface!==LAND_SURFACE_IDS.UNKNOWN&&surface!==LAND_SURFACE_IDS.WATER;
+    const ground = position(point, origin === 'mapped' ? Math.min(.55, radiusMeters) : Math.max(.55, radiusMeters * .65), origin === 'inferred'||surveyedDry);
     if (!ground || trees.some(t => inReach(ground, t.position, separation))
       || lamps.some(lamp => inReach(ground, lamp.position, 1.7))
       || furnishings.some(item => inReach(ground,item.position,1.5))) return;

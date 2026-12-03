@@ -200,6 +200,7 @@ export class HydroSource {
     const reads=readset([...tiles.map(t=>({layer:'vector',tile:`${t.z}/${t.x}/${t.y}`,sha256:t.digest})),
       ...raw.evidence.filter(e=>e.layer==='elevation').map(e=>({layer:'elevation',tile:e.tile,sha256:e.sha256}))]);
     const revision=await digest([HYDRO_POLICY,key,reads,...raw.surveys.map(survey=>survey.id),
+      ...new Set(data.tiles.map(tile=>tile.trailSurveyRevision).filter(Boolean)),
       ...(engineering?[REAL_ENGINEERING_VERSION]:[])]);abort(signal);
     const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision,surveyUsed ? surveyedBasin : undefined);
     let source=new HydroConditionedElevationSource(raw.source,profile);
@@ -297,11 +298,11 @@ export class HydroSource {
       if(!vector||!elevation)return [];
       const landscapeRevision=region.landscape?.revisionAt({level:tile.z,x:tile.x,y:tile.y});
       const surveyRevision=landscapeRevision ? `/${landscapeRevision}` : '';
-      const roofs=cache.peek(`${key}:${Number(job.visuals===true)}`)?.roofSurveyRevision;
-      const roofRevision=roofs ? `/${roofs}` : '';
+      const decoded=cache.peek(`${key}:${Number(job.visuals===true)}`);
+      const visualRevisions=[decoded?.roofSurveyRevision,decoded?.trailSurveyRevision].filter(Boolean).map(revision=>`/${revision}`).join('');
       const elevationSurvey=region.elevationSurveys.filter(survey=>survey.touches([elevation]))
         .map(survey=>`/${survey.id}`).join('');
-      const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}${roofRevision}`;
+      const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}${visualRevisions}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
     return {source:region.raw,attributions:region.attributions,profile:region.profile,landscape:region.landscape,

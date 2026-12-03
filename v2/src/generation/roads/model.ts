@@ -14,7 +14,7 @@ export interface RoadAttributes {
   readonly surface:'paved'|'unpaved'|'unknown'; readonly access:'restricted'|'unknown';
   readonly widthMeters:number|null; readonly widthProvenance:'unknown';
   readonly pedestrianRole?:'sidewalk'|'crossing';
-  readonly pedestrianFinish?:'stepping-stones';
+  readonly pedestrianFinish?:'stepping-stones'|'compacted-trail';
   readonly bikeLane?:BikeLane;
   readonly bridgeStyle?:BridgeStructuralStyle;
 }
@@ -37,7 +37,8 @@ export interface RoadGraph {
   readonly sourceTiles:readonly string[];
 }
 export function attributesKey(a:RoadAttributes):string {
-  const base=[a.category,a.sourceClass,a.sourceType,a.structure,a.layer,a.oneway,a.surface,a.access];
+  const base=[a.category,a.sourceClass,a.sourceType,a.structure,a.layer,a.oneway,a.surface,a.access,
+    ...(a.pedestrianFinish==='compacted-trail'?[a.pedestrianFinish]:[])];
   return JSON.stringify(a.bikeLane&&a.bikeLane!=='unknown'?[...base,a.bikeLane]:base);
 }
 export function validateTile(t:DecodedRoadTile):void {

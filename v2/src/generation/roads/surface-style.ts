@@ -1,8 +1,8 @@
 import type { RoadAttributes, RoadCategory } from './model.js';
 
 /** Versioned visual defaults, not observations and not lane-count inference. */
-export const ROAD_STYLE_VERSION = 'road-surface-style-v5';
-export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13 } as const;
+export const ROAD_STYLE_VERSION = 'road-surface-style-v6';
+export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13, compactedTrail: 14 } as const;
 export type SurfaceMaterial = 'asphalt' | 'paved-path' | 'earth';
 export interface RoadSurfaceStyle {
   readonly widthMeters: number;
@@ -11,12 +11,14 @@ export interface RoadSurfaceStyle {
   readonly materialProvenance: 'source-classification' | 'estimated';
   readonly priority: number;
   /** Plain, edge, centre, verge, zebra, left/right/both cycle lanes, paving slabs, and kerbs. */
-  readonly paintMode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | typeof ROAD_MATERIAL_MODE.curb | typeof ROAD_MATERIAL_MODE.steppingStones;
+  readonly paintMode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | typeof ROAD_MATERIAL_MODE.curb |
+    typeof ROAD_MATERIAL_MODE.steppingStones | typeof ROAD_MATERIAL_MODE.compactedTrail;
   /** Linear RGB, consumed by a vertex-color material. */
   readonly color: readonly [number, number, number];
 }
 
 export function roadAppearanceMode(style: RoadSurfaceStyle, projected: boolean): number {
+  if (style.paintMode === ROAD_MATERIAL_MODE.compactedTrail) return style.paintMode;
   if (style.material === 'earth') return ROAD_MATERIAL_MODE.earth;
   if (style.paintMode === ROAD_MATERIAL_MODE.curb || projected && style.paintMode) return style.paintMode;
   return style.material === 'paved-path' ? ROAD_MATERIAL_MODE.paving : 0;
@@ -37,15 +39,18 @@ export function resolveRoadSurfaceStyle(a: RoadAttributes): RoadSurfaceStyle | n
   if (a.category === 'STREET' && a.oneway === 'forward') widthMeters = 3.5;
   const path = ['FOOTWAY', 'CYCLEWAY', 'TRAIL', 'PEDESTRIAN'].includes(a.category);
   const stepping = path && a.pedestrianFinish === 'stepping-stones';
-  const earth = a.surface === 'unpaved' || (a.surface === 'unknown' && ['TRACK', 'TRAIL'].includes(a.category));
+  const compacted = path && a.pedestrianFinish === 'compacted-trail';
+  if (compacted) widthMeters = 1.15;
+  const earth = compacted || a.surface === 'unpaved' || (a.surface === 'unknown' && ['TRACK', 'TRAIL'].includes(a.category));
   const material: SurfaceMaterial = earth ? 'earth' : path ? 'paved-path' : 'asphalt';
   const painted = material === 'asphalt' && widthMeters >= 6 && a.structure === 'ground';
   const verge = material === 'asphalt' && a.category === 'STREET' && a.structure === 'ground';
   return Object.freeze({ widthMeters, widthProvenance: 'estimated', material,
     materialProvenance: a.surface === 'unknown' ? 'estimated' : 'source-classification',
     priority: path ? 1 : 2,
-    paintMode: stepping ? ROAD_MATERIAL_MODE.steppingStones : painted ? (a.oneway === 'forward' || a.category === 'MOTORWAY' ? 1 : 2) : verge ? 3 : 0,
-    color: stepping ? [.51,.49,.43] as const : material === 'asphalt' ? [.065, .074, .085] as const
+    paintMode: compacted ? ROAD_MATERIAL_MODE.compactedTrail : stepping ? ROAD_MATERIAL_MODE.steppingStones
+      : painted ? (a.oneway === 'forward' || a.category === 'MOTORWAY' ? 1 : 2) : verge ? 3 : 0,
+    color: compacted ? [.23,.194,.143] as const : stepping ? [.51,.49,.43] as const : material === 'asphalt' ? [.065, .074, .085] as const
       : material === 'earth' ? [.29, .20, .105] as const : [.34, .32, .28] as const,
   });
 }
