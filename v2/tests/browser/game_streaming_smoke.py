@@ -126,9 +126,13 @@ async def verify_lazy_door(browser, url):
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await playing(page)
         assert await page.evaluate(loaded) == 0
+        prompt = page.get_by_role('button', name='Ouvrir la porte', exact=True)
         await page.keyboard.down('ArrowUp')
         try:
-            await page.get_by_role('button', name='Ouvrir la porte', exact=True).wait_for(timeout=9000)
+            await page.wait_for_function(loaded + ' === 1', timeout=9000, polling='raf')
+            assert not await prompt.is_visible()
+            assert not await page.evaluate('JSON.parse(localStorage.getItem("zerana.save")).doors?.length')
+            await prompt.wait_for(timeout=9000)
         finally:
             await page.keyboard.up('ArrowUp')
         assert await page.evaluate(loaded) == 1

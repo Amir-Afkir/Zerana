@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Pbf from 'pbf';
-import { Group, Raycaster, Vector3 } from 'three';
+import { Color, Group, Raycaster, Vector3 } from 'three';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { MercatorCellScheme } from '../../src/geo/mercator-cell-scheme.ts';
 import { projectMercator } from '../../src/geo/mercator.ts';
@@ -360,6 +360,35 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   layer.dispose();
   physics.dispose();
   view.remove(facade);
+});
+
+test('a quick opening keeps the leaf closed until the shared room is ready', () => {
+  const terrain=buildTerrainCell(new MercatorCellScheme().getCellAt(geodeticDegrees(2,48,0),19),
+    new TerrainSampler(syntheticElevation('flat')),8);
+  const cell={root:new Group(),packet:terrain};
+  const building={};
+  const plan={id:'house',building,hinge:[0,0,0],dx:1,dz:0,width:.93,floor:0,leafBottom:0,leafTop:2.04,
+    leafDepth:.04,color:new Color(0x584337),surfaces:[],room:{}};
+  const garage={...plan,id:'house/garage',hinge:[4,0,0],width:2.5,room:undefined,loading:true};
+  const foot=[5.25,0,-1.2];
+  const pose={foot,footEcef:threeLocalToEcef(foot,terrain.anchor),forward:[0,0,1],up:[0,1,0]};
+  const physics={setBuildingPortals:()=>true,move:({foot},delta)=>({position:foot.map((value,i)=>value+delta[i])})};
+  let ready=false;
+  const doors=new DoorLayer(undefined,()=>ready);
+  const portals=doors.add(cell,[plan,garage],physics);
+  const [entrance,shutter]=portals.doors;
+  const records=new Map([['cell',{portals}]]);
+
+  assert.equal(doors.toggle(records,pose,terrain.anchor),'open');
+  assert.equal(shutter.room,entrance.plan);
+  doors.update(.08,records,pose,terrain.anchor);
+  assert.equal(shutter.progress,0);
+  ready=true;
+  doors.update(.08,records,pose,terrain.anchor);
+  assert.ok(shutter.progress>0);
+  assert.equal(entrance.progress,0);
+  doors.release(portals);
+  doors.dispose();
 });
 
 test('district paving follows the rendered threshold and keeps the façade contact shade local', () => {

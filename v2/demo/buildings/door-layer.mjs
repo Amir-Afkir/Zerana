@@ -48,11 +48,11 @@ function obstructed(door, progress, foot) {
 }
 
 export class DoorLayer {
-  constructor(view,onApproach) {
+  constructor(view,interiorReady) {
     this.open = new Set();
     this.animating = new Set();
     this.visuals=new DoorVisuals(view);
-    this.onApproach=onApproach;
+    this.interiorReady=interiorReady;
   }
 
   prepare(plans) {
@@ -64,6 +64,7 @@ export class DoorLayer {
     this.resumeInterior = interior;
     this.resumeInteriorHeight = interiorHeight;
     this.onPrompt = onPrompt;
+    this.approaching = null;
     this.prompt(null);
   }
 
@@ -77,9 +78,10 @@ export class DoorLayer {
     if (!plans.length || !physics) return null;
     const {meshes,visuals}=this.visuals.stage(plans);
     const handle = { cell, doors:[], meshes, floors:indexFor(plans.flatMap(plan => plan.surfaces)), physics };
+    const rooms = new Map(plans.filter(plan=>plan.room).map(plan=>[plan.building,plan]));
     handle.doors = plans.map((plan,index) => {
       const target = this.open.has(plan.id);
-      return {plan,visual:visuals[index],target,progress:Number(target),handle};
+      return {plan,room:rooms.get(plan.building),visual:visuals[index],target,progress:Number(target),handle};
     });
     for (const door of handle.doors) this.render(door);
     if (!this.collide(handle)) {
@@ -102,6 +104,7 @@ export class DoorLayer {
 
   release(handle) {
     if (!handle) return;
+    if (this.approaching?.handle===handle) this.approaching=null;
     for (const door of handle.doors) this.animating.delete(door);
     handle.physics.setBuildingPortals(handle.cell.packet,null,null);
     for (const mesh of handle.meshes) { mesh.removeFromParent(); mesh.dispose(); }
@@ -149,7 +152,6 @@ export class DoorLayer {
       const progress=door.progress+(Number(target)-door.progress)*i/12;
       if (obstructed(door,progress,foot)) return 'blocked';
     }
-    if(target)this.onApproach?.(door);
     door.target=target;
     if (target) {
       this.open.add(door.plan.id);
@@ -163,6 +165,7 @@ export class DoorLayer {
   update(dt, records, pose, frame, zombiePosition) {
     const changed = new Set();
     for (const door of this.animating) {
+      if (door.target && door.room && this.interiorReady?.(door)===false) continue;
       const goal=Number(door.target);
       const advance=Math.min(Math.abs(goal-door.progress),Math.min(dt,.08)/DURATION);
       const progress=door.progress+Math.sign(goal-door.progress)*advance;
@@ -180,7 +183,7 @@ export class DoorLayer {
     if (this.probeTimer>0) return;
     this.probeTimer=.10;
     const nearby=this.nearby(records,pose,frame,REACH+1.35);
-    if(nearby)this.onApproach?.(nearby.door);
+    this.approaching=nearby?.door??null;
     this.prompt(nearby&&nearby.distance<REACH ? nearby.door.target?'close':'open' : null);
   }
 

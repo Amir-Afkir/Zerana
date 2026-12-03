@@ -1423,8 +1423,8 @@ export class BuildingView {
     if (!handle.disposed) await this.view.renderer.compileAsync(handle.mesh, this.view.camera, this.view.scene);
   }
 
-  showInterior(handle,plan) {
-    if(!plan?.room || !handle || handle.disposed || handle.interiors.has(plan.id))return 0;
+  stageInterior(handle,plan) {
+    if(!plan?.room || !handle || handle.disposed || handle.interiors.has(plan.id))return null;
     const data=meshData();
     data.stairs=[];
     paintRoom(data,plan.room);
@@ -1441,15 +1441,26 @@ export class BuildingView {
       mesh.add(steps);
     }
     mesh.castShadow=mesh.receiveShadow=true;
+    for (const resource of resources) this.view.own(resource);
+    return {handle,plan,mesh,resources,bytes,uploads:[mesh,...mesh.children]};
+  }
+
+  async compileInterior({mesh}) {
+    await this.view.renderer?.compileAsync(mesh,this.view.camera,this.view.scene);
+  }
+
+  commitInterior({handle,plan,mesh,resources}) {
     handle.mesh.add(mesh);
-    for(const resource of resources){
-      this.view.own(resource);
-      handle.cell.resources.add(resource);
-      handle.resources.push(resource);
-    }
+    for (const resource of resources) handle.cell.resources.add(resource);
+    handle.resources.push(...resources);
     handle.interiors.add(plan.id);
-    this.view.renderer?.compileAsync(mesh,this.view.camera,this.view.scene).catch(()=>{});
-    return bytes;
+  }
+
+  discardInterior({resources}) {
+    for (const resource of resources) {
+      resource.dispose();
+      this.view.resources.delete(resource);
+    }
   }
 
   warm(handle) {

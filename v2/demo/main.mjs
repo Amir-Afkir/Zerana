@@ -670,7 +670,7 @@ try{
     const detailsChanged=details.update(deadline,uploadsAvailable);
     if(detailsChanged)atmosphere.invalidateShadows();
     if(detailsChanged||roadsBefore!==surface.completed||waterBefore!==surface.water.records.size||waterBusy)horizonDirty=true;
-    if(uploadsAvailable&&!detailsChanged&&previousDetailStage===details.pending?.stage&&
+    if(uploadsAvailable&&!detailsChanged&&!details.didPrepareInterior&&previousDetailStage===details.pending?.stage&&
       (pendingRelief.size||pendingScenery.size)&&performance.now()<deadline&&performance.now()>=nextHorizonInstall){
       stageScenery();
       const speed=playerSession.player?.state.velocityEcefMetersPerSecond;

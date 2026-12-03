@@ -16,7 +16,7 @@ export class DistrictDetails {
     this.roads = roads;
     this.buildings = new BuildingView(view,undefined,undefined,interactiveDoors);
     this.buildings.deferInteriors=interactiveDoors;
-    this.doors = interactiveDoors ? new DoorLayer(view,door=>this.prepareInterior(door.handle.detail,door.plan)) : null;
+    this.doors = interactiveDoors ? new DoorLayer(view,door=>this.interiorReady(door)) : null;
     this.buildings.onFacadeAtlasReady = () => this.report();
     this.greenery = new StreetGreeneryView(view);
     this.records = new Map();
@@ -39,6 +39,7 @@ export class DistrictDetails {
 
   release(detail) {
     if (!detail) return;
+    if (this.pendingInterior?.detail===detail) this.cancelInterior();
     const terrain = detail.road.bundle.packet;
     detail.shelter?.owner.release(detail.shelter);
     this.doors?.release(detail.portals);
@@ -74,17 +75,57 @@ export class DistrictDetails {
     return !!shown?.size && [...shown].every(key => this.records.has(key));
   }
 
-  prepareInterior(detail,plan) {
-    if(!detail?.building)return;
-    const room=detail.building.doors.find(door=>door.building===plan.building&&door.room);
-    if(!room)return;
-    const bytes=this.buildings.showInterior(detail.building,room);
-    if(!bytes)return;
+  interiorReady({handle,room}) {
+    return !room || handle.detail.building.interiors.has(room.id);
+  }
+
+  cancelInterior() {
+    this.buildings.discardInterior(this.pendingInterior.interior);
+    this.pendingInterior=null;
+  }
+
+  installInterior(detail,interior) {
+    this.buildings.commitInterior(interior);
+    const {bytes,plan}=interior;
     this.bytes+=bytes;
     detail.residentBytes=(detail.residentBytes||0)+bytes;
-    this.shelter?.mount(detail,room);
+    this.shelter?.mount(detail,plan);
     this.doors.visuals.invalidateShadows();
     if(detail.stage==='ready')this.report();
+  }
+
+  updateInterior(allowUpload) {
+    if (!this.doors) return false;
+    // A requested opening takes priority over a door the player is only facing.
+    let door=this.doors.approaching;
+    for (const opening of this.doors.animating) if (opening.target&&!this.interiorReady(opening)) {
+      door=opening;
+      break;
+    }
+    const detail=door?.handle.detail;
+    const plan=detail&&this.current(detail)&&!this.interiorReady(door)?door.room:undefined;
+    if (this.pendingInterior&&(this.pendingInterior.detail!==detail||this.pendingInterior.interior.plan!==plan)) {
+      this.cancelInterior();
+    }
+    if (!plan) return false;
+    if (!this.pendingInterior) {
+      const interior=this.buildings.stageInterior(detail.building,plan);
+      if (!interior) return false;
+      const pending={detail,interior,compiled:false};
+      this.pendingInterior=pending;
+      // The material can still be drawn normally if early compilation is unavailable.
+      this.buildings.compileInterior(interior).catch(()=>{}).then(()=>{pending.compiled=true;});
+      return true;
+    }
+    const {interior,compiled}=this.pendingInterior;
+    if (!compiled || !allowUpload) return false;
+    try { this.buildings.view.warmMesh(interior.uploads.shift()); }
+    catch { interior.uploads.length=0; }
+    if (!interior.uploads.length) {
+      this.pendingInterior=null;
+      this.installInterior(detail,interior);
+    }
+    return true;
   }
 
   finish(detail) {
@@ -107,9 +148,13 @@ export class DistrictDetails {
       const walls = buildBuildingWallIndex(terrain, { ...detail.road.buildings, buildings: generated }, foot, spawn, entries,gardenSolids);
       if (walls) detail.hasWalls = this.stream.player.physics.setBuildingWalls(terrain, walls);
       const interior = detail.portals && plans.find(plan => plan.storeys && doorKey(plan.building) === this.doors.resumeInterior);
-      for (const {plan,target} of detail.portals?.doors??[]) {
-        if(target || plan===interior || (plan.room&&insideBuilding(foot[0],foot[2],plan.building)))
-          this.prepareInterior(detail,plan);
+      for (const {plan,room,target} of detail.portals?.doors??[]) {
+        if (room && (target || plan===interior || insideBuilding(foot[0],foot[2],plan.building))) {
+          const staged=this.buildings.stageInterior(detail.building,room);
+          if (!staged) continue;
+          this.installInterior(detail,staged);
+          this.buildings.compileInterior(staged).catch(()=>{});
+        }
       }
       if (interior && insideBuilding(foot[0],foot[2],interior.building)) {
         const height=interior.floor+(this.doors.resumeInteriorHeight??0);
@@ -134,6 +179,7 @@ export class DistrictDetails {
   }
 
   update(deadline, allowUpload) {
+    this.didPrepareInterior=false;
     this.greenery.windTime.value=performance.now()/1000;
     let changed = false;
     const shown = this.stream.shown;
@@ -159,6 +205,11 @@ export class DistrictDetails {
       changed = true;
     }
     if (!this.stream.active || !this.stream.config?.visuals || !shown || performance.now() >= deadline) {
+      if (changed) this.report();
+      return changed;
+    }
+    if (this.updateInterior(allowUpload)) {
+      this.didPrepareInterior=true;
       if (changed) this.report();
       return changed;
     }
