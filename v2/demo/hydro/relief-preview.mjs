@@ -7,8 +7,8 @@ import { unprojectMercator } from '../../src/geo/mercator.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { meters } from '../../src/geo/units.ts';
 
-const SUBDIVISIONS = 16;
-const WIDTH = SUBDIVISIONS + 1;
+const COARSE_SUBDIVISIONS = 16;
+const REFINED_SUBDIVISIONS = 64;
 const MISSING_TILE = Symbol('missing relief tile');
 const BORDER_SHIFTS = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [-1, 1], [1, -1], [1, 1]];
 export const MAX_RELIEF_TILES = 16;
@@ -68,42 +68,69 @@ function normalsOf(positions, indices) {
   return normals;
 }
 
-function buildTile(source, id, revision, water) {
+/** Keep the same Cartesian edge as the coarse tile beside it. The extra
+ * interior measurements remain intact, including while scenery streams in. */
+function stitchRefinedSides({id,positions,valid,subdivisions:n},refinements) {
+  const width=n+1, stride=n/COARSE_SUBDIVISIONS, wrap=2**id.level;
+  const sides=[
+    [-1,0,i=>i*width],[1,0,i=>i*width+n],
+    [0,-1,i=>i],[0,1,i=>n*width+i],
+  ];
+  for(const [dx,dy,index] of sides){
+    const key=`${id.level}/${(id.x+dx+wrap)%wrap}/${id.y+dy}`;
+    if(refinements.has(key))continue;
+    for(let i=1;i<n;i++){
+      const step=i%stride;
+      if(!step)continue;
+      const at=index(i), a=index(i-step), b=index(i-step+stride);
+      if(!valid[a]||!valid[b]){valid[at]=0;continue;}
+      const weight=step/stride;
+      for(let axis=0;axis<3;axis++){
+        const from=positions[a*3+axis],to=positions[b*3+axis];
+        positions[at*3+axis]=from+(to-from)*weight;
+      }
+      valid[at]=1;
+    }
+  }
+}
+
+function buildTile(source, id, revision, water, subdivisions) {
   const scale = 2 ** id.level;
   const centreU = (id.x + 0.5) / scale, centreV = (id.y + 0.5) / scale;
   const sampledCentre = heightAt(source, centreU, centreV);
   const centreHeight = typeof sampledCentre === 'number' ? sampledCentre : 0;
   const anchor = createGeoAnchor(point(centreU, centreV, centreHeight));
-  const count = WIDTH ** 2;
+  const width=subdivisions+1, count = width ** 2;
   const positions = new Float32Array(count * 3), uvs = new Float32Array(count * 2);
   const valid = new Uint8Array(count);
-  for (let row = 0; row < WIDTH; row++) {
-    const v = (id.y + row / SUBDIVISIONS) / scale;
-    for (let column = 0; column < WIDTH; column++) {
-      const u = (id.x + column / SUBDIVISIONS) / scale;
-      const index = row * WIDTH + column;
+  for (let row = 0; row < width; row++) {
+    const v = (id.y + row / subdivisions) / scale;
+    for (let column = 0; column < width; column++) {
+      const u = (id.x + column / subdivisions) / scale;
+      const index = row * width + column;
       let height = heightAt(source, u, v);
-      if (height === MISSING_TILE && (row === 0 || row === SUBDIVISIONS || column === 0 || column === SUBDIVISIONS)) {
+      if (height === MISSING_TILE && (row === 0 || row === subdivisions || column === 0 || column === subdivisions)) {
         // Bilinear samples at the outside of a downloaded mosaic may require
         // the next raster tile. Extend its edge by a pixel for display only.
         height = edgeHeight(source, u, v, scale);
       }
       valid[index] = Number(typeof height === 'number');
       positions.set(ecefToThreeLocal(geodeticToEcef(point(u, v, valid[index] ? height : centreHeight)), anchor), index * 3);
-      uvs.set([column / SUBDIVISIONS, row / SUBDIVISIONS], index * 2);
+      uvs.set([column / subdivisions, row / subdivisions], index * 2);
     }
   }
+  if(subdivisions>COARSE_SUBDIVISIONS)stitchRefinedSides({id,positions,valid,subdivisions},source.refinedReliefTiles);
   const drawable = [];
-  for (let row = 0; row < SUBDIVISIONS; row++) {
-    for (let column = 0; column < SUBDIVISIONS; column++) {
-      const a = row * WIDTH + column, b = a + 1, c = a + WIDTH, d = c + 1;
+  for (let row = 0; row < subdivisions; row++) {
+    for (let column = 0; column < subdivisions; column++) {
+      const a = row * width + column, b = a + 1, c = a + width, d = c + 1;
       if (valid[a] && valid[c] && valid[b]) drawable.push(a, c, b);
       if (valid[b] && valid[c] && valid[d]) drawable.push(b, c, d);
     }
   }
   if (drawable.length === 0) return null;
   const indices = new Uint16Array(drawable);
-  return {id, revision, water, anchor, subdivisions:SUBDIVISIONS, valid, positions, uvs, indices,
+  return {id, revision, water, anchor, subdivisions, valid, positions, uvs, indices,
     normals: normalsOf(positions, indices)};
 }
 
@@ -111,15 +138,16 @@ function smoothBorderNormals(tiles) {
   if (tiles.length < 2) return;
   const borders = new Map(), world = tiles[0].anchor;
   for (const tile of tiles) {
-    const {id,anchor,normals,valid} = tile;
+    const {id,anchor,normals,valid,subdivisions:n} = tile;
     const toWorld = frameTransform(anchor,world), toTile = frameTransform(world,anchor);
-    const period = 2 ** id.level * SUBDIVISIONS;
-    for (let row = 0; row < WIDTH; row++) {
-      for (let col = 0; col < WIDTH; col++) {
-        if (row > 0 && row < SUBDIVISIONS && col > 0 && col < SUBDIVISIONS) continue;
-        const vertex = row * WIDTH + col;
+    const width=n+1,lattice=REFINED_SUBDIVISIONS,step=lattice/n;
+    const period = 2 ** id.level * lattice;
+    for (let row = 0; row <= n; row++) {
+      for (let col = 0; col <= n; col++) {
+        if (row > 0 && row < n && col > 0 && col < n) continue;
+        const vertex = row * width + col;
         if (!valid[vertex]) continue;
-        const key = `${id.level}/${(id.x * SUBDIVISIONS + col) % period}/${id.y * SUBDIVISIONS + row}`;
+        const key = `${id.level}/${(id.x*lattice+col*step)%period}/${id.y*lattice+row*step}`;
         const offset = vertex * 3;
         const normal = transformDirection(Array.from(normals.subarray(offset,offset + 3)),toWorld);
         if (!borders.has(key)) borders.set(key, []);
@@ -148,7 +176,8 @@ export function buildReliefPreview(source, evidence) {
     if (tiles.size === MAX_RELIEF_TILES) break;
   }
   const preview = Array.from(tiles, ([key, entry]) => buildTile(source, cellId(...key.split('/').map(Number)),
-    source.id, entry.waterFallback === true)).filter(Boolean);
+    source.id, entry.waterFallback === true,source.refinedReliefTiles?.has(key)?REFINED_SUBDIVISIONS:COARSE_SUBDIVISIONS))
+    .filter(Boolean);
   smoothBorderNormals(preview);
   return preview;
 }

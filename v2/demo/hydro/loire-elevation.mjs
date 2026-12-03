@@ -1,9 +1,10 @@
 import { regionalMercator } from '../regional/contract.mjs';
 import { compileElevationSurvey, elevationSurveyTiles } from './elevation-survey.mjs';
 
-const [west,north]=regionalMercator([1.9002,47.89865]);
-const [east,south]=regionalMercator([1.914,47.8938]);
+const [west,north]=regionalMercator([1.89766640625,47.89893527997]);
+const [east,south]=regionalMercator([1.91674921875,47.89219512056]);
 const tiles=elevationSurveyTiles([west,north,east,south]);
+const refinedReliefTiles=new Set(['15/16557/11404','15/16557/11405']);
 const asset=new URL('../regional/catalog/loire-elevation.json',import.meta.url);
 let loading;
 
@@ -18,5 +19,6 @@ export async function applyLoireElevation(source,evidence){
     }):null)
     .catch(()=>null);
   const elevation=await loading;
-  return elevation?.apply(source,evidence)??source;
+  const measured=elevation?.apply(source,evidence)??source;
+  return measured===source ? source : {...measured,refinedReliefTiles};
 }

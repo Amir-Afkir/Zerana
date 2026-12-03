@@ -25,7 +25,7 @@ import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.t
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
 import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
 
-const LAYER_VERTICES = { cover: 289, road: 7600, water: 2200, buildings: 12200 };
+const LAYER_VERTICES = { cover: 4225, road: 7600, water: 2200, buildings: 12200 };
 const MAX_PARENT_LEVEL_GAP = 2;
 const MAX_SECTORS = 16;
 const GROUND_LIFT = .08;
@@ -87,10 +87,10 @@ function sectorFrame(id, relief, source) {
   return { id, anchor, steps, sample, toUV, geographic, atHeight, metric, base };
 }
 
-function layerBuilder(kind, withFacades = false) {
+function layerBuilder(kind, withFacades = false, capacity = LAYER_VERTICES[kind]) {
   const positions = [], normals = [], colors = [], uvs = [], indices = [];
   const facades = withFacades ? [] : null;
-  const room = count => positions.length / 3 + count <= LAYER_VERTICES[kind];
+  const room = count => positions.length / 3 + count <= capacity;
   const vertex = (p, uv, color, n, wall) => {
     const index = positions.length / 3;
     positions.push(...p); uvs.push(...uv); normals.push(...n);
@@ -153,11 +153,16 @@ function drape(builder, frame, polygon, color, lift, elevation) {
   const [west,north,east,south] = footprintBounds(polygon);
   if (east <= 0 || west >= 1 || south <= 0 || north >= 1) return;
   const rowEnd = Math.min(steps, Math.ceil(south * steps));
-  const colEnd = Math.min(steps, Math.ceil(east * steps));
   for (let row = Math.max(0, Math.floor(north * steps)); row < rowEnd; row++) {
-    for (let col = Math.max(0, Math.floor(west * steps)); col < colEnd; col++) {
+    // Clip once across the row so long diagonal footways and ramps do not
+    // visit every refined terrain cell in their full bounding box.
+    const strip=clip(clip(polygon,axisY,row/steps,false),axisY,(row+1)/steps,true);
+    if(strip.length<3)continue;
+    const [left,,right]=footprintBounds(strip);
+    const colEnd=Math.min(steps,Math.ceil(right*steps));
+    for (let col = Math.max(0, Math.floor(left * steps)); col < colEnd; col++) {
       if (!builder.room(8)) return;
-      const cell = boxClip(polygon,col/steps,row/steps,(col+1)/steps,(row+1)/steps);
+      const cell=clip(clip(strip,axisX,col/steps,false),axisX,(col+1)/steps,true);
       for (const below of [true,false]) {
         const face = clip(cell,diagonal,(col+row+1)/steps,below);
         if (face.length < 3) continue;
@@ -246,7 +251,7 @@ function ribbon(a,b,width,metric) {
 }
 
 function roadLayer(frame, tile, bridgeProfiles, cover) {
-  const road = layerBuilder('road');
+  const road = layerBuilder('road',false,LAYER_VERTICES.road*(frame.steps>16?2:1));
   for (const {stations,widthMeters,thicknessMeters} of bridgeProfiles) for (let i = 1; i < stations.length; i++) {
     const endpoints = [stations[i-1],stations[i]].map(s => frame.toUV(s.u,s.v));
     const strip = ribbon(...endpoints,widthMeters,frame.metric);
@@ -314,7 +319,7 @@ function waterWidth(rings) {
 
 function waterLayer(frame, profile, cover) {
   if (!profile) return null;
-  const water = layerBuilder('water');
+  const water = layerBuilder('water',false,LAYER_VERTICES.water*(frame.steps>16?2:1));
   const { id } = frame, n = 2 ** id.level;
   for (const footprint of profile.footprints) {
     const { core, rings, level, kind } = footprint;

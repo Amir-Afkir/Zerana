@@ -780,12 +780,16 @@ test('Loire terrain corrects a high river ramp with the same datum fit in neighb
   assert.equal(raw.heightAt(ramp),103);
   assert.equal(a.heightAt(ramp),b.heightAt(ramp));
   assert.ok(a.heightAt(ramp)>85&&a.heightAt(ramp)<94);
-  assert.equal(a.heightAt(geodeticDegrees(1.9002,47.8963,0)),103);
+  const southernQuay=geodeticDegrees(1.906,47.8931,0);
+  assert.ok(a.heightAt(southernQuay)>94&&a.heightAt(southernQuay)<100);
+  assert.equal(a.heightAt(southernQuay),b.heightAt(southernQuay));
+  assert.equal(a.heightAt(geodeticDegrees(1.897,47.8963,0)),103);
+  assert.ok(a.refinedReliefTiles.has(south.tile));
   const mercator=(lon,lat)=>{
     const p=geodeticDegrees(lon,lat,0);
     return projectMercator(p.longitudeRad,p.latitudeRad);
   };
-  for(const [w,s,e,n] of [[1.905,47.8954,1.9061,47.8964],[1.9001,47.8956,1.9007,47.8961]]){
+  for(const [w,s,e,n] of [[1.905,47.8954,1.9061,47.8964],[1.8975,47.8956,1.8982,47.8961]]){
     const from=mercator(w,n),to=mercator(e,s);
     const limits=a.heightBounds(from.u,from.v,to.u,to.v);
     for(let i=0;i<8;i++)for(let j=0;j<8;j++){

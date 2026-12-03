@@ -26,6 +26,37 @@ const rectangle = (west,north,east,south) => [[west,north],[east,north],[east,so
 const ground = {category:'STREET',structure:'ground',sourceClass:'street',surface:'paved',layer:null};
 const roadTile = (features, buildings = []) => ({z,x,y,extent,features,buildings});
 const relief = buildReliefPreview(source,[{layer:'elevation',tile:`15/${Math.floor(x/2)}/${Math.floor(y/2)}`}]);
+test('refined relief retains a bank crest and meets the adjacent coarse tile',()=>{
+  const parent={z:15,x:Math.floor(x/2),y:Math.floor(y/2)};
+  const scale=2**parent.z;
+  const marked=`${parent.z}/${parent.x}/${parent.y}`;
+  const evidence=[marked,`${parent.z}/${parent.x+1}/${parent.y}`].map(tile=>({layer:'elevation',tile}));
+  const terrain={id:'bank-crest',refinedReliefTiles:new Set([marked]),heightAt(p){
+    const {v}=projectMercator(p.longitudeRad,p.latitudeRad);
+    return 32+4*Math.sin((v*scale-parent.y)*32*Math.PI);
+  }};
+  const [detail,coarse]=buildReliefPreview(terrain,evidence);
+  assert.equal(detail.subdivisions,64);
+  assert.equal(coarse.subdivisions,16);
+  const at=(tile,row,col)=>{
+    const i=3*(row*(tile.subdivisions+1)+col);
+    return threeLocalToEcef([...tile.positions.subarray(i,i+3)],tile.anchor);
+  };
+  for(let row=0;row<=64;row++){
+    const step=row/4, i=Math.min(15,Math.floor(step)),t=step-i;
+    const [edge,a,b]=[at(detail,row,64),at(coarse,i,0),at(coarse,i+1,0)];
+    for(const axis of ['xMeters','yMeters','zMeters'])
+      assert.ok(Math.abs(edge[axis]-(a[axis]+(b[axis]-a[axis])*t))<.001);
+  }
+  const position=(row,col)=>detail.positions[3*(row*65+col)+1];
+  assert.ok(position(1,32)-position(0,32)>3.9);
+  const sector={...tile,buildings:[],features:[]};
+  // The cover and the initial background use the same refined lattice.
+  const [distant]=buildSceneryPreview({tiles:[sector],relief:[detail],source:terrain,revision:'bank'});
+  const cover=distant.layers.find(layer=>layer.kind==='cover');
+  assert.equal(cover.positions.length/3,33**2);
+  assert.equal(cover.complete,true);
+});
 const feature = (layer, paths, properties) => ({sourceIndex:0,geometry:'polygon',paths:[paths],
   attributes:normalizeMapboxEnvironment(layer,properties)});
 const tile = {
