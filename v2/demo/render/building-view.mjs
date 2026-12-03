@@ -372,7 +372,7 @@ function addPortal(data, building, edge, left, right, dimensions, palette, use, 
   let room;
   if(interior){
     data.stairBudget-=interior.stairCollisionTriangles;
-    room={interior,edge,finish,floorTint:fadedColor(finish===FINISH.floorboards?0x8d7055:0x8c8881),
+    room={interior,edge,finish,floorTint:fadedColor(finish===FINISH.floorboards?0x988977:0x8c8881),
       plaster:fadedColor(0xb8ab96,.88),furniture:fadedColor(use==='retail'?0x4b6668:0x614d3a)};
     if(!data.deferInteriors)paintRoom(data,room);
   }
@@ -1103,7 +1103,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v12/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v13/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
@@ -1213,12 +1213,21 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
           contrast -= .17 * line * (1.0 - smoothstep(.11, .54, pixelWidth.y / pitch));
           materialRoughness = .83 + .14 * grain.g;
         } else if (finish == 14.0) {
-          vec2 board = meters / vec2(.18, 1.65);
-          board.y += .5 * mod(floor(board.x), 2.);
-          vec2 gap = abs(fract(board + .5) - .5);
-          contrast += .15 * (fract(sin(dot(floor(board + .5), vec2(17.7, 9.3))) * 127.1) - .5);
-          contrast -= .25 * (1. - smoothstep(.015,.056,min(gap.x,gap.y)));
-          materialRoughness = .73;
+          ${wood ? `
+          if(zeranaInteriorWoodReady>.5){
+            vec3 planks=texture2D(zeranaInteriorWood,meters*vec2(.52,.81)).rgb;
+            diffuseColor.rgb*=mix(vec3(1.),planks*2.18,.88*closeDetail);
+            materialRoughness=.72+.10*grain.r;
+          } else
+          ` : ''}
+          {
+            vec2 board = meters / vec2(.18, 1.65);
+            board.y += .5 * mod(floor(board.x), 2.);
+            vec2 gap = abs(fract(board + .5) - .5);
+            contrast += .15 * (fract(sin(dot(floor(board + .5), vec2(17.7, 9.3))) * 127.1) - .5);
+            contrast -= .25 * (1. - smoothstep(.015,.056,min(gap.x,gap.y)));
+            materialRoughness = .73;
+          }
         } else if (finish == 7.0 || finish == 8.0 || finish == 11.0) {
           bool rollup = finish == 11.0;
           float pitch = rollup ? .095 : (finish == 7.0 ? .18 : .38);
@@ -1231,12 +1240,6 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
           contrast += .16 * grain.g;
           materialRoughness = .90 + .08 * grain.g;
         }
-        ${wood ? `
-        if(finish==14. && zeranaInteriorWoodReady>.5) {
-          vec3 grain=texture2D(zeranaInteriorWood,meters*.74).rgb;
-          diffuseColor.rgb*=mix(vec3(1.),grain*2.12,.83*closeDetail);
-          contrast*=.55;
-        }` : ''}
         diffuseColor.rgb *= 1.0 + closeDetail * contrast ${scans ? '* (1. - scanWeight)' : ''};
       }
       vec2 gridAA=clamp(fwidth(vBuildingGrid.xy),vec2(.001),vec2(.25));

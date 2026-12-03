@@ -245,6 +245,7 @@ async def verify_shelter(browser, url):
 
     context, page, errors = await open_room(box, {'shelter': {'seed':42,'elapsed':0,'changes':[]}})
     try:
+        assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.detailedRefugeProps === 5')
         await use(page,'Fouiller le carton')
         assert (await page.evaluate(read_save))['inventory']['items']['bat'] == 1
         await use(page,'Prendre le carton')

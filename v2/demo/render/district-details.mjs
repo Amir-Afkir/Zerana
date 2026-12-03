@@ -243,6 +243,7 @@ export class DistrictDetails {
     window.__ZERANA_DISTRICT_DEBUG__ = { cells, residentBytes: this.bytes, maxGeometryBytes: this.geometryBudget,
       failedCells: this.failedCells,
       importedFurnitureModels:this.greenery.furniture?.size??0,
+      detailedRefugeProps:this.shelter?.props.models.size??0,
       doorWood:this.doors?.visuals.textures.length?'poly-haven':'fallback',
       interiorWood:this.buildings.interiorWood?.zeranaInteriorWoodReady.value?'poly-haven':'fallback',
       prefetchedKeys:[...this.records].filter(([key,detail])=>detail.stage==='ready'&&!this.stream.shown?.has(key)).map(([key])=>key),

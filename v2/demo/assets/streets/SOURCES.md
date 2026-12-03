@@ -27,6 +27,14 @@ Les trois textures `door-wood*.webp` reprennent [Wood Peeling Paint Weathered](h
 
 `interior-wood.webp` reprend la couleur de [Wood Planks](https://polyhaven.com/a/wood_planks) par Amal Kumar (CC0), projetée en mètres sur les marches, les rampes et les planchers.
 
+`refuge-props.glb` réunit quatre modèles Poly Haven sous CC0, simplifiés et ajustés aux volumes de collision du refuge. Les textures WebP sont intégrées et les maillages sont compressés avec meshoptimizer.
+
+- [Cardboard Box 01](https://polyhaven.com/a/cardboard_box_01) par Rahul Chaudhary
+- [Painted Wooden Chair 02](https://polyhaven.com/a/painted_wooden_chair_02) par Kirill Sannikov
+- [Wooden Crate 02](https://polyhaven.com/a/wooden_crate_02) par James Ray Cock et Jurita Burger
+- [Wooden Stool 01](https://polyhaven.com/a/wooden_stool_01) par Kuutti Siitonen
+- [Dirty Carpet](https://polyhaven.com/a/dirty_carpet) par Rohit Seervi, utilisé sur le tapis original de Zerana
+
 Le mobilier utilisé en jeu provient de `street-furniture.glb`. Les douze modèles sont originaux et peuvent être régénérés avec `node v2/scripts/build-street-furniture.mjs`.
 
 ## Végétation 3D

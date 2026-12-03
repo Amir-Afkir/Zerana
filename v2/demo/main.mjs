@@ -37,6 +37,7 @@ import { PlayerSession } from './runtime/player-session.mjs';
 import { syntheticDistrictStreetStart } from '../src/generation/buildings/synthetic.ts';
 import { DistrictDetails } from './render/district-details.mjs';
 import { DistrictAtmosphere } from './render/district-atmosphere.mjs';
+import { RefugeProps } from './render/refuge-props.mjs';
 import { AddressSearch } from './address/search.mjs';
 import { spawnOrigins } from './game/spawn.mjs';
 import { ShelterLayer } from './game/shelter-layer.mjs';
@@ -54,7 +55,7 @@ let gameSpawnLook;
 let gameLaunch;
 let gameWorldReady=false;
 let zombieEncounter;
-let zombieFactory, shelterLayer, shelterCycle;
+let zombieFactory, shelterLayer, shelterCycle, refugeProps;
 let initializationError;
 const credits = new Set();
 const scheme = new MercatorCellScheme();
@@ -748,7 +749,7 @@ try{
     const next=createGeoAnchor(ecefToGeodetic(threeLocalToEcef([512,0,0],world)));
     view.rebase(next);world=next;syncHorizon();rebases++;playerSession.rebase(next);view.render();refreshMetrics();
   });
-  window.addEventListener('pagehide',()=>{addressSearch.dispose();suspendGameWorld();finishLoadingRelief();districtScenery?.dispose();horizon?.clear();landmarks?.dispose();details.reset();details.doors?.dispose();details.buildings.dispose();details.greenery.dispose();atmosphere.dispose();roadSession.dispose();streamSession.dispose();playerSession.dispose();view.dispose();},{once:true});
+  window.addEventListener('pagehide',()=>{addressSearch.dispose();suspendGameWorld();finishLoadingRelief();districtScenery?.dispose();horizon?.clear();landmarks?.dispose();details.reset();shelterLayer?.dispose();refugeProps?.dispose();details.doors?.dispose();details.buildings.dispose();details.greenery.dispose();atmosphere.dispose();roadSession.dispose();streamSession.dispose();playerSession.dispose();view.dispose();},{once:true});
   if(!gameMode)void build({quickStart:true});
 }catch(error){initializationError=error;status(`Initialisation WebGL impossible : ${error.message}`,true);}
 
@@ -777,7 +778,9 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   zombieEncounter=undefined;
   zombieFactory=undefined;
   shelterLayer?.dispose();
-  shelterLayer=shelter ? new ShelterLayer(view,shelter,onShelterUpdate,getInventory) : undefined;
+  if(shelter)refugeProps??=new RefugeProps(view);
+  shelterLayer=shelter ? new ShelterLayer(view,shelter,onShelterUpdate,getInventory,refugeProps) : undefined;
+  const furniture=shelterLayer ? refugeProps.load() : undefined;
   details.shelter=shelterLayer;
   details.buildings.shelterEnabled=Boolean(shelterLayer);
   window.__ZERANA_GAME_VIEW_DEBUG__ = null;
@@ -809,12 +812,19 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
     import('./game/zombie.mjs').then(async module => ({ template: await module.loadZombie(), Zombie: module.ZombieEncounter })),
     view.scans.load(),
     view.scans.loadBiomes(),
+    furniture,
   ]).catch(error => {
     if(!launch.signal.aborted)loadController?.abort();
     throw new Error('Impossible de charger le monde ou le zombie.', { cause: error });
   });
   launch.signal.throwIfAborted();
   if(!playable)throw new Error('Impossible de préparer un point de départ jouable à cet emplacement.');
+  if(shelterLayer){
+    shelterLayer.refreshAppearance();
+    details.report();
+    await refugeProps.warm();
+    launch.signal.throwIfAborted();
+  }
   zombieFactory=saved=>new encounter.Zombie(encounter.template,view.scene,saved,onDamage);
   zombieEncounter=zombieFactory(zombie);
 }

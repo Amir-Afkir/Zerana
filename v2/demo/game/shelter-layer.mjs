@@ -24,6 +24,25 @@ function itemFits(layout,item,position) {
 function models() {
   const box=(w,h,d,x,y,z,color,tilt=0)=>[new THREE.BoxGeometry(w,h,d).rotateZ(tilt).translate(x,y,z),color];
   const wood=0x6a4830, dark=0x493326, cardboard=0xb38553;
+  const cloth=new THREE.SphereGeometry(1,20,12);
+  const fabric=cloth.attributes.position;
+  const round=(value,exponent)=>Math.sign(value)*Math.abs(value)**exponent;
+  for(let i=0;i<fabric.count;i++){
+    const x=fabric.getX(i), y=fabric.getY(i), z=fabric.getZ(i);
+    const fold=1+.031*Math.sin(x*11+z*9)*Math.cos(y*7);
+    fabric.setXYZ(i,.207*round(x,.53)*fold,Math.max(.008,.113+.102*round(y,.73)*fold),.161*round(z,.69)*fold);
+  }
+  cloth.computeVertexNormals();
+  const strap=(points,radius)=>new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map(point=>new THREE.Vector3(...point))),12,radius,6,false);
+  const bag=[[cloth,0x646a4e],
+    [strap([[-.17,.179,0],[-.086,.211,.003],[.034,.215,.001],[.15,.188,-.01]],.006),0x393e2d],
+    ...[-.107,.11].flatMap(x=>[
+      [strap([[x,.066,-.147],[x,.149,-.139],[x,.192,-.091],[x,.208,0],[x,.188,.095],[x,.121,.144],[x,.069,.151]],.007),0x454738],
+      box(.028,.014,.025,x,.142,.135,0x757360),
+    ]),
+    [strap([[-.095,.203,0],[-.067,.226,.007],[-.006,.237,.013],[.057,.229,.011],[.099,.203,.004]],.008),0x3c3b2e],
+    box(.023,.007,.010,.082,.211,-.004,0x8c836a),
+  ];
   const shapes={
     crate:[box(.64,.39,.48,0,.195,0,wood),box(.63,.044,.48,0,.411,0,0x92704c),
       ...[-.21,.21].map(x=>box(.067,.041,.49,x,.423,0,dark))],
@@ -31,8 +50,7 @@ function models() {
       box(.061,.007,.416,-.045,.305,0,0x746848)],
     chair:[box(.42,.055,.41,0,.123,-.12,wood,-.20),box(.42,.055,.055,0,.21,.27,wood,-.20),
       ...[-.17,.17].flatMap(x=>[box(.052,.40,.051,x,.233,-.26,dark),box(.052,.065,.63,x,.175,.015,wood,-.22)])],
-    bag:[[new THREE.IcosahedronGeometry(1,1).scale(.21,.125,.17).translate(0,.122,0),0x6c7152],
-      box(.26,.021,.26,.02,.205,.018,0x52533e,.12)],
+    bag,
     stool:[box(.38,.063,.38,0,.363,0,0x987959),
       ...[-.13,.13].flatMap(x=>[-.13,.13].map(z=>box(.059,.36,.059,x,.18,z,wood)))],
     camp:[box(1.47,.026,1.20,0,.015,0,0x818368),box(1.41,.006,.062,0,.03,.53,0xb3a47a),
@@ -84,13 +102,14 @@ function clearCamp(room) {
 }
 
 export class ShelterLayer {
-  constructor(view, initial, onUpdate, getInventory) {
+  constructor(view, initial, onUpdate, getInventory, props) {
     this.view=view;
     this.mission=new ShelterMission(initial);
     this.handles=new Set();
     this.rooms=new Map();
     this.onUpdate=onUpdate;
     this.getInventory=getInventory;
+    this.props=props;
     this.geometry=models();
     this.flashlight=new RefugeFlashlight(view);
     this.material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.89});
@@ -117,7 +136,8 @@ export class ShelterLayer {
       const id=doorKey(plan.building), group=new THREE.Group();
       group.name='shelter-interior';
       const place=(kind,pos,yaw)=>{
-        const mesh=new THREE.Mesh(this.geometry.get(kind),this.material);
+        const model=this.props.models.get(kind);
+        const mesh=new THREE.Mesh(model?.geometry??this.geometry.get(kind),model?.material??this.material);
         mesh.position.fromArray(pos);
         mesh.rotation.y=yaw;
         mesh.receiveShadow=true;
@@ -134,8 +154,10 @@ export class ShelterLayer {
         return {...item,id:itemId,position,mesh};
       });
       const yaw=plan.shelter.azimuth;
-      place('camp',plan.shelter.camp,yaw);
-      const room={id,handle,plan,group,items,doors:portals.doors.filter(door=>door.plan.building===plan.building)};
+      const camp=place('camp',plan.shelter.camp,yaw);
+      const shadows=this.props.contactShadows(items);
+      group.add(shadows);
+      const room={id,handle,plan,group,items,camp,shadows,doors:portals.doors.filter(door=>door.plan.building===plan.building)};
       const placed=this.mission.flashlights.get(id);
       if (placed && Math.abs(placed.position[1]-plan.floor)<.14 &&
           itemFits(plan.shelter,{kind:'flashlight',yaw:placed.yaw},placed.position))
@@ -151,11 +173,24 @@ export class ShelterLayer {
 
   collide(handle) { handle.physics.setInteriorProps(handle.cell.packet,propIndex(handle.rooms)); }
 
+  refreshAppearance() {
+    const models=this.props.models;
+    for (const {items,camp} of this.rooms.values()) {
+      for (const {kind,mesh} of [...items,{kind:'camp',mesh:camp}]) {
+        const model=models.get(kind);
+        if(!model)continue;
+        mesh.geometry=model.geometry;
+        mesh.material=model.material;
+      }
+    }
+  }
+
   release(handle) {
     if (!this.handles.delete(handle)) return;
     handle.physics.setInteriorProps(handle.cell.packet,null);
     for (const room of handle.rooms) {
       room.group.removeFromParent();
+      room.shadows.dispose();
       this.rooms.delete(room.id);
     }
   }
@@ -274,6 +309,7 @@ export class ShelterLayer {
       case 'carry':
         if (!this.mission.carry(room.id,item.id)) return {message:'Impossible de prendre cet objet.'};
         item.mesh.visible=false;
+        this.props.updateContacts(room.shadows,room.items);
         this.collide(room.handle);
         this.flashlight.invalidate();
         return {noise:pose.footEcef,message:`Tu portes ${PROP[item.kind].label}. Vise un espace libre pour le poser.`};
@@ -307,6 +343,7 @@ export class ShelterLayer {
     item.position=position;
     item.mesh.position.fromArray(position);
     item.mesh.visible=true;
+    this.props.updateContacts(room.shadows,room.items);
     this.collide(room.handle);
     this.flashlight.invalidate();
   }
@@ -337,7 +374,7 @@ export class ShelterLayer {
       const action=this.suggest(pose,frame,physics,here);
       this.preview.visible=Boolean(action?.position);
       if (action?.position) {
-        this.preview.geometry=action.item.kind==='flashlight' ? this.flashlight.body : this.geometry.get(action.item.kind);
+        this.preview.geometry=action.item.kind==='flashlight' ? this.flashlight.body : action.item.mesh.geometry;
         this.preview.position.fromArray(ecefToThreeLocal(threeLocalToEcef(action.position,action.room.handle.cell.packet.anchor),frame));
         const direction=transformDirection([Math.cos(action.item.yaw),0,-Math.sin(action.item.yaw)],
           frameTransform(action.room.handle.cell.packet.anchor,frame));
