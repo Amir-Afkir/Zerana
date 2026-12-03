@@ -3,9 +3,8 @@ import { woodlandTreeGeometry } from './woodland-tree.mjs';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
+import { treeInstanceAppearance } from './woodland-canopy.mjs';
 
-const leafTints = [0xd8ebbc, 0xb9d8a0, 0xe7deb0, 0xd6e5c0, 0xf0e4b3];
-const forestTints = [0xe8edcf, 0xc4d4b8, 0xeadcaa, 0xd4e3bf, 0xdfe6d1];
 const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
 const CANOPY_LOD_OUT_METERS = 70;
@@ -260,10 +259,9 @@ function streetInstances(name, geometry, material, entries, kind, shadows) {
       transform.scale.set(entry.radiusMeters, entry.heightMeters, entry.radiusMeters);
     } else if (kind === 'tree') {
       // Elongation and bearing vary for each tree and stay identical in both LODs.
-      const spread=.86+.06*entry.leafTint;
-      transform.scale.set(entry.radiusMeters*spread, entry.heightMeters, entry.radiusMeters/spread);
-      const palette = entry.variant === 'woodland' || entry.variant === 'conifer' ? forestTints : leafTints;
-      mesh.setColorAt(i, tint.setHex(palette[entry.leafTint]));
+      treeInstanceAppearance(transform.scale,tint,entry.radiusMeters,entry.heightMeters,entry.leafTint,
+        entry.variant==='woodland'||entry.variant==='conifer');
+      mesh.setColorAt(i,tint);
     } else if (kind !== 'lamp') {
       transform.scale.set(entry.widthMeters, entry.heightMeters, entry.lengthMeters);
     }
@@ -450,12 +448,13 @@ export class StreetGreeneryView {
     if (!entry) {
       entry = { model: null, waiting: new Set() };
       this.models.set(kind, entry);
-      const loading = loadStreetFoliage(kind,this.windTime);
+      const loading = loadStreetFoliage(kind,this.windTime,this.view.canopies);
       entry.loading = loading.then(model => {
         if (this.models.get(kind) !== entry) {
           disposeStreetModel(model);
           return;
         }
+        if (!model) return;
         entry.model = model;
         for (const pending of entry.waiting) this.applyModel(pending, model);
       }, () => { /* The cell already has procedural geometry for this model. */ })

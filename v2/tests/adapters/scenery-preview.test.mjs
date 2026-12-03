@@ -9,6 +9,7 @@ import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { DISTRICT_SCENERY_LEVEL } from '../../src/generation/buildings/synthetic.ts';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
+import { CANOPY_STRIDE, SECTOR_CANOPY_LIMIT } from '../../demo/hydro/canopy-preview.mjs';
 
 const z = 16, scale = 2 ** z, x = 33196, y = 22545, extent = 4096;
 const ll = ([u,v]) => [(u+x)/scale,(v+y)/scale];
@@ -45,10 +46,11 @@ test('distant sector uses common terrain, real layers and one ownership UV per b
   assert.ok(roads.positions.some((v,i)=>i%3===1 && v>35),'the shared elevated deck remains above the raw ground');
   assert.ok(waterLayer.uvs.every((v,i)=>i%2===0 || v<=.25));
   for (let i=0; i<buildings.uvs.length; i+=2) assert.deepEqual(buildings.uvs.slice(i,i+2),buildings.uvs.slice(0,2));
-  assert.ok(trees.positions.length>0);
-  assert.ok(trees.positions[1]+2<trees.positions[10], 'the preview crown has a trunk down to the ground');
-  for(let i=0;i<40;i+=2)assert.deepEqual(trees.uvs.slice(i,i+2),trees.uvs.slice(0,2));
+  assert.ok(trees.canopies.length>0&&trees.canopies.length<=CANOPY_STRIDE*SECTOR_CANOPY_LIMIT);
+  assert.ok(trees.canopies.every(Number.isFinite));
+  assert.ok(trees.canopies[5]>2,'the tree rises above its anchor');
   for (const layer of sector.layers) {
+    if (layer.kind==='trees') continue;
     assert.ok(layer.positions.every(Number.isFinite));
     assert.ok(layer.normals.every(Number.isFinite));
     assert.ok(layer.indices.every(i => i < layer.positions.length/3));
@@ -58,7 +60,7 @@ test('distant sector uses common terrain, real layers and one ownership UV per b
   assert.equal(transfer.length,new Set(transfer).size);
   assert.ok(transfer.reduce((sum,buffer)=>sum+buffer.byteLength,0)<1024**2);
   const copy = structuredClone(sector,{transfer});
-  assert.ok(copy.layers.every(layer=>layer.positions.byteLength>0));
+  assert.ok(copy.layers.every(layer=>(layer.canopies??layer.positions).byteLength>0));
   assert.ok(relief[0].positions.byteLength>0,'moving scenery buffers does not detach the relief');
 });
 
@@ -77,8 +79,9 @@ test('distant measured trees are visible over gardens outside mapped woodland', 
   const [observed]=buildSceneryPreview({tiles:[garden],relief,revision:'fixture',landscape});
   assert.ok(!unobserved.layers.some(layer=>layer.kind==='trees'));
   const trees=observed.layers.find(layer=>layer.kind==='trees');
-  assert.equal(trees.positions.length,60);
-  assert.ok(trees.uvs.every((value,i)=>Math.abs(value-[.75,.65][i%2])<1e-6));
+  assert.equal(trees.canopies.length,CANOPY_STRIDE);
+  assert.ok(trees.canopies.slice(3,5).every((value,i)=>Math.abs(value-[.75,.65][i])<1e-6));
+  assert.deepEqual(Array.from(trees.canopies.slice(5,7)),[14,5]);
 });
 
 test('district horizon continues the ground, roads and settled vegetation between sectors', () => {
@@ -88,6 +91,7 @@ test('district horizon continues the ground, roads and settled vegetation betwee
     assert.deepEqual(sector.layers.map(layer=>layer.kind),['cover','road','buildings','trees']);
     assert.ok(sector.layers[0].complete);
     for (const layer of sector.layers){
+      if (layer.kind==='trees') continue;
       assert.ok(layer.indices.every(index=>index<layer.positions.length/3));
       assert.ok(layer.positions.every(Number.isFinite));
     }

@@ -10,6 +10,7 @@ import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { addSurfaceDetail, createSurfaceDetailTexture } from './surface-detail.mjs';
 import { groundCoverTexture, stitchGroundCover } from './ground-cover.mjs';
+import { WoodlandCanopyAtlases } from './woodland-canopy.mjs';
 import { districtPaving, updateDistrictApproaches } from './district-paving.mjs';
 import { sportPaintUniforms } from './sport-paint.mjs';
 
@@ -61,6 +62,7 @@ export class TerrainView{
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.scans=createScannedMaterials(this.renderer.capabilities.getMaxAnisotropy());
+    this.canopies=new WoodlandCanopyAtlases();
     this.surfaceDetail=createSurfaceDetailTexture(this.renderer.capabilities.getMaxAnisotropy());
     this.renderer.domElement.setAttribute('aria-label','Terrain 3D');
     container.appendChild(this.renderer.domElement);
@@ -442,6 +444,6 @@ export class TerrainView{
     if(this.disposed)return;this.disposed=true;cancelAnimationFrame(this.frame);
     this.observer.disconnect();this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost',this.contextLost);
-    this.clearPatch();this.scans.dispose();this.surfaceDetail.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
+    this.clearPatch();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
   }
 }

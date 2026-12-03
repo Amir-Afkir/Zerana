@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { canopyCardGeometry, fetchCanopyAtlas, projectCanopyCard } from './woodland-canopy.mjs';
 
 export function foliageWind(strength) {
   return `
@@ -39,63 +40,33 @@ function treeSlices() {
 
 // A whole crown per view keeps the trunk connected at oblique angles. Eight
 // horizontal views and an overhead view share one texture and one instanced draw.
-async function loadWoodlandCanopy(url, wind) {
-  const map = await new THREE.TextureLoader().loadAsync(url.href);
-  map.colorSpace = THREE.SRGBColorSpace;
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position',new THREE.Float32BufferAttribute([
-    -1,0,0, 1,0,0, 1,1,0, -1,1,0, -1,.73,1, 1,.73,1, 1,.73,-1, -1,.73,-1,
-  ],3));
-  geometry.setAttribute('normal',new THREE.Float32BufferAttribute([
-    0,.8,.6, 0,.8,.6, 0,1,0, 0,1,0, 0,1,0, 0,1,0, 0,1,0, 0,1,0,
-  ],3));
-  geometry.setAttribute('uv',new THREE.Float32BufferAttribute([0,0,1,0,1,1,0,1,0,0,1,0,1,1,0,1],2));
-  geometry.setIndex([0,1,2,0,2,3,4,5,6,4,6,7]);
-  geometry.computeBoundingSphere();
-  const cutout = { map, side: THREE.DoubleSide, alphaTest: .29 };
-  const material = new THREE.MeshLambertMaterial(cutout);
-  const depthMaterial = new THREE.MeshDepthMaterial({ ...cutout, depthPacking: THREE.RGBADepthPacking });
-  material.shadowSide = THREE.DoubleSide;
-  const projectCanopy = shader => {
-    shader.uniforms.streetWindTime=wind;
-    shader.vertexShader='uniform float streetWindTime;\n'+shader.vertexShader;
-    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `
-      #include <begin_vertex>
-      mat4 frame = modelViewMatrix;
-      #ifdef USE_INSTANCING
-        frame *= instanceMatrix;
-      #endif
-      vec3 eye = isOrthographic ? vec3(0.,0.,1.) : normalize(-(frame*vec4(0.,.5,0.,1.)).xyz);
-      vec3 direction=vec3(dot(eye,normalize(frame[0].xyz)),dot(eye,normalize(frame[1].xyz)),dot(eye,normalize(frame[2].xyz)));
-      float angle=atan(direction.x,direction.z);
-      bool overhead=direction.y>.84;
-      bool topFace=abs(position.z)>.5;
-      float index=overhead ? 8. : mod(floor(angle*1.27323954+.5)+8.,8.);
-      vMapUv=(uv+vec2(mod(index,3.),2.-floor(index/3.)))/3.;
-      if (!topFace) transformed.xz=position.x*vec2(cos(angle),-sin(angle));
-      ${foliageWind(.046)}
-    `).replace('#include <project_vertex>', `
-      #include <project_vertex>
-      if (topFace!=overhead) gl_Position=vec4(2.,2.,2.,1.);
-    `);
-  };
+async function loadWoodlandCanopy(species,wind,canopies) {
+  const map=await (canopies?canopies.load(species):fetchCanopyAtlas(species));
+  if (!map) return null;
+  const geometry=canopyCardGeometry();
+  const cutout={map,side:THREE.DoubleSide,alphaTest:.29};
+  const material=new THREE.MeshLambertMaterial(cutout);
+  const depthMaterial=new THREE.MeshDepthMaterial({...cutout,depthPacking:THREE.RGBADepthPacking});
+  material.shadowSide=THREE.DoubleSide;
   // The sun's orthographic pass reads the same silhouette from its own angle.
-  for (const pass of [material, depthMaterial]) {
-    pass.customProgramCacheKey = () => 'zerana-woodland-canopy-v3';
-    pass.onBeforeCompile = projectCanopy;
+  for (const pass of [material,depthMaterial]) {
+    pass.customProgramCacheKey=()=> 'zerana-woodland-canopy-v4';
+    pass.onBeforeCompile=shader=>{
+      shader.uniforms.streetWindTime=wind;
+      shader.vertexShader='uniform float streetWindTime;\n'+shader.vertexShader;
+      projectCanopyCard(shader,'vMapUv',foliageWind(.046));
+    };
   }
-  return { geometry, material, depthMaterial };
+  return {geometry,material,depthMaterial,sharedMap:canopies?map:null};
 }
 
-export async function loadStreetFoliage(kind, wind = {value:0}) {
+export async function loadStreetFoliage(kind, wind = {value:0}, canopies) {
   const urls = {
-    'oak-canopy': new URL('../assets/streets/oak-canopy.webp', import.meta.url),
-    'pine-canopy': new URL('../assets/streets/pine-canopy.webp', import.meta.url),
     'oak-mesh': new URL('../assets/streets/oak-tree.glb', import.meta.url),
     'pine-mesh': new URL('../assets/streets/pine-tree.glb', import.meta.url),
     'fern-mesh': new URL('../assets/streets/forest-fern.glb', import.meta.url),
   };
-  if (kind.endsWith('-canopy')) return loadWoodlandCanopy(urls[kind], wind);
+  if (kind.endsWith('-canopy')) return loadWoodlandCanopy(kind.split('-')[0],wind,canopies);
   if (kind.endsWith('-mesh')) {
     const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
     const { scene } = await new GLTFLoader().loadAsync(urls[kind].href);
@@ -254,7 +225,7 @@ export function disposeStreetModel(model, released = new Set()) {
     if(released.has(material))continue;
     released.add(material);
     for(const map of Object.values(material).filter(value=>value?.isTexture)){
-      if(!released.has(map)){map.dispose();released.add(map);}
+      if(map!==model.sharedMap&&!released.has(map)){map.dispose();released.add(map);}
     }
     material.dispose();
   }

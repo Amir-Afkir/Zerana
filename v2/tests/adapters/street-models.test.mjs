@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { Group, Vector3, Matrix4, PerspectiveCamera } from 'three';
+import { Group, Vector3, Matrix4, PerspectiveCamera, Texture, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { disposeStreetModel, prepareStreetFurniture, STREET_FURNITURE_MODELS } from '../../demo/render/street-models.mjs';
+import { disposeStreetModel, loadStreetFoliage, prepareStreetFurniture, STREET_FURNITURE_MODELS } from '../../demo/render/street-models.mjs';
 import { StreetGreeneryView } from '../../demo/render/street-greenery.mjs';
+import {WoodlandCanopyAtlases} from '../../demo/render/woodland-canopy.mjs';
 
 test('the furniture pack imports each PBR model and shares it between metric street instances', async () => {
   const file=await readFile(new URL('../demo/assets/streets/street-furniture.glb',import.meta.url));
@@ -71,4 +72,19 @@ test('imported vegetation selects exactly one level per plant and retains its me
   view.remove(handle);
   view.dispose();
   assert.equal(resources.size, 0);
+});
+
+test('the distant and street canopies borrow one atlas with a shared lifetime',async t=>{
+  const atlas=new Texture(),canopies=new WoodlandCanopyAtlases();
+  let disposed=0;
+  atlas.addEventListener('dispose',()=>disposed++);
+  const loader=t.mock.method(TextureLoader.prototype,'loadAsync',async()=>atlas);
+  const [map,street]=await Promise.all([canopies.load('oak'),loadStreetFoliage('oak-canopy',undefined,canopies)]);
+  assert.equal(loader.mock.callCount(),1);
+  assert.equal(map,street.material.map);
+  assert.equal(map,canopies.uniforms.oakCanopy.value);
+  disposeStreetModel(street);
+  assert.equal(disposed,0);
+  canopies.dispose();
+  assert.equal(disposed,1);
 });

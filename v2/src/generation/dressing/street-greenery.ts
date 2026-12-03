@@ -8,7 +8,7 @@ import { environmentAt } from '../environment/kernel.js';
 import type { EnvironmentCell } from '../environment/kernel.js';
 import { LAND_SURFACE_IDS } from '../environment/land-cover.js';
 import type { LandCoverTexture } from '../environment/land-cover.js';
-import type { SurfaceCover } from '../environment/model.js';
+import type { EnvironmentAttributes, SurfaceCover } from '../environment/model.js';
 import { fraction, value } from '../roads/exact.js';
 import { metricAt } from '../roads/footprint.js';
 import type { RoadGraph } from '../roads/model.js';
@@ -383,6 +383,45 @@ function woodlandStand([u, v]: MapPoint): number {
     (sample(0, 1) * (1 - tx) + sample(1, 1) * tx) * ty;
 }
 
+export function treePlotCandidates(west:number,north:number,east:number,south:number):
+  { point:MapPoint; id:string; priority:number }[] {
+  const candidates: { point:MapPoint; id:string; priority:number }[] = [];
+  for (let row=Math.floor(north*TREE_GRID);row<Math.ceil(south*TREE_GRID);row++) {
+    for (let col=Math.floor(west*TREE_GRID);col<Math.ceil(east*TREE_GRID);col++) {
+      const id=`tree/${row}/${col}`;
+      const u=(col+.2+.6*random(buildingSeed(id+'/u')))/TREE_GRID;
+      const v=(row+.2+.6*random(buildingSeed(id+'/v')))/TREE_GRID;
+      if (u>=west&&u<east&&v>=north&&v<south) candidates.push({point:[u,v],id,priority:random(buildingSeed(id+'/density'))});
+    }
+  }
+  return candidates;
+}
+
+export function woodlandTreeAt(point:MapPoint,id:string,priority:number):boolean {
+  if (priority<.08&&buildingSeed(id)%4===0) return false;
+  return priority<Math.max(.12,Math.min(.96,(woodlandStand(point)-.12)*1.9));
+}
+
+export function woodlandSpecies(attributes:readonly EnvironmentAttributes[],id:string):'conifer'|'woodland' {
+  return attributes.some(a=>a.leafType==='needleleaved'||a.leafType==='mixed'&&buildingSeed(id)%2===0||
+    ['coniferous','needleleaved','needleleaf'].includes(a.sourceType))?'conifer':'woodland';
+}
+
+export function streetTreeShape(id:string,variant:NonNullable<StreetTree['variant']>,depth:number,source?:StreetDressingFeature) {
+  const seed=buildingSeed(id),variation=random(buildingSeed(id+'/size'));
+  let height=variant==='scrub'?.9+variation*1.6:variant==='orchard'?2.8+variation*1.3:4.8+variation*3.2;
+  if (variant==='woodland'||variant==='conifer') {
+    const age=random(buildingSeed(id+'/age'));
+    height=age<.24?3.8+variation*4.5:age>.8?19+variation*8:9+variation*9;
+    height*=.66+.34*depth;
+  }
+  const {heightMeters:measuredHeight,radiusMeters:measuredRadius}=source??{};
+  const heightMeters=Math.min(45,Math.max(.8,measuredHeight!==undefined&&Number.isFinite(measuredHeight)?measuredHeight:height));
+  const radius=heightMeters*(variant==='scrub'?.55:variant==='orchard'?.48:variant==='woodland'?.36:.26);
+  const radiusMeters=Math.min(9,Math.max(.3,measuredRadius!==undefined&&Number.isFinite(measuredRadius)?measuredRadius:radius));
+  return {heightMeters,radiusMeters,leafTint:seed%5,bearingRad:random(seed)*2*Math.PI,variant};
+}
+
 const exact = ([u, v]: MapPoint) => ({
   u: fraction(Math.round(u * SAMPLE_SCALE), SAMPLE_SCALE),
   v: fraction(Math.round(v * SAMPLE_SCALE), SAMPLE_SCALE),
@@ -524,21 +563,13 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     source?: StreetDressingFeature, separation = origin === 'mapped' ? 1 : 4): void => {
     if (trees.length >= STREET_DRESSING_LIMITS.trees || ids.has(id) ||
       origin==='inferred'&&(paved(point)||options.vegetationObserved?.(...point))) return;
-    const seed = buildingSeed(id), variation = random(buildingSeed(id + '/size'));
-    let height = variant === 'scrub' ? .9 + variation * 1.6 : variant === 'orchard' ? 2.8 + variation * 1.3 : 4.8 + variation * 3.2;
-    if (variant === 'woodland' || variant === 'conifer') {
-      const age = random(buildingSeed(id + '/age'));
-      height = age < .24 ? 3.8 + variation * 4.5 : age > .8 ? 19 + variation * 8 : 9 + variation * 9;
-      height *= .66 + .34 * woodlandDepth(point);
-    }
-    const heightMeters = scalar(source?.heightMeters, height, .8, 45);
-    const radiusMeters = scalar(source?.radiusMeters, heightMeters * (variant === 'scrub' ? .55 : variant==='orchard' ? .48 : variant === 'woodland' ? .36 : .26), .3, 9);
+    const shape=streetTreeShape(id,variant,variant==='woodland'||variant==='conifer'?woodlandDepth(point):1,source);
+    const {radiusMeters}=shape;
     const ground = position(point, origin === 'mapped' ? Math.min(.55, radiusMeters) : Math.max(.55, radiusMeters * .65), origin === 'inferred');
     if (!ground || trees.some(t => inReach(ground, t.position, separation))
       || lamps.some(lamp => inReach(ground, lamp.position, 1.7))
       || furnishings.some(item => inReach(ground,item.position,1.5))) return;
-    trees.push({ id, position: ground, heightMeters, radiusMeters, bearingRad: random(seed) * 2 * Math.PI,
-      leafTint: seed % 5, variant, origin });
+    trees.push({id,position:ground,...shape,origin});
     ids.add(id);
   };
   const lamp = (id: string, point: MapPoint, bearingRad: number, origin: Origin): void => {
@@ -735,15 +766,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   if (land?.fragments.length || covers.length) {
     const houses = envelopes.filter(b => b.kind === 'residential' && b.floors <= 2
       && b.typology !== 'garage' && b.typology !== 'shed');
-    const candidates: { point: MapPoint; id: string; priority: number }[] = [];
-    for (let row = Math.floor(north * TREE_GRID); row < Math.ceil(south * TREE_GRID); row++) {
-      for (let col = Math.floor(west * TREE_GRID); col < Math.ceil(east * TREE_GRID); col++) {
-        const id = ['tree', row, col].join('/');
-        const u = (col + .2 + .6 * random(buildingSeed(id + '/u'))) / TREE_GRID;
-        const v = (row + .2 + .6 * random(buildingSeed(id + '/v'))) / TREE_GRID;
-        if (owned([u, v])) candidates.push({ point: [u, v], id, priority: random(buildingSeed(id + '/density')) });
-      }
-    }
+    const candidates=treePlotCandidates(west,north,east,south);
     for (const { point, id, priority } of candidates.sort((a, b) => a.priority - b.priority)) {
       if (trees.length >= STREET_DRESSING_LIMITS.trees) break;
       const attrs = coverAt(point);
@@ -756,9 +779,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
         furnish(id+'/stump',point,'stump',priority*65);
       } else if (types.includes('WOOD')) {
         // The density field spans cells, leaving light gaps between stands within the mapped wood.
-        const density = Math.max(.12, Math.min(.96, (woodlandStand(point) - .12) * 1.9));
-        if (priority < density) tree(id,point,
-          attrs.some(a=>a.leafType==='needleleaved' || a.leafType==='mixed' && buildingSeed(id)%2===0 || ['coniferous','needleleaved','needleleaf'].includes(a.sourceType)) ? 'conifer' : 'woodland','inferred');
+        if (woodlandTreeAt(point,id,priority)) tree(id,point,woodlandSpecies(attrs,id),'inferred');
       } else if (types.includes('SCRUB') && priority < .54) tree(id, point, 'scrub', 'inferred');
       else if ((types.includes('GRASS') || attrs.some(a => a.use === 'PARK')) && priority < .19) {
         tree(id, point, 'street', 'inferred');

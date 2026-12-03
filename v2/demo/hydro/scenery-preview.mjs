@@ -7,23 +7,25 @@ import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { projectMercator, unprojectMercator } from '../../src/geo/mercator.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { meters } from '../../src/geo/units.ts';
-import { clipEnvironmentCell } from '../../src/generation/environment/kernel.ts';
+import { clipEnvironmentCell, environmentAt } from '../../src/generation/environment/kernel.ts';
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { buildBuildingPacket, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
-import { BUILDING_LIMITS, buildingSeed } from '../../src/generation/buildings/model.ts';
+import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
 import { DISTRICT_GRID, syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
-import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
+import { districtStreetDressing, streetTreeShape, treePlotCandidates, woodlandTreeAt, woodlandSpecies } from '../../src/generation/dressing/street-greenery.ts';
+import { canopyPreview } from './canopy-preview.mjs';
 import { metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { haramPavingAt, makkahClockBaseAt, nearMakkah } from '../../src/generation/landmarks/catalog.ts';
 import { DEFAULT_ROAD_WIDTHS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
+import { fraction } from '../../src/generation/roads/exact.ts';
 import { ROAD_SIDEWALK_WIDTH_METERS } from '../../src/generation/roads/street-layout.ts';
 import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
 import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
 
-const LAYER_VERTICES = { cover: 289, road: 7600, water: 2200, buildings: 12200, trees: 4000 };
+const LAYER_VERTICES = { cover: 289, road: 7600, water: 2200, buildings: 12200 };
 const MAX_PARENT_LEVEL_GAP = 2;
 const MAX_SECTORS = 16;
 const GROUND_LIFT = .08;
@@ -400,56 +402,32 @@ function coverClass(cover, [u,v]) {
   return x < 0 || y < 0 || x >= cover.size || y >= cover.size ? 0 : cover.materialIds[(cover.size-1-y)*cover.size+x];
 }
 
-function treeSilhouette(trees,uv,[x,y,z],seed,plant){
-  const height=plant?.heightMeters??6+(seed>>>19&15)*.7, radius=plant?.radiusMeters??height*.41;
-  const turn=(seed&255)/255*Math.PI*2;
-  const leaf=seed%3===0?[.084,.145,.072]:[.105,.172,.080];
-  const bark=[.093,.068,.044];
-  const ring=(sides,width,altitude,normalY,color,jitter=0)=>Array.from({length:sides},(_,i)=>{
-    const angle=turn+i*2*Math.PI/sides;
-    const a=Math.cos(angle),b=Math.sin(angle);
-    const irregularity=1+jitter*Math.sin(i*2.39+turn);
-    const normalScale=Math.hypot(1,normalY);
-    return trees.vertex([x+a*width*irregularity,y+altitude,z+b*width*irregularity],uv,
-      color,[a/normalScale,normalY/normalScale,b/normalScale]);
-  });
-  const join=(lower,upper)=>lower.forEach((a,i)=>{
-    const j=(i+1)%lower.length;
-    trees.indices.push(a,upper[i],lower[j],lower[j],upper[i],upper[j]);
-  });
-  join(ring(3,height*.055,-.08,0,bark),ring(3,height*.034,height*.63,0,bark));
-  const lower=ring(6,radius*.89,height*.43,-.32,leaf.map(v=>v*.76),.21);
-  const upper=ring(6,radius*(plant?.variant==='conifer'?.44:.72),height*.77,.51,leaf,.25);
-  const bottom=trees.vertex([x,y+height*.28,z],uv,leaf.map(v=>v*.72),[0,-1,0]);
-  const top=trees.vertex([x+radius*.12*Math.cos(turn),y+height,z+radius*.12*Math.sin(turn)],uv,
-    leaf.map(v=>v*1.12),[0,1,0]);
-  join(lower,upper);
-  for(let i=0;i<6;i++){
-    const j=(i+1)%6;
-    trees.indices.push(lower[i],lower[j],bottom,upper[j],upper[i],top);
-  }
-}
-
-function treeLayer(frame, cover, landscape) {
-  const trees = layerBuilder('trees'), grid = 14;
-  const measured=landscape?.featuresAt(frame.id).filter(plant=>plant.kind==='tree'&&plant.variant!=='scrub')??[];
-  measured.sort((a,b)=>b.radiusMeters*b.heightMeters-a.radiusMeters*a.heightMeters||a.id.localeCompare(b.id));
-  for(const plant of measured){
-    if(!trees.room(20))return trees.finish();
+function treeLayer(frame, cover, landscape, mappedTrees, environment) {
+  const trees=canopyPreview();
+  const measured=landscape?.featuresAt(frame.id)??[];
+  for (const plant of [...mappedTrees,...measured]) {
+    if (plant.kind!=='tree'||plant.variant==='scrub') continue;
     const uv=frame.toUV(...plant.coordinates[0]);
-    const ground=frame.sample(uv);
-    if(ground)treeSilhouette(trees,uv,ground,buildingSeed(`mapped/tree/${plant.id}`),plant);
+    if (cover&&coverClass(cover,uv)===LAND_SURFACE_IDS.WATER) continue;
+    const tree=streetTreeShape(`mapped/tree/${plant.id}`,plant.variant??'street',1,plant);
+    trees.add(uv,frame.sample(uv),tree,true);
   }
-  if (!cover || !cover.materialIds.includes(LAND_SURFACE_IDS.WOOD)) return trees.finish();
-  for (let y = 0; y < grid; y++) for (let x = 0; x < grid; x++) {
-    if (!trees.room(20)) return trees.finish();
-    const id = buildingSeed(`${frame.id.x}/${frame.id.y}/${x}/${y}`);
-    const uv = [(x+.17+(id&255)/420)/grid,(y+.17+(id>>>8&255)/420)/grid];
-    if (coverClass(cover,uv)!==LAND_SURFACE_IDS.WOOD || (id>>>16&255)<40) continue;
-    if (landscape?.vegetationObserved(...frame.geographic(uv)))continue;
-    const ground = frame.sample(uv);
-    if (!ground) continue;
-    treeSilhouette(trees,uv,ground,id);
+  if (frame.id.level<16||!cover?.materialIds.includes(LAND_SURFACE_IDS.WOOD)) return trees.finish();
+  const [west,north]=frame.geographic([0,0]),[east,south]=frame.geographic([1,1]);
+  const [du,dv]=frame.metric.map(extent=>8/extent);
+  const typed=environment?.fragments.filter(({shape:{attributes}})=>attributes.leafType==='mixed'||
+    woodlandSpecies([attributes],'')==='conifer');
+  const forests=typed?.length?{...environment,fragments:typed}:null;
+  const exact=n=>fraction(Math.round(n*2**48),2**48);
+  for (const {point,id,priority} of treePlotCandidates(west,north,east,south)) {
+    const uv=frame.toUV(...point);
+    if (coverClass(cover,uv)!==LAND_SURFACE_IDS.WOOD||!woodlandTreeAt(point,id,priority)||
+        landscape?.vegetationObserved(...point)) continue;
+    const [u,v]=uv;
+    const depth=[[u-du,v],[u+du,v],[u,v-dv],[u,v+dv]]
+      .filter(neighbour=>coverClass(cover,neighbour)===LAND_SURFACE_IDS.WOOD).length/4;
+    const species=forests?woodlandSpecies(environmentAt(forests,{u:exact(point[0]),v:exact(point[1])}),id):'woodland';
+    trees.add(uv,frame.sample(uv),streetTreeShape(id,species,depth));
   }
   return trees.finish();
 }
@@ -465,7 +443,7 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const survey=landscape?.intersects(id)?landscape:null;
     const cover = urbanGround(frame,environment ? buildLandCover(environment,id,[],[],[],undefined,survey?.surfaces) : null,footprints);
     const layers = [cover&&groundCover(frame,cover),roadLayer(frame,tile,bridgeProfiles,cover),waterLayer(frame,profile),
-      buildingLayer(frame,footprints,profile?.footprints),treeLayer(frame,cover,survey)].filter(Boolean);
+      buildingLayer(frame,footprints,profile?.footprints),treeLayer(frame,cover,survey,tile.dressingFeatures??[],environment)].filter(Boolean);
     if (layers.length) packets.push({ id, revision: tile.sceneryRevision??revision, anchor: frame.anchor, layers });
   }
   return packets;
@@ -490,7 +468,7 @@ function districtRoadLayer(frame) {
 }
 
 function districtTrees(frame,sampler) {
-  const trees=layerBuilder('trees');
+  const trees=canopyPreview();
   const {id}=frame;
   const subdivisions=4;
   for(let y=0;y<4;y++)for(let x=0;x<4;x++){
@@ -500,10 +478,9 @@ function districtTrees(frame,sampler) {
     const transform=frameTransform(terrain.anchor,frame.anchor);
     for (const tree of districtStreetDressing(terrain,buildings).trees) {
       if (!tree.variant || tree.variant==='street') continue;
-      if (!trees.room(20)) return trees.finish();
       const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(tree.position,terrain.anchor));
       const {u,v}=projectMercator(longitudeRad,latitudeRad);
-      treeSilhouette(trees,frame.toUV(u,v),transformPoint(tree.position,transform),buildingSeed(tree.id),tree);
+      trees.add(frame.toUV(u,v),transformPoint(tree.position,transform),tree);
     }
   }
   return trees.finish();
@@ -518,11 +495,11 @@ export function buildDistrictScenery(id) {
   const frame=sectorFrame(id,[relief],source);
   const layers=[groundCover(frame,null,colorsOf(0x696d4c),-.015),districtRoadLayer(frame),
     buildingLayer(frame,syntheticBuildingFootprints(id),[],true),districtTrees(frame,sampler)].filter(Boolean);
-  return {id,revision:'district-horizon-v1',anchor:frame.anchor,layers};
+  return {id,revision:'district-horizon-v2',anchor:frame.anchor,layers};
 }
 
 export function sceneryTransfer(packets) {
-  return packets.flatMap(packet=>packet.layers.flatMap(layer=>[layer.positions.buffer,layer.normals.buffer,
+  return packets.flatMap(packet=>packet.layers.flatMap(layer=>layer.canopies?[layer.canopies.buffer]:[layer.positions.buffer,layer.normals.buffer,
     layer.uvs.buffer,layer.colors.buffer,layer.indices.buffer,...(layer.map?[layer.map.rgba.buffer]:[]),
     ...(layer.facades?[layer.facades.buffer]:[])]));
 }

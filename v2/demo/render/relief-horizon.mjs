@@ -6,6 +6,8 @@ import { projectMercator } from '../../src/geo/mercator.ts';
 import { nearMakkah } from '../../src/generation/landmarks/catalog.ts';
 import { MAX_RELIEF_TILES } from '../hydro/relief-preview.mjs';
 import { waterMaterial, updateWaterLighting } from './water-surface-view.mjs';
+import { CANOPY_CARD_BYTES,CANOPY_INSTANCE_BYTES,distantCanopyMesh } from './distant-canopy.mjs';
+import { CANOPY_STRIDE } from '../hydro/canopy-preview.mjs';
 
 const MAX_MASK_SIDE = 256;
 const MAX_DETAILED_CELLS = 25;
@@ -112,7 +114,16 @@ function reliefMaterial(packet, coverage) {
   }), coverage);
 }
 
-function makeSceneryLayer(layer, id, cells, emptyMask) {
+function makeSceneryLayer(layer, id, cells, emptyMask, canopies) {
+  if (layer.canopies!==undefined) {
+    if (layer.kind!=='trees') return null;
+    const record=coverageRecord(id,cells,emptyMask);
+    const material=maskMaterial(new THREE.MeshLambertMaterial({side:THREE.DoubleSide,alphaTest:.29}),record.coverage);
+    const mesh=distantCanopyMesh(layer.canopies,material,canopies);
+    if (!mesh) {record.mask?.dispose();material.dispose();return null;}
+    mesh.name='scenery-trees';
+    return {...record,kind:'trees',mesh,trees:mesh.count,triangles:mesh.count*mesh.geometry.index.count/3};
+  }
   const {kind,positions,normals,uvs,indices,colors,map,facades} = layer;
   const count = positions?.length / 3;
   if (!Object.hasOwn(SCENERY_COVERAGE, kind) || !(positions instanceof Float32Array) ||
@@ -152,6 +163,7 @@ function removeSceneryLayer({ mesh, mask, texture }) {
   mesh.removeFromParent();
   mesh.geometry.dispose();
   mesh.material.dispose();
+  if (mesh.isInstancedMesh) mesh.dispose();
   mask?.dispose();
   texture?.dispose();
 }
@@ -254,9 +266,10 @@ function updateJoinGeometry(geometry, edges, world, quads) {
 
 /** A separately owned render-only layer. None of its meshes can become colliders. */
 export class ReliefHorizon {
-  constructor(scene, haze) {
+  constructor(scene, haze, canopies) {
     this.scene = scene;
     this.haze = haze;
+    this.canopies = canopies;
     this.fogForward=new THREE.Vector3();
     this.fogEye=new THREE.Vector3();
     this.root = new THREE.Group();
@@ -378,7 +391,9 @@ export class ReliefHorizon {
       if (old?.revision === packet.revision) continue;
       const bytes = packet.layers.reduce((sum, layer) => sum + (layer.positions?.byteLength ?? 0) +
         (layer.normals?.byteLength ?? 0) + (layer.indices?.byteLength ?? 0) + (layer.colors?.byteLength ?? 0) +
-        (layer.uvs?.byteLength ?? 0) + (layer.map?.rgba?.byteLength ?? 0) + (layer.facades?.byteLength ?? 0), 0);
+        (layer.uvs?.byteLength ?? 0) + (layer.map?.rgba?.byteLength ?? 0) + (layer.facades?.byteLength ?? 0) +
+        // Instance matrices, colours and ownership replace the transferred placement rows.
+        (layer.canopies instanceof Float32Array ? CANOPY_CARD_BYTES+layer.canopies.length/CANOPY_STRIDE*CANOPY_INSTANCE_BYTES : 0), 0);
       if (bytes <= 0 || bytes > MAX_SCENERY_BYTES || new Set(packet.layers.map(layer => layer.kind)).size !== packet.layers.length) continue;
       const victims = this.sceneryEvictions(packet,bytes,old,world,focus,wanted);
       if (!victims) continue;
@@ -388,7 +403,7 @@ export class ReliefHorizon {
       place(group, packet.anchor, world);
       for (const layer of packet.layers) {
         const cells = this.sceneryCoverage.get(SCENERY_COVERAGE[layer.kind])?.cells ?? [];
-        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask);
+        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask, this.canopies);
         if (!record) break;
         this.haze?.apply(record.mesh.material);
         if (record.kind === 'water') updateWaterLighting(record.mesh.material,this.sceneryLighting);
@@ -545,7 +560,7 @@ export class ReliefHorizon {
       const x=dx*m[0]+dy*m[1]+dz*m[2],y=dx*m[4]+dy*m[5]+dz*m[6],z=dx*m[8]+dy*m[9]+dz*m[10];
       const origin=dx*(m[12]-eye.x)+dy*(m[13]-eye.y)+dz*(m[14]-eye.z);
       for (const layer of layers) {
-        const {min,max}=layer.mesh.geometry.boundingBox;
+        const {min,max}=layer.mesh.boundingBox??layer.mesh.geometry.boundingBox;
         const front=origin+x*(x>=0?min.x:max.x)+y*(y>=0?min.y:max.y)+z*(z>=0?min.z:max.z);
         const hidden=front>=limit;
         if(hidden)skipped+=layer.triangles;
@@ -559,15 +574,16 @@ export class ReliefHorizon {
 
   scenerySnapshot() {
     const layers = {}, visible = {};
-    let triangles = 0, fogCulled=0;
+    let triangles = 0, fogCulled=0, trees=0;
     const active = this.root.visible && this.sceneryRoot.visible;
     for (const sector of this.scenery.values()) for (const layer of sector.layers) {
       layers[layer.kind] = (layers[layer.kind] ?? 0) + 1;
       if (active && layer.mesh.visible) visible[layer.kind] = (visible[layer.kind] ?? 0) + 1;
       triangles += layer.triangles;
+      trees += layer.trees??0;
       if(layer.fogHidden)fogCulled+=layer.triangles;
     }
-    return {sectors: this.scenery.size, loadedKeys:[...this.scenery.keys()], layers, visible, triangles,fogCulled,
+    return {sectors: this.scenery.size, loadedKeys:[...this.scenery.keys()], layers, visible, triangles,fogCulled,trees,
       bytes: this.sceneryBytes, maxSectors: MAX_SCENERY_SECTORS, maxBytes: MAX_SCENERY_BYTES};
   }
 

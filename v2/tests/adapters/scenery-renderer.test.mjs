@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PerspectiveCamera, Scene } from 'three';
+import { Matrix4, PerspectiveCamera, Scene } from 'three';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { frameTransform } from '../../src/geo/floating-origin.ts';
@@ -68,6 +68,32 @@ test('scenery refresh deduplicates sectors and preserves the last valid revision
   assert.equal(horizon.scenery.values().next().value.revision,'next');
   horizon.clear();
   assert.equal(scene.children.length,0);
+});
+
+test('one foliage batch keeps observed dimensions and masks each entire canopy by its trunk',()=>{
+  const horizon=new ReliefHorizon(new Scene());
+  const data=new Float32Array([0,5,0,.24,.25,17,5,0,2,2, 20,3,-2,.75,.73,10,3,0,3,0]);
+  const sector={id:tile,revision:'canopies',anchor,layers:[{kind:'trees',canopies:data}]};
+  horizon.installScenery([sector],anchor);
+  const record=horizon.scenery.values().next().value.layers[0],{mesh}=record;
+  assert.equal(mesh.count,2);
+  assert.equal(horizon.scenerySnapshot().triangles,8);
+  assert.deepEqual(Array.from(mesh.geometry.attributes.canopyOwner.array),[data[3],data[4],1,data[13],data[14],0]);
+  const matrix=new Matrix4();mesh.getMatrixAt(0,matrix);
+  assert.equal(matrix.elements[5],17);
+  assert.equal(matrix.elements[13],5);
+  assert.ok(mesh.boundingBox.max.y>=22);
+  const near=detailCell(0,0);
+  horizon.sync(anchor,[near],[],{vegetation:[near]});
+  assert.deepEqual(Array.from(record.coverage.value.image.data),[255,0,0,0]);
+  const shader={uniforms:{},vertexShader:'#include <begin_vertex>\n#include <project_vertex>',
+    fragmentShader:'#include <clipping_planes_fragment>\n#include <map_fragment>'};
+  mesh.material.onBeforeCompile(shader);
+  assert.match(shader.vertexShader,/vReliefUv=canopyOwner\.xy/);
+  assert.match(shader.fragmentShader,/textureGrad\(pineCanopy/);
+  horizon.installScenery([{...sector,revision:'invalid',layers:[{kind:'trees',canopies:data.slice(0,17)}]}],anchor);
+  assert.equal(horizon.scenery.values().next().value.layers[0].mesh,mesh);
+  horizon.clear();
 });
 
 test('opaque distance haze culls a scenery layer without evicting its geometry',()=>{
