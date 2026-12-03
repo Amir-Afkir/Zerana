@@ -201,6 +201,45 @@ function wall(data, edge, start, end, low, high, color, offset = 0, finish = FIN
     wallPoint(edge, end, high, offset), wallPoint(edge, end, low, offset)], color, finish, false, undefined, moduleUv);
 }
 
+function zincDrainage(data,edge,building,top) {
+  if (!edge.isEntrance || edge.partyWall || edge.length<3 || building.height>13 ||
+      !['gable','hip','mansard'].includes(building.roofStyle) || building.kind!=='residential') return;
+  if (building.holes.length || building.roofHeight<.12) return;
+  const roof=pitchedRoofFrame(building.outer,building.roofOrientation,building.roofDirectionDegrees);
+  if (!roof) return;
+  const [a,b]=roof.points;
+  if (building.roofStyle==='gable' && Math.abs((b[0]-a[0])*edge.dx+(b[2]-a[2])*edge.dz)<roof.ridgeLength*.94) return;
+  const preferRight=(edge.entryFraction??.5)<.51;
+  const edgeGap=.37;
+  let along=preferRight ? edge.length-edgeGap : edgeGap;
+  if (edge.garageFraction!==undefined && Math.abs(along-edge.garageFraction*edge.length)<1.7) {
+    along=edge.length-along;
+    if (Math.abs(along-(edge.entryFraction??.5)*edge.length)<.95) return;
+  }
+  const ground=edge.a[1]+(edge.b[1]-edge.a[1])*along/edge.length;
+  const zinc=fadedColor(0x7d8582), shadow=fadedColor(0x616969);
+  const corners=[
+    [top-.092,.221], [top-.185,.180], [top-.337,.084],
+    [Math.max(building.baseY+.28,ground+.23),.084], [Math.max(building.baseY+.16,ground+.12),.154],
+  ];
+  const pipe=corners.map(([y,offset],i)=>{
+    const [beforeY,beforeOffset]=corners[Math.max(0,i-1)], [afterY,afterOffset]=corners[Math.min(corners.length-1,i+1)];
+    const dy=afterY-beforeY, dz=afterOffset-beforeOffset, len=Math.hypot(dy,dz);
+    return Array.from({length:6},(_,side)=>{
+      const angle=side*Math.PI/3, r=Math.sin(angle)*.041/len;
+      return wallPoint(edge,along+Math.cos(angle)*.041,y-dz*r,offset+dy*r);
+    });
+  });
+  for (let i=0;i<pipe.length-1;i++) for (let side=0;side<6;side++) {
+    const next=(side+1)%6;
+    data.polygon([pipe[i][side],pipe[i+1][side],pipe[i+1][next],pipe[i][next]],i===pipe.length-2?shadow:zinc,FINISH.metal);
+  }
+  const gutter=(s,y,offset)=>wallPoint(edge,s,y,offset);
+  const left=.07,right=edge.length-.07;
+  data.polygon([gutter(left,top-.036,.22),gutter(left,top-.136,.165),gutter(right,top-.136,.165),gutter(right,top-.036,.22)],zinc,FINISH.metal);
+  data.polygon([gutter(left,top-.136,.165),gutter(left,top-.122,.052),gutter(right,top-.122,.052),gutter(right,top-.136,.165)],shadow,FINISH.metal);
+}
+
 function buildFoundation(data, edge, building, color) {
   const {baseY} = building;
   const bottomA = buildingFoundationBottom(building, edge.ringIndex, edge.index, edge.a[1], .12);
@@ -867,6 +906,7 @@ function buildGeometry(packet, showUses, useModules, interactiveDoors, shelterEn
       const reserve = edge.isEntrance ? Math.min(Math.max(0,remainingBays-1),(building.shopFrontEdges?.length ?? 0)+Number(!!sideGarage)) : 0;
       const edgeBudget = Math.min(remainingBays-reserve, Math.ceil(detailedBaysPerBuilding * (edge.isEntrance ? 0.65 : 0.35)));
       const used = buildFacade(data, building, edge, top, palette, style, edgeBudget, levels);
+      zincDrainage(data,edge,building,top);
       remainingBays = Math.max(0,remainingBays-used);
       detailedBays += used;
     }
@@ -928,13 +968,13 @@ function stairGeometry(groups) {
   return geometry;
 }
 
-function buildingMaterial(detailTexture, scans, sky, facadeAtlas) {
+function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 });
   if (!detailTexture) return material;
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v11/${!!scans}/${!!sky}/${!!facadeAtlas}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v12/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
@@ -988,10 +1028,20 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas) {
       vec2 meters = vBuildingMetricUv;
       vec2 pixelWidth = max(fwidth(meters), vec2(.001));
       float closeDetail = 1.0 - smoothstep(18.0, 75.0, length(vViewPosition));
+      ${interiors ? `
+      bool interiorWall = !gl_FrontFacing && vBuildingGroundHeights.y<99. && vBuildingGroundHeights.y>.015 &&
+        (finish==0. || finish==1. || finish==2. || finish==6. || finish==10.);
+      if(interiorWall){
+        float wood = 1.-smoothstep(.085,.104,vBuildingGroundHeights.y);
+        vec2 condition=texture2D(zeranaBuildingGrain,meters*.37).rb;
+        vec3 plaster=mix(vec3(.46,.416,.355),vec3(.56,.51,.445),smoothstep(.19,.71,condition.x));
+        diffuseColor.rgb=mix(plaster,vec3(.135,.082,.043)*(.82+.28*condition.y),wood);
+        finish=wood>.52 ? ${FINISH.wood}. : ${FINISH.plaster}.;
+      }` : 'bool interiorWall=false;'}
       float plinth = 1.0 - smoothstep(.22,.31,vBuildingGroundHeights.y);
       float masonryBase = float(finish==0. || finish==1. || finish==2. || finish==6. || finish==10.);
-      plinth *= masonryBase;
-      float contact = 1.0 - smoothstep(.015,.72,vBuildingGroundHeights.x);
+      plinth *= interiorWall ? 0. : masonryBase;
+      float contact = 1.0 - smoothstep(.015,.72,interiorWall ? vBuildingGroundHeights.y : vBuildingGroundHeights.x);
       diffuseColor.rgb *= mix(vec3(1.),vec3(.77,.74,.69),plinth);
       ${scans ? `
       float scanLayer=-1., period=1.;
@@ -1004,7 +1054,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas) {
       if (finish==10.) {scanLayer=${SCAN.concrete}.; period=2.;}
       if (plinth>.72 && (finish==0. || finish==1.)) {scanLayer=${SCAN.stone}.; period=1.6;}
       vec2 scanUv=meters/period;
-      ${sampleScan}` : ''}
+      ${interiors ? sampleScan.replace('if(scanWeight>0.){','scanWeight*=interiorWall ? .42 : 1.;\n  if(scanWeight>0.){') : sampleScan}` : ''}
       float materialRoughness = roughness;
       float glazing = (finish == 5.0 || finish == 12.0) ? 1. : 0.;
       if (finish == 5.0 || finish == 12.0) {
@@ -1164,7 +1214,7 @@ export class BuildingView {
     const { geometry, stairs, renderedBuildings, doors, approaches, stats } = result;
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
     const material = buildingMaterial(this.view.surfaceDetail,
-      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas);
+      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length);
     if (doors.length) material.side = THREE.DoubleSide;
     const stairMaterial=stairs ? new THREE.MeshStandardMaterial({vertexColors:true,roughness:.80,side:THREE.DoubleSide}) : null;
     const resources=stairs ? [geometry,material,stairs,stairMaterial] : [geometry,material];

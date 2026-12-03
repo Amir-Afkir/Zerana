@@ -8,7 +8,7 @@ const PERIOD_METERS = 16;
 const TEXTURE_SIZE = 256;
 const wrap = (n, period) => ((n % period) + period) % period;
 
-/** One reusable linear RG texture packs cover variation and fine aggregate. */
+/** One reusable linear texture packs cover variation, fine aggregate and drainage. */
 export function createSurfaceDetailTexture(maxAnisotropy) {
   const data = new Uint8Array(TEXTURE_SIZE * TEXTURE_SIZE * 4);
   for (let row = 0; row < TEXTURE_SIZE; row++) {
@@ -19,6 +19,8 @@ export function createSurfaceDetailTexture(maxAnisotropy) {
       const aggregate = 0.44 * seamlessNoise(u, v, 51, 92) + 0.56 * randomSample(col, row, 193);
       data[offset] = Math.round(cover * 255);
       data[offset + 1] = Math.round(aggregate * 255);
+      const pooling = .71 * seamlessNoise(u, v, 7, 73) + .29 * seamlessNoise(u, v, 19, 53);
+      data[offset + 2] = Math.round(pooling * 255);
       data[offset + 3] = 255;
     }
   }
@@ -232,9 +234,10 @@ const DISTRICT_GROUND = paths => /* glsl */`
 /** Project in ECEF for stable depth and phase at boundaries and floating-origin
  * rebases. The anchor translation is reduced modulo the texture repeat before
  * conversion to Float32. No Earth-size position enters the shader. */
-export function addSurfaceDetail(material, detail, anchor, kind, district = null, cover = null, scans = null, courts = null) {
+export function addSurfaceDetail(material, detail, anchor, kind, district = null, cover = null, scans = null, courts = null, sky = null) {
   const sport = cover && courts;
   const road = kind === 'road' || kind === 'district-road';
+  const wetRoad = road && sky;
   const scanned = scans && (road || cover);
   const scanColor = scanned ? /* glsl */`
     // ECEF phase is shared across cells. Sample the dominant plane at metre scale.
@@ -275,9 +278,12 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const offset = new THREE.Vector3(
     wrap(ecef.xMeters, PERIOD_METERS), wrap(ecef.yMeters, PERIOD_METERS), wrap(ecef.zMeters, PERIOD_METERS));
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v9/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v10/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
+    if(wetRoad)for(const name of ['districtSkyEnabled','districtSkyNight','districtSkyHorizon','districtSkyZenith','districtSkySun']){
+      shader.uniforms[name]=sky.uniforms[name];
+    }
     shader.uniforms.zeranaDetailMap = { value: detail };
     shader.uniforms.zeranaBasis = { value: basis };
     shader.uniforms.zeranaOffset = { value: offset };
@@ -317,6 +323,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     `);
     shader.fragmentShader = /* glsl */`
       ${scanned ? scanUniforms : ''}
+      ${wetRoad ? 'uniform float districtSkyEnabled, districtSkyNight; uniform vec3 districtSkyHorizon, districtSkyZenith, districtSkySun;' : ''}
       uniform sampler2D zeranaDetailMap;
       varying vec3 vZeranaPosition;
       varying vec3 vZeranaNormal;
@@ -336,13 +343,23 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       vec3 surfacePosition = vZeranaPosition * ${1 / PERIOD_METERS};
       vec3 weights = pow(abs(normalize(vZeranaNormal)), vec3(4.0));
       weights /= weights.x + weights.y + weights.z;
-      vec2 zeranaDetail = texture2D(zeranaDetailMap, surfacePosition.yz).rg * weights.x;
-      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xz).rg * weights.y;
-      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy).rg * weights.z;
+      vec3 zeranaDetail = texture2D(zeranaDetailMap, surfacePosition.yz).rgb * weights.x;
+      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xz).rgb * weights.y;
+      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy).rgb * weights.z;
       float distanceMeters = length(vViewPosition);
       ${scanColor}
       ${appearance}
       ${sport ? sportPaint : ''}
+      ${wetRoad ? `
+        float asphalt = (1. - step(7.5,mode)) * (1. - smoothstep(.83,1.02,across) * step(2.5,mode) * (1.-step(3.5,mode)));
+        ${scanned ? 'if (concrete) asphalt = 0.;' : ''}
+        float splash = smoothstep(.38,.75,zeranaDetail.b + (zeranaDetail.r-.5)*.11);
+        float wet = districtSkyEnabled * asphalt * (1.-smoothstep(27.,62.,distanceMeters));
+        float waterEdge = zeranaDetail.b+(zeranaDetail.r-.5)*.13+(zeranaDetail.g-.5)*.04;
+        float pooling = wet * smoothstep(.60,.662,waterEdge);
+        float damp = wet * splash;
+        diffuseColor.rgb *= mix(vec3(1.),vec3(.69,.75,.80),damp*.65);
+      ` : ''}
     `);
     if (cover) shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', /* glsl */`
       #include <roughnessmap_fragment>
@@ -357,6 +374,27 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       const normals = cover ? COVER_NORMAL : '#include <normal_fragment_maps>';
       shader.fragmentShader=shader.fragmentShader.replace(rough,rough+'\nroughnessFactor=mix(roughnessFactor,max(.45,scanSurface.b),scanWeight*.8);')
         .replace(normals,normals+'\n'+scanNormal);
+    }
+    if(wetRoad){
+      const currentNormals=scanned ? scanNormal : '#include <normal_fragment_maps>';
+      shader.fragmentShader=shader.fragmentShader.replace(currentNormals,`${currentNormals}
+        normal = normalize(mix(normal,nonPerturbedNormal,pooling*.67));
+      `).replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor,.23,pooling*.88+damp*.10);
+      `).replace('#include <opaque_fragment>',`
+        if (damp>.015){
+          vec3 eye=normalize(vViewPosition);
+          vec3 waterNormal=normalize(mix(nonPerturbedNormal,normal,.25));
+          vec3 ray=inverseTransformDirection(reflect(-eye,waterNormal),viewMatrix);
+          vec3 reflected=mix(districtSkyHorizon,districtSkyZenith,.22+.78*pow(max(ray.y,0.),.64));
+          reflected=mix(reflected,vec3(dot(reflected,vec3(.2126,.7152,.0722))),.43);
+          float skyGlow=pow(max(dot(ray,districtSkySun),0.),24.);
+          reflected+=skyGlow*mix(vec3(.39,.19,.075),vec3(.038,.063,.12),districtSkyNight);
+          float grazing=pow(1.-clamp(dot(waterNormal,eye),0.,1.),4.);
+          outgoingLight += reflected*(damp*.026+pooling*(.045+.40*grazing));
+        }
+        #include <opaque_fragment>
+      `);
     }
   };
   return material;

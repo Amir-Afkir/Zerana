@@ -39,6 +39,7 @@ import { DistrictAtmosphere } from './render/district-atmosphere.mjs';
 import { AddressSearch } from './address/search.mjs';
 import { spawnOrigins } from './game/spawn.mjs';
 import { ShelterLayer } from './game/shelter-layer.mjs';
+import { CYCLE_SECONDS, DAY_SECONDS } from './game/shelter-state.mjs';
 import { BRIDGE_PRESETS, BRIDGE_PRESET_LEVEL, BRIDGE_PRESET_SUBDIVISIONS, bridgeTestPreset, frameBridgePreview } from './bridges/test-preset.mjs';
 
 const $ = id => document.getElementById(id);
@@ -52,7 +53,7 @@ let gameSpawnLook;
 let gameLaunch;
 let gameWorldReady=false;
 let zombieEncounter;
-let zombieFactory, shelterLayer, shelterCycle, shelterPhase;
+let zombieFactory, shelterLayer, shelterCycle;
 let initializationError;
 const credits = new Set();
 const scheme = new MercatorCellScheme();
@@ -588,7 +589,7 @@ try{
         zombieEncounter=zombieFactory?.();
         shelterCycle=clock.cycle;
       }
-      if (clock && clock.phase!==shelterPhase) applyShelterLight(clock.phase);
+      if (clock) applyShelterLight(clock,shelterLayer.inside);
       const zombiesAwake=!clock || clock.phase==='night';
       details.doors?.update(dt,details.records,lastPose,world,zombiesAwake&&zombieEncounter?.health ? zombieEncounter.position : null);
       if (zombiesAwake) zombieEncounter?.update(dt,lastPose,world,physics,shelterLayer?.nightEntry(lastPose,world));
@@ -728,10 +729,8 @@ try{
   if(!gameMode)void build({quickStart:true});
 }catch(error){initializationError=error;status(`Initialisation WebGL impossible : ${error.message}`,true);}
 
-function applyShelterLight(phase) {
-  shelterPhase=phase;
-  atmosphere.setTimeOfDay(phase==='dusk'?'arrival':phase);
-  horizon?.setSceneryLighting?.(view.atmosphereLighting);
+function applyShelterLight(clock,inside=false) {
+  if(atmosphere.setMissionTime(clock.time,DAY_SECONDS,CYCLE_SECONDS,inside))horizon?.setSceneryLighting?.(view.atmosphereLighting);
 }
 
 export async function loadGameWorld({longitude,latitude,source='mapbox',heading,pitch,zombie,onDamage,doors,interior,interiorHeight,
@@ -767,7 +766,7 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   cameraMode='walk';
   if (shelterLayer) {
     shelterCycle=shelterLayer.time.cycle;
-    applyShelterLight(shelterLayer.time.phase);
+    applyShelterLight(shelterLayer.time,Boolean(interior));
   } else if(gameMode) atmosphere.setTimeOfDay('arrival');
   gameSpawnLook=Number.isFinite(heading)&&Number.isFinite(pitch)?{heading,pitch}:undefined;
   $('source-mode').value=source;

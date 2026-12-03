@@ -39,11 +39,9 @@ export const skySampling = /* glsl */`
     float altitude=max(ray.y,0.);
     float light=max(dot(ray,districtSkySun),0.);
     vec3 sky=mix(districtSkyHorizon,districtSkyZenith,pow(altitude,.53));
-    if(districtSkyNight>.5){
-      sky+=vec3(.027,.042,.079)*pow(light,24.)+vec3(.41,.54,.75)*smoothstep(.9995,.99982,light);
-    }else{
-      sky+=vec3(.24,.145,.061)*pow(light,12.)+vec3(.90,.62,.29)*smoothstep(.9988,.9996,light);
-    }
+    vec3 sunGlow=vec3(.24,.145,.061)*pow(light,12.)+vec3(.90,.62,.29)*smoothstep(.9988,.9996,light);
+    vec3 moonGlow=vec3(.027,.042,.079)*pow(light,24.)+vec3(.41,.54,.75)*smoothstep(.9995,.99982,light);
+    sky+=mix(sunGlow,moonGlow,smoothstep(.15,.95,districtSkyNight));
     if(ray.y<=.045)return sky;
 
     vec3 heading=districtCloudBasis*ray;

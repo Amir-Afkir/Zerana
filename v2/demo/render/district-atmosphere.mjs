@@ -18,6 +18,13 @@ const ATMOSPHERE = Object.freeze({
     ambientIntensity: 1.55, lightColor: 0xffd0a2, lightIntensity: 1.95, night: 0,
     cloudTint: 0xffe6d3, cloudThreshold: .518,
   },
+  blueHour: {
+    sun: new THREE.Vector3(-0.88, 0.13, -0.46).normalize(),
+    horizon: new THREE.Color(0xb78d81), zenith: new THREE.Color(0x3c5173),
+    ambient: 0xa9bad9, ground: 0x746359,
+    ambientIntensity: 1.15, lightColor: 0xf6c29d, lightIntensity: .70, night: .52,
+    cloudTint: 0x8999b7, cloudThreshold: .521,
+  },
   night: {
     sun: new THREE.Vector3(0.52, 0.51, -0.68).normalize(),
     horizon: new THREE.Color(0x374860), zenith: new THREE.Color(0x101c32),
@@ -26,6 +33,26 @@ const ATMOSPHERE = Object.freeze({
     cloudTint: 0x6c83ab, cloudThreshold: .55,
   },
 });
+
+export function missionLight(time, sunset, dawn) {
+  if (time < sunset-105) return ['day','day',0];
+  if (time < sunset-32) return ['day','arrival',THREE.MathUtils.smoothstep(time,sunset-105,sunset-32)];
+  if (time < sunset+12) return ['arrival','blueHour',THREE.MathUtils.smoothstep(time,sunset-32,sunset+12)];
+  if (time < sunset+54) return ['blueHour','night',THREE.MathUtils.smoothstep(time,sunset+12,sunset+54)];
+  if (time < dawn-19) return ['night','night',0];
+  return ['night','day',THREE.MathUtils.smoothstep(time,dawn-19,dawn)];
+}
+
+function mixLighting(a,b,t) {
+  if (t===0) return a;
+  if (t===1) return b;
+  const color=key=>new THREE.Color(a[key]).lerp(new THREE.Color(b[key]),t).getHex();
+  const amount=key=>THREE.MathUtils.lerp(a[key],b[key],t);
+  return {sun:a.sun.clone().lerp(b.sun,t).normalize(), horizon:a.horizon.clone().lerp(b.horizon,t),
+    zenith:a.zenith.clone().lerp(b.zenith,t), ambient:color('ambient'),ground:color('ground'),lightColor:color('lightColor'),
+    ambientIntensity:amount('ambientIntensity'),lightIntensity:amount('lightIntensity'),night:amount('night'),
+    cloudTint:color('cloudTint'),cloudThreshold:amount('cloudThreshold')};
+}
 
 /** The camera-centred sky stays separate from geo-anchored scenery. The near
  * shadow map tracks the view in discrete steps and is rebuilt only on changes. */
@@ -42,7 +69,7 @@ export class DistrictAtmosphere {
       ambientColor: this.ambient.color.clone(), groundColor: this.ambient.groundColor.clone(),
       ambientIntensity: this.ambient.intensity,
       sunColor: this.sun.color.clone(), sunIntensity: this.sun.intensity, sunPosition: this.sun.position.clone(),
-      toneMapping: view.renderer.toneMapping,
+      toneMapping: view.renderer.toneMapping, exposure:view.renderer.toneMappingExposure,
     };
     this.centre = new THREE.Vector3(Infinity, Infinity, Infinity);
     this.shadowRight = new THREE.Vector3();
@@ -105,6 +132,7 @@ export class DistrictAtmosphere {
     } else {
       this.view.daySky.setEnabled(false);
       this.view.atmosphereLighting = null;
+      renderer.toneMappingExposure=this.initial.exposure;
       this.ambient.color.copy(this.initial.ambientColor);
       this.ambient.groundColor.copy(this.initial.groundColor);
       this.ambient.intensity = this.initial.ambientIntensity;
@@ -116,9 +144,25 @@ export class DistrictAtmosphere {
   }
 
   setTimeOfDay(timeOfDay) {
-    if (!Object.hasOwn(ATMOSPHERE,timeOfDay) || this.preset === ATMOSPHERE[timeOfDay]) return;
+    if (!Object.hasOwn(ATMOSPHERE,timeOfDay)) return;
+    this.missionLightingKey=undefined;
+    this.inside=false;
+    if (this.preset === ATMOSPHERE[timeOfDay]) return;
     this.preset = ATMOSPHERE[timeOfDay];
     if (this.sky.visible) this.applyPreset();
+  }
+
+  setMissionTime(time, sunset, dawn, inside=false) {
+    this.inside=inside;
+    const [from,to,per]=missionLight(time,sunset,dawn);
+    // Keep shadow refreshes bounded even while the colours and sky change.
+    const blend=Math.round(per*72)/72;
+    const key=`${from}/${to}/${blend}`;
+    if (key===this.missionLightingKey) return false;
+    this.missionLightingKey=key;
+    this.preset=mixLighting(ATMOSPHERE[from],ATMOSPHERE[to],blend);
+    if (this.sky.visible) this.applyPreset();
+    return true;
   }
 
   applyPreset() {
@@ -129,9 +173,9 @@ export class DistrictAtmosphere {
     this.fog.color.copy(preset.horizon);
     this.ambient.color.setHex(preset.ambient);
     this.ambient.groundColor.setHex(preset.ground);
-    this.ambient.intensity = this.streetLighting ? preset.ambientIntensity*(preset.night ? .81 : .72) : preset.ambientIntensity;
-    this.sun.color.setHex(this.streetLighting&&preset===ATMOSPHERE.arrival ? 0xffddbe : preset.lightColor);
-    this.sun.intensity = this.streetLighting ? preset.lightIntensity*(preset.night ? 1 : 1.09) : preset.lightIntensity;
+    this.ambient.intensity = this.streetLighting ? preset.ambientIntensity*(.72+.09*preset.night) : preset.ambientIntensity;
+    this.sun.color.setHex(preset.lightColor);
+    this.sun.intensity = this.streetLighting ? preset.lightIntensity*(1.09-.09*preset.night) : preset.lightIntensity;
     this.shadowRight.crossVectors(preset.sun,this.worldUp).normalize();
     this.shadowUp.crossVectors(this.shadowRight,preset.sun).normalize();
     this.centre.set(Infinity, Infinity, Infinity);
@@ -146,10 +190,14 @@ export class DistrictAtmosphere {
 
   update(dt=0) {
     if (!this.sky.visible) return;
-    const { camera, controls } = this.view;
+    const { camera, controls, renderer } = this.view;
     const eye = camera.position;
     this.sky.position.copy(eye);
     this.view.daySky.update(eye,this.view.world,dt);
+    if (this.streetLighting && dt>0) {
+      const target=this.initial.exposure*(this.inside ? 1.11 : 1);
+      renderer.toneMappingExposure=THREE.MathUtils.damp(renderer.toneMappingExposure,target,2.4,Math.min(dt,.1));
+    }
     // Keep the area around the orbit target legible when viewing shorelines from above.
     const targetBlend=Number(this.extendedView&&this.sceneryVisible);
     this.sceneryBlend=THREE.MathUtils.damp(this.sceneryBlend,targetBlend,4,Math.min(dt,.1));

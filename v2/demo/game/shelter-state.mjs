@@ -41,7 +41,7 @@ export function shelterTime(elapsed) {
   const cycle = Math.floor(elapsed / CYCLE_SECONDS);
   const time = elapsed - cycle * CYCLE_SECONDS;
   const phase = time >= DAY_SECONDS ? 'night' : time >= DAY_SECONDS - 70 ? 'dusk' : 'day';
-  return { cycle, phase, seconds: Math.max(0, Math.ceil((phase === 'night' ? CYCLE_SECONDS : DAY_SECONDS) - time)) };
+  return { cycle, time, phase, seconds: Math.max(0, Math.ceil((phase === 'night' ? CYCLE_SECONDS : DAY_SECONDS) - time)) };
 }
 
 export function findInHouse(seed, room, item) {

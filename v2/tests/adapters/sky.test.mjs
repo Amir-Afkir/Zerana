@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Color, Vector3 } from 'three';
 import { createDaySky } from '../../demo/render/day-sky.mjs';
+import { missionLight } from '../../demo/render/district-atmosphere.mjs';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
@@ -34,4 +35,14 @@ test('procedural clouds keep their position and wind through a floating-origin r
   assert.equal(sky.uniforms.districtSkyNight.value,1);
   assert.equal(sky.uniforms.districtCloudNoise.value,texture);
   sky.dispose();
+});
+
+test('mission lighting follows the saved time through dusk, blue hour and dawn', () => {
+  const lighting=time=>missionLight(time,480,585);
+  assert.deepEqual(lighting(448),['arrival','blueHour',0]);
+  assert.deepEqual(lighting(470),['arrival','blueHour',.5]);
+  assert.deepEqual(lighting(492),['blueHour','night',0]);
+  assert.deepEqual(lighting(550),['night','night',0]);
+  assert.deepEqual(lighting(585),['night','day',1]);
+  assert.deepEqual(lighting(0),['day','day',0]);
 });

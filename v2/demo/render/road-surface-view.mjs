@@ -11,7 +11,7 @@ export class RoadSurfaceView {
       polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,depthTest:true,depthWrite:true});
     try {
       const kind=cell.packet.sourceId==='synthetic-district-v1'?'district-road':'road';
-      addSurfaceDetail(material,this.view.surfaceDetail,cell.packet.anchor,kind,null,null,this.view.scans);
+      addSurfaceDetail(material,this.view.surfaceDetail,cell.packet.anchor,kind,null,null,this.view.scans,null,this.view.daySky);
       geometry.setAttribute('position',new THREE.BufferAttribute(packet.positions,3));
       geometry.setAttribute('normal',new THREE.BufferAttribute(packet.normals,3));
       geometry.setAttribute('color',new THREE.BufferAttribute(packet.colors,3));

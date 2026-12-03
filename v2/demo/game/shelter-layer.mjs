@@ -6,12 +6,20 @@ import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { doorKey, insideBuilding } from '../buildings/portal-plan.mjs';
 import { PROP } from '../buildings/shelter-layout.mjs';
 import { FINDS, ShelterMission, shelterTime } from './shelter-state.mjs';
+import { RefugeLantern } from '../render/refuge-lantern.mjs';
 
 const UP=[0,1,0];
 const REACH=2.65;
 const CONTACT=.035;
 const distance=(a,b)=>Math.hypot(a[0]-b[0],a[2]-b[2]);
 const radiusOf=item=>Math.hypot(PROP[item.kind].size[0],PROP[item.kind].size[2])*.5;
+
+function itemFits(layout,item,position) {
+  const [width,,depth]=PROP[item.kind].size;
+  const angle=item.yaw-layout.azimuth;
+  const across=Math.abs(Math.cos(angle)), along=Math.abs(Math.sin(angle));
+  return layout.canPlace(position,(width*across+depth*along)*.5+CONTACT,(width*along+depth*across)*.5+CONTACT);
+}
 
 function models() {
   const box=(w,h,d,x,y,z,color,tilt=0)=>[new THREE.BoxGeometry(w,h,d).rotateZ(tilt).translate(x,y,z),color];
@@ -83,6 +91,7 @@ export class ShelterLayer {
     this.rooms=new Map();
     this.onUpdate=onUpdate;
     this.geometry=models();
+    this.lantern=new RefugeLantern(view);
     this.material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.89});
     this.previewMaterial=new THREE.MeshBasicMaterial({color:0xc2e2ad,transparent:true,opacity:.46,depthWrite:false});
     this.preview=new THREE.Mesh(this.geometry.get('box'),this.previewMaterial);
@@ -113,15 +122,19 @@ export class ShelterLayer {
       };
       const items=plan.shelter.items.map((item,itemId)=>{
         const changed=this.mission.get(id,itemId), saved=changed?.position;
-        const position=saved && plan.shelter.canPlace(saved,radiusOf(item)) && Math.abs(saved[1]-plan.floor)<.14 ? saved : item.position;
+        const position=saved && itemFits(plan.shelter,item,saved) && Math.abs(saved[1]-plan.floor)<.14 ? saved : item.position;
         const mesh=place(item.kind,position,item.yaw);
+        mesh.castShadow=!PROP[item.kind].litter;
         const carried=this.mission.state.carried;
         mesh.visible=!changed?.removed && !(carried?.room===id && carried.item===itemId);
         return {...item,id:itemId,position,mesh};
       });
       const yaw=plan.shelter.azimuth;
       place('camp',plan.shelter.camp,yaw);
-      const room={id,handle,plan,group,items,doors:portals.doors.filter(door=>door.plan.building===plan.building)};
+      const lantern=this.lantern.instance(plan.shelter.lantern);
+      lantern.group.rotation.y=yaw;
+      group.add(lantern.group);
+      const room={id,handle,plan,group,items,lantern,doors:portals.doors.filter(door=>door.plan.building===plan.building)};
       handle.rooms.push(room);
       this.rooms.set(id,room);
       portals.cell.root.add(group);
@@ -144,6 +157,7 @@ export class ShelterLayer {
 
   dispose() {
     for (const handle of this.handles) this.release(handle);
+    this.lantern.dispose();
     for (const geometry of this.geometry.values()) geometry.dispose();
     this.material.dispose();
     this.previewMaterial.dispose();
@@ -166,7 +180,7 @@ export class ShelterLayer {
     const cell=room.handle.cell.packet.anchor;
     const pos=[point[0]+direction[0]*reach/measured,room.plan.floor,point[2]+direction[2]*reach/measured];
     const radius=radiusOf(item);
-    if (!room.plan.shelter.canPlace(pos,radius+.025) || distance(point,pos)<radius+.35 ||
+    if (!itemFits(room.plan.shelter,item,pos) || distance(point,pos)<radius+.35 ||
         room.items.some(other=>other!==item && other.mesh.visible && !PROP[other.kind].litter &&
           distance(other.position,pos)<radius+radiusOf(other)+CONTACT)) return null;
     const goal=ecefToThreeLocal(threeLocalToEcef([pos[0],pos[1]+.24,pos[2]],cell),frame);
@@ -230,6 +244,7 @@ export class ShelterLayer {
         if (!this.mission.carry(room.id,item.id)) return {message:'Impossible de prendre cet objet.'};
         item.mesh.visible=false;
         this.collide(room.handle);
+        this.lantern.invalidate();
         return {noise:pose.footEcef,message:`Tu portes ${PROP[item.kind].label}. Vise un espace libre pour le poser.`};
       case 'clean':
         if (!this.mission.updateItem(room.id,item.id,{removed:true})) return {message:'Impossible de ramasser ces papiers.'};
@@ -262,14 +277,20 @@ export class ShelterLayer {
     item.mesh.position.fromArray(position);
     item.mesh.visible=true;
     this.collide(room.handle);
+    this.lantern.invalidate();
   }
 
   update(dt, pose, frame, physics) {
     const here=this.roomAt(pose.footEcef);
+    this.inside=Boolean(here);
     const refuge=this.rooms.get(this.mission.state.refuge);
     const cleared=refuge ? !clearCamp(refuge) : false;
     const secured=Boolean(refuge?.doors.every(door=>!door.target&&door.progress<.10));
     const clock=this.mission.tick(dt,Boolean(here?.room===refuge && cleared && secured));
+    const near=here?.room ?? (refuge?.handle.cell.root.visible &&
+      distance(refuge.plan.shelter.lantern,ecefToThreeLocal(pose.footEcef,refuge.handle.cell.packet.anchor))<5 ? refuge : null);
+    const doorMotion=near?.doors.map(door=>Math.round(door.progress*8)).join('/');
+    this.lantern.focus(near?.lantern,clock.phase,dt,doorMotion);
     this.nextPrompt=(this.nextPrompt??0)-dt;
     if (this.nextPrompt<=0) {
       this.nextPrompt=.12;
