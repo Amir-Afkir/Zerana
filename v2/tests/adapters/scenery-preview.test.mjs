@@ -42,7 +42,9 @@ test('distant sector uses common terrain, real layers and one ownership UV per b
   const [cover,roads,waterLayer,buildings,trees] = sector.layers;
   assert.equal(cover.complete,true);
   assert.equal(cover.map.rgba.length,64*64*4);
-  assert.deepEqual(Array.from(cover.map.rgba.slice(0,3)),[69,100,111], 'the north row represents the water polygon');
+  assert.equal(cover.map.water,true);
+  assert.deepEqual(Array.from(cover.map.rgba.slice(0,4)),[69,100,111,255], 'the north row represents the water polygon');
+  assert.equal(cover.map.rgba.at(-1),0,'the southern woodland stays dry');
   assert.ok(roads.positions.some((v,i)=>i%3===1 && v>35),'the shared elevated deck remains above the raw ground');
   assert.ok(waterLayer.uvs.every((v,i)=>i%2===0 || v<=.25));
   for (let i=0; i<buildings.uvs.length; i+=2) assert.deepEqual(buildings.uvs.slice(i,i+2),buildings.uvs.slice(0,2));
@@ -62,6 +64,20 @@ test('distant sector uses common terrain, real layers and one ownership UV per b
   const copy = structuredClone(sector,{transfer});
   assert.ok(copy.layers.every(layer=>(layer.canopies??layer.positions).byteLength>0));
   assert.ok(relief[0].positions.byteLength>0,'moving scenery buffers does not detach the relief');
+});
+
+test('wide mapped rivers use the continuous cover and narrow channels keep an outline', () => {
+  const river = {...water,level:null,kind:'FLOWING_WATER'};
+  const narrow = {...river,rings:[[[.07,.3],[.08,.3],[.78,.9],[.77,.9]].map(ll)]};
+  const packet = {tiles:[tile],source,relief,revision:'fixture'};
+  const [wide] = buildSceneryPreview({...packet,profile:{footprints:[river]}});
+  assert.ok(wide.layers[0].map.water);
+  assert.ok(!wide.layers.some(layer=>layer.kind==='water'));
+  const [both] = buildSceneryPreview({...packet,profile:{footprints:[river,narrow]}});
+  const channel = both.layers.find(layer=>layer.kind==='water');
+  assert.ok(channel.uvs.every((v,i)=>i%2===0 || v>=.3-1e-6));
+  const [unmapped] = buildSceneryPreview({...packet,tiles:[roadTile([])],profile:{footprints:[river]}});
+  assert.ok(unmapped.layers.some(layer=>layer.kind==='water'));
 });
 
 test('sectors without DEM and tunnels without supported profiles emit no route', () => {

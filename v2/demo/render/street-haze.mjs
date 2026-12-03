@@ -18,7 +18,7 @@ export class StreetHaze {
     this.uniforms.streetHazeStrength.value=.092+night*.055;
   }
 
-  apply(material) {
+  apply(material, waterCover = false) {
     if(!material?.fog || material.isShaderMaterial || this.applied.has(material))return;
     this.applied.add(material);
     const compile=material.onBeforeCompile, key=material.customProgramCacheKey;
@@ -55,7 +55,9 @@ export class StreetHaze {
             float thinning=mix(.73,1.,lowAir);
             float haze=mix(envelope*thinning,envelope,smoothstep(.57,.96,envelope));
             float groundFog=streetHazeStrength*lowAir*smoothstep(20.,max(56.,fogNear+24.),vFogDepth);
-            gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,haze+(1.-haze)*groundFog);
+            float fogAmount=haze+(1.-haze)*groundFog;
+            ${waterCover?'fogAmount=mix(fogAmount,envelope,sceneryWater);':''}
+            gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,fogAmount);
           #else
             #include <fog_fragment>
           #endif`);

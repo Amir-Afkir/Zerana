@@ -5,7 +5,7 @@ import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { projectMercator } from '../../src/geo/mercator.ts';
 import { nearMakkah } from '../../src/generation/landmarks/catalog.ts';
 import { MAX_RELIEF_TILES } from '../hydro/relief-preview.mjs';
-import { waterMaterial, updateWaterLighting } from './water-surface-view.mjs';
+import { setWaterLighting, waterLightingUniforms, waterMaterial, waterOptics } from './water-surface-view.mjs';
 import { CANOPY_CARD_BYTES,CANOPY_INSTANCE_BYTES,distantCanopyMesh } from './distant-canopy.mjs';
 import { CANOPY_STRIDE } from '../hydro/canopy-preview.mjs';
 
@@ -82,14 +82,34 @@ function reliefGroundColor(anchor) {
   return nearMakkah(u,v,10000)?0x9b8876:0x737850;
 }
 
-function maskMaterial(material, coverage, facades = false) {
-  material.customProgramCacheKey = () => facades ? 'scenery-window-grid' : 'relief-coverage';
+function addWaterReflection(shader, water, weight) {
+  Object.assign(shader.uniforms,water.uniforms);
+  shader.fragmentShader=shader.fragmentShader
+    .replace('void main()',`${waterOptics(water.sky)}
+      uniform float sceneryWaterEnabled;
+      void main()`)
+    .replace('#include <opaque_fragment>',`
+      float sceneryWater=sceneryWaterEnabled*smoothstep(.42,.58,${weight});
+      if(sceneryWater>0.){
+        vec3 n=normalize(mat3(viewMatrix)*vec3(0.,1.,0.));
+        vec3 eye=normalize(vViewPosition);
+        vec3 wet=reflectedWater(n,eye,waterFresnel(n,eye),0.,0.)*waterNightTint();
+        outgoingLight=mix(outgoingLight,wet,sceneryWater);
+      }
+      #include <opaque_fragment>
+    `);
+}
+
+function maskMaterial(material, coverage, facades = false, water) {
+  material.customProgramCacheKey = () => water ? `scenery-water-cover/${Number(!!water.sky)}` :
+    facades ? 'scenery-window-grid' : 'relief-coverage';
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
     shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\nvReliefUv = uv;');
     shader.fragmentShader = 'uniform sampler2D reliefCoverage;\nvarying vec2 vReliefUv;\n' + shader.fragmentShader.replace(
       '#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (texture2D(reliefCoverage, vReliefUv).r > 0.5) discard;');
+    if(water)addWaterReflection(shader,water,'diffuseColor.a');
     if(facades){
       shader.vertexShader='attribute vec3 sceneryFacade; varying vec3 vSceneryFacade;\n'+shader.vertexShader
         .replace('#include <begin_vertex>','#include <begin_vertex>\nvSceneryFacade=sceneryFacade;');
@@ -114,7 +134,7 @@ function reliefMaterial(packet, coverage) {
   }), coverage);
 }
 
-function makeSceneryLayer(layer, id, cells, emptyMask, canopies) {
+function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water) {
   if (layer.canopies!==undefined) {
     if (layer.kind!=='trees') return null;
     const record=coverageRecord(id,cells,emptyMask);
@@ -150,13 +170,14 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies) {
     texture.needsUpdate = true;
   }
   const record = coverageRecord(id, cells, emptyMask), {coverage} = record;
-  const material = kind === 'water' ? waterMaterial({packet:{id}},coverage) : maskMaterial(new THREE.MeshLambertMaterial({
+  const waterCover = map?.water === true;
+  const material = kind === 'water' ? waterMaterial({packet:{id}},coverage,{daySky:water.sky}) : maskMaterial(new THREE.MeshLambertMaterial({
       color: 0xffffff, map: texture, vertexColors: true, side: THREE.DoubleSide,
       ...(kind === 'cover' ? {polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1} : {}),
-    }), coverage, !!facades);
+    }), coverage, !!facades, waterCover ? water : undefined);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = `scenery-${kind}`;
-  return {...record, kind, mesh, texture, triangles: indices.length / 3, complete: kind === 'cover' && layer.complete === true};
+  return {...record, kind, mesh, texture, waterCover, triangles: indices.length / 3, complete: kind === 'cover' && layer.complete === true};
 }
 
 function removeSceneryLayer({ mesh, mask, texture }) {
@@ -194,15 +215,16 @@ function sampleRelief({id, subdivisions:n, valid, mesh}, u, v) {
 function joinedEdge(packet, side, tile) {
   const {id, subdivisions:n} = packet;
   const scale = 2 ** id.level, frame = frameTransform(tile.anchor, packet.anchor);
-  const positions = [], indices = [];
+  const positions = [], indices = [], coordinates = [];
   const point = step => {
     const [row,col] = side.at(step,n);
-    const sample = sampleRelief(tile, (id.x + col / n) / scale, (id.y + row / n) / scale);
+    const u = (id.x + col / n) / scale, v = (id.y + row / n) / scale;
+    const sample = sampleRelief(tile,u,v);
     if (!sample) return null;
     const coarse = transformPoint(sample,frame);
     const offset = (row * (n + 1) + col) * 3;
     const detailed = packet.positions.subarray(offset,offset+3);
-    return {coarse, detailed, gap: Math.hypot(coarse[0]-detailed[0],coarse[1]-detailed[1],coarse[2]-detailed[2])};
+    return {coarse, detailed, u, v, gap: Math.hypot(coarse[0]-detailed[0],coarse[1]-detailed[1],coarse[2]-detailed[2])};
   };
   let previous = point(0);
   for (let step = 1; step <= n; step++) {
@@ -210,6 +232,7 @@ function joinedEdge(packet, side, tile) {
     if (previous && current && Math.max(previous.gap,current.gap) > 0.01) {
       const a = positions.length / 3;
       positions.push(...previous.detailed,...previous.coarse,...current.detailed,...current.coarse);
+      coordinates.push(previous.u,previous.v,current.u,current.v);
       indices.push(a,a + 1,a + 2,a + 1,a + 3,a + 2);
     }
     previous = current;
@@ -219,7 +242,7 @@ function joinedEdge(packet, side, tile) {
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return {anchor:packet.anchor, positions:geometry.attributes.position.array, normals:geometry.attributes.normal.array};
+  return {anchor:packet.anchor, positions:geometry.attributes.position.array, normals:geometry.attributes.normal.array, coordinates};
 }
 
 function joinGeometry(quadCapacity) {
@@ -233,6 +256,7 @@ function joinGeometry(quadCapacity) {
   for (const name of ['position','normal']) {
     geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(quadCapacity*12),3).setUsage(THREE.DynamicDrawUsage));
   }
+  geometry.setAttribute('waterEdge',new THREE.BufferAttribute(new Uint8Array(quadCapacity*4),1,true).setUsage(THREE.DynamicDrawUsage));
   geometry.boundingBox = new THREE.Box3();
   geometry.boundingSphere = new THREE.Sphere();
   return geometry;
@@ -266,7 +290,7 @@ function updateJoinGeometry(geometry, edges, world, quads) {
 
 /** A separately owned render-only layer. None of its meshes can become colliders. */
 export class ReliefHorizon {
-  constructor(scene, haze, canopies) {
+  constructor(scene, haze, canopies, daySky) {
     this.scene = scene;
     this.haze = haze;
     this.canopies = canopies;
@@ -294,6 +318,7 @@ export class ReliefHorizon {
     this.sceneryCoverage = new Map();
     this.sceneryLayers = {roads:true,water:true};
     this.sceneryLighting = null;
+    this.waterCover = {sky:daySky,uniforms:{...waterLightingUniforms(daySky),sceneryWaterEnabled:{value:1}}};
   }
 
   elevationAt(u,v) {
@@ -403,10 +428,10 @@ export class ReliefHorizon {
       place(group, packet.anchor, world);
       for (const layer of packet.layers) {
         const cells = this.sceneryCoverage.get(SCENERY_COVERAGE[layer.kind])?.cells ?? [];
-        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask, this.canopies);
+        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask, this.canopies,this.waterCover);
         if (!record) break;
-        this.haze?.apply(record.mesh.material);
-        if (record.kind === 'water') updateWaterLighting(record.mesh.material,this.sceneryLighting);
+        this.haze?.apply(record.mesh.material,record.waterCover);
+        if (record.kind === 'water') setWaterLighting(record.mesh.material.uniforms,this.sceneryLighting);
         record.mesh.visible = !record.fullyCovered && this.sceneryLayers[SCENERY_COVERAGE[layer.kind]] !== false;
         group.add(record.mesh);
         layers.push(record);
@@ -422,7 +447,10 @@ export class ReliefHorizon {
       this.sceneryBytes += bytes;
       changed = true;
     }
-    if (changed) this.syncReliefCoverage();
+    if (changed) {
+      this.syncReliefCoverage();
+      this.syncJoinWater();
+    }
   }
 
   sync(world, visibleCells, detailedPackets = [], detailCoverage) {
@@ -505,7 +533,15 @@ export class ReliefHorizon {
     // The bounded detail window fits in a Uint16 index. Grow buffers only when the perimeter needs more space.
     const capacity = Math.max(256,2 ** Math.ceil(Math.log2(quads)));
     if (!this.join) {
-      this.join = new THREE.Mesh(joinGeometry(capacity),new THREE.MeshStandardMaterial({color,roughness:1,side:THREE.DoubleSide}));
+      const material=new THREE.MeshStandardMaterial({color,roughness:1,side:THREE.DoubleSide});
+      material.customProgramCacheKey=()=>`relief-join-water/${Number(!!this.waterCover.sky)}`;
+      material.onBeforeCompile=shader=>{
+        shader.vertexShader='attribute float waterEdge; varying float vWaterEdge;\n'+shader.vertexShader
+          .replace('#include <begin_vertex>','#include <begin_vertex>\nvWaterEdge=waterEdge;');
+        shader.fragmentShader='varying float vWaterEdge;\n'+shader.fragmentShader;
+        addWaterReflection(shader,this.waterCover,'vWaterEdge');
+      };
+      this.join = new THREE.Mesh(joinGeometry(capacity),material);
       this.join.matrixAutoUpdate = false;
     } else if (this.join.geometry.index.count < quads*6) {
       this.join.geometry.dispose();
@@ -515,7 +551,34 @@ export class ReliefHorizon {
     this.joinAnchor = this.world;
     place(this.join,this.joinAnchor,this.world);
     updateJoinGeometry(this.join.geometry,edges,this.joinAnchor,quads);
+    this.syncJoinWater();
     if (!this.join.parent) this.root.add(this.join);
+  }
+
+  syncJoinWater() {
+    if(!this.join||!this.joinEdges.length)return;
+    const {waterEdge}=this.join.geometry.attributes;
+    const maps=new Map();
+    if(this.sceneryRoot.visible&&this.sceneryLayers.cover!==false)for(const sector of this.scenery.values()){
+      const cover=sector.layers.find(layer=>layer.waterCover);
+      if(cover)maps.set(tileKey(sector.id),cover.texture.image);
+    }
+    const levels=[...new Set([...maps.keys()].map(key=>Number(key.split('/')[0])))].sort((a,b)=>b-a);
+    let offset=0;
+    for(const {coordinates} of this.joinEdges)for(let i=0;i<coordinates.length;i+=2){
+      let wet=0;
+      for(const level of levels){
+        const n=2**level, u=(coordinates[i]%1)*n, v=coordinates[i+1]*n;
+        const x=Math.floor(u), y=Math.floor(v), map=maps.get(tileKey({level,x,y}));
+        if(!map)continue;
+        const col=Math.floor((u-x)*map.width), row=Math.floor((v-y)*map.height);
+        wet=map.data[(row*map.width+col)*4+3];
+        break;
+      }
+      waterEdge.array[offset++]=wet;
+      waterEdge.array[offset++]=wet;
+    }
+    waterEdge.needsUpdate=true;
   }
 
   setVisible(visible) { this.root.visible = visible; }
@@ -524,22 +587,26 @@ export class ReliefHorizon {
     if (this.sceneryRoot.visible === !enabled) return;
     this.sceneryRoot.visible = !enabled;
     this.syncReliefCoverage();
+    this.syncJoinWater();
   }
 
   setSceneryLayers(options) {
     if (Object.entries(options).every(([name,enabled]) => this.sceneryLayers[name] === enabled)) return;
     Object.assign(this.sceneryLayers, options);
+    this.waterCover.uniforms.sceneryWaterEnabled.value=Number(this.sceneryLayers.water!==false);
     for (const sector of this.scenery.values()) for (const layer of sector.layers) {
       this.updateLayerVisibility(layer);
     }
     this.syncReliefCoverage();
+    if(Object.hasOwn(options,'cover'))this.syncJoinWater();
   }
 
   setSceneryLighting(lighting) {
     if (this.sceneryLighting === lighting) return;
     this.sceneryLighting = lighting;
+    setWaterLighting(this.waterCover.uniforms,lighting);
     for (const sector of this.scenery.values()) for (const layer of sector.layers) {
-      if (layer.kind === 'water') updateWaterLighting(layer.mesh.material,lighting);
+      if (layer.kind === 'water') setWaterLighting(layer.mesh.material.uniforms,lighting);
     }
   }
 

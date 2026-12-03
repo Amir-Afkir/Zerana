@@ -228,7 +228,12 @@ function groundCover(frame, cover, tint = [1,1,1], lift = GROUND_LIFT) {
     const source = (cover.size - 1 - row) * stride;
     rgba.set(cover.rgba.subarray(source,source+stride),row*stride);
   }
-  return { ...layer, complete: valid.every(Boolean), map: { size: cover.size, rgba } };
+  const water = cover.materialIds.includes(LAND_SURFACE_IDS.WATER);
+  if (water) for (let y = 0; y < cover.size; y++) for (let x = 0; x < cover.size; x++) {
+    const material = cover.materialIds[(cover.size - 1 - y) * cover.size + x];
+    rgba[(y * cover.size + x) * 4 + 3] = material === LAND_SURFACE_IDS.WATER ? 255 : 0;
+  }
+  return { ...layer, complete: valid.every(Boolean), map: { size: cover.size, rgba, water } };
 }
 
 function ribbon(a,b,width,metric) {
@@ -292,14 +297,33 @@ function triangulate(rings) {
   return { points, indices: earcut(points.flat(),holes,2) };
 }
 
-function waterLayer(frame, profile) {
+function waterWidth(rings) {
+  let area = 0, perimeter = 0;
+  for (const [index, ring] of rings.entries()) {
+    let cross = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const [x,y] = ring[i], [u,v] = ring[(i+1)%ring.length];
+      cross += x*v - y*u;
+      perimeter += Math.hypot(u-x,v-y);
+    }
+    area += index === 0 ? Math.abs(cross) : -Math.abs(cross);
+  }
+  return perimeter > 0 ? area/perimeter : 0;
+}
+
+function waterLayer(frame, profile, cover) {
   if (!profile) return null;
   const water = layerBuilder('water');
   const { id } = frame, n = 2 ** id.level;
   for (const footprint of profile.footprints) {
-    const { core, rings, level } = footprint;
+    const { core, rings, level, kind } = footprint;
     if (Math.floor(core[0]*n) !== id.x || Math.floor(core[1]*n) !== id.y || !rings[0] || rings.flat().length > 2048) continue;
-    const { points, indices } = triangulate(rings.map(ring => ring.map(p => frame.toUV(...p))));
+    const localRings = rings.map(ring => ring.map(p => frame.toUV(...p)));
+    // Wide water uses the continuous cover. Keep polygon geometry when the
+    // cover is too coarse to retain a thin channel or a small outlined body.
+    if (cover?.water && (kind === 'FLOWING_WATER' || kind === 'COASTAL_OPEN_WATER') &&
+      waterWidth(localRings)*cover.size >= 3) continue;
+    const { points, indices } = triangulate(localRings);
     const color = [.09,.19,.22];
     const height = Number.isFinite(level) ? uv => frame.atHeight(uv,level+.05)[1] : null;
     for (let i = 0; i < indices.length; i += 3) {
@@ -442,7 +466,8 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const footprints = tile.buildings??[];
     const survey=landscape?.intersects(id)?landscape:null;
     const cover = urbanGround(frame,environment ? buildLandCover(environment,id,[],[],[],undefined,survey?.surfaces) : null,footprints);
-    const layers = [cover&&groundCover(frame,cover),roadLayer(frame,tile,bridgeProfiles,cover),waterLayer(frame,profile),
+    const ground = cover&&groundCover(frame,cover);
+    const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover),waterLayer(frame,profile,ground?.map),
       buildingLayer(frame,footprints,profile?.footprints),treeLayer(frame,cover,survey,tile.dressingFeatures??[],environment)].filter(Boolean);
     if (layers.length) packets.push({ id, revision: tile.sceneryRevision??revision, anchor: frame.anchor, layers });
   }

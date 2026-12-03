@@ -219,6 +219,18 @@ test('perimeter changes reuse the join buffers and rebasing only moves the join 
   [10,10,0,5,2,0,10,10,10,5,2,5].forEach((value,i) => assert.ok(Math.abs(positions.array[i]-value) < 1e-6));
   assert.ok(geometry.boundingBox.min.y < 2.01 && geometry.boundingBox.max.y > 9.99);
 
+  const {waterEdge}=geometry.attributes;
+  const heightVersion=positions.version;
+  const cover={...triangle('cover'),map:{size:2,water:true,rgba:new Uint8Array(16)}};
+  cover.map.rgba[7]=255;
+  horizon.installScenery([{id:tile,revision:'wet-cover',anchor,layers:[cover]}],anchor);
+  assert.deepEqual(Array.from(waterEdge.array.slice(0,8)),[255,255,0,0,0,0,0,0]);
+  assert.equal(positions.version,heightVersion);
+  horizon.setPhotoReference(true);
+  assert.ok(waterEdge.array.slice(0,8).every(value=>value===0));
+  horizon.setPhotoReference(false);
+  assert.equal(waterEdge.array[0],255);
+
   const initialVersion = positions.version, initialEdges = horizon.joinEdges;
   const next = createGeoAnchor(geodeticDegrees(2.341,48.861,54));
   horizon.sync(next,[west],[packet]);

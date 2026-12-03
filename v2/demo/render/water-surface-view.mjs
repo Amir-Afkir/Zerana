@@ -2,6 +2,37 @@ import * as THREE from 'three';
 import { DAYLIGHT } from './district-atmosphere.mjs';
 import { skySampling } from './day-sky.mjs';
 
+export function waterLightingUniforms(sky){
+  return {
+    nightWater:{value:0}, sunDirection:{value:DAYLIGHT.sun.clone()},
+    horizonColor:{value:DAYLIGHT.horizon.clone()}, zenithColor:{value:DAYLIGHT.zenith.clone()},
+    ...sky?.uniforms,
+  };
+}
+
+export function waterOptics(sky){
+  return /* glsl */`
+    uniform float nightWater;
+    uniform vec3 sunDirection, horizonColor, zenithColor;
+    ${sky?skySampling:''}
+    float waterFresnel(vec3 n,vec3 eye){
+      return .02+.98*pow(1.-clamp(dot(n,eye),0.,1.),5.);
+    }
+    vec3 reflectedWater(vec3 n,vec3 eye,float fresnel,float bank,float flow){
+      vec3 reflection=(vec4(reflect(-eye,n),0.)*viewMatrix).xyz;
+      vec3 reflectedSky=mix(horizonColor,zenithColor,pow(clamp(reflection.y,0.,1.),.53));
+      ${sky?'if(districtSkyEnabled>.5)reflectedSky=sampleStreetSky(reflection);':''}
+      float glint=max(dot(reflection,sunDirection),0.);
+      vec3 specular=mix(vec3(1.,.87,.65),vec3(.39,.55,.80),nightWater)*(.045*pow(glint,24.)+.30*pow(glint,220.));
+      vec3 deep=mix(vec3(.022,.048,.041),vec3(.032,.050,.043),flow);
+      vec3 shallows=mix(vec3(.065,.092,.053),vec3(.113,.097,.063),flow);
+      return mix(mix(deep,shallows,.73*bank),reflectedSky*.73,.92*fresnel)+specular;
+    }
+    vec3 waterNightTint(){
+      return mix(vec3(1.),vec3(.48,.60,.79),nightWater);
+    }`;
+}
+
 export function waterMaterial(cell,distantCoverage=null,view){
   const {x,y,level}=cell.packet.id;
   // Water UVs use global level-20 coordinates modulo 256. The terrain texture
@@ -11,16 +42,15 @@ export function waterMaterial(cell,distantCoverage=null,view){
   const segments=Array.from({length:12},(_,i)=>new THREE.Vector4(...(crossings?.segments[i]?.slice(0,4)??[0,0,0,0])));
   const widths=Array.from({length:12},(_,i)=>crossings?.segments[i]?.[4]??0);
   const uniforms=THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{
-    waterTime:{value:0}, waterPhoto:{value:null}, waterPhotoMix:{value:0}, nightWater:{value:0},
+    waterTime:{value:0}, waterPhoto:{value:null}, waterPhotoMix:{value:0},
     waterCellUv:{value:new THREE.Vector3(1/span,-(x*span%256)/span,1+(y*span%256)/span)},
     waterPhotoUv:{value:new THREE.Vector4()},
     photoCrossingCount:{value:crossings?.segments.length??0}, photoCrossings:{value:segments}, photoCrossingWidths:{value:widths},
     photoCellMeters:{value:new THREE.Vector2(...(crossings?.meters??[1,1]))},
-    sunDirection:{value:DAYLIGHT.sun}, horizonColor:{value:DAYLIGHT.horizon}, zenithColor:{value:DAYLIGHT.zenith},
   }]);
   if(distantCoverage)uniforms.waterCoverage=distantCoverage;
   const sky=view?.daySky, grain=view?.surfaceDetail;
-  if(sky)Object.assign(uniforms,sky.uniforms);
+  Object.assign(uniforms,waterLightingUniforms(sky));
   if(grain)uniforms.waterGrain={value:grain};
   const material=new THREE.ShaderMaterial({uniforms,fog:true,depthTest:true,depthWrite:true,
     defines:distantCoverage?{DISTANT_WATER:1}:{},
@@ -37,7 +67,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
       void main(){
         waterUv=uv;
         #ifdef DISTANT_WATER
-        waterBank=.32;
+        waterBank=0.;
         waterNormal=normalize(normalMatrix*vec3(0.0,1.0,0.0));
         #else
         waterBank=shoreInfluence;
@@ -51,9 +81,9 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #include <fog_vertex>
       }`,
     fragmentShader:`
-      uniform float waterTime, waterPhotoMix, nightWater;
+      uniform float waterTime, waterPhotoMix;
       uniform sampler2D waterPhoto;
-      uniform vec3 waterCellUv, sunDirection, horizonColor, zenithColor;
+      uniform vec3 waterCellUv;
       uniform vec4 waterPhotoUv;
       uniform int photoCrossingCount;
       uniform vec4 photoCrossings[12];
@@ -67,7 +97,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
       #else
       varying vec2 waterFlow;
       #endif
-      ${sky?skySampling:''}
+      ${waterOptics(sky)}
       ${grain?'uniform sampler2D waterGrain;':''}
       #include <fog_pars_fragment>
 
@@ -131,16 +161,8 @@ export function waterMaterial(cell,distantCoverage=null,view){
         n=normalize(normal+east*ripples.x+south*ripples.y);
         #endif
         vec3 eye=normalize(waterView);
-        float facing=clamp(dot(n,eye),0.0,1.0);
-        float fresnel=.02+.98*pow(1.0-facing,5.0);
-        vec3 reflection=(vec4(reflect(-eye,n),0.0)*viewMatrix).xyz;
-        vec3 reflectedSky=mix(horizonColor,zenithColor,pow(clamp(reflection.y,0.0,1.0),.53));
-        ${sky?'if(districtSkyEnabled>.5)reflectedSky=sampleStreetSky(reflection);':''}
-        float glint=max(dot(reflection,sunDirection),0.0);
-        vec3 specular=mix(vec3(1.,.87,.65),vec3(.39,.55,.80),nightWater)*(.045*pow(glint,24.)+.30*pow(glint,220.));
-        vec3 deep=mix(vec3(.022,.048,.041),vec3(.032,.050,.043),flow);
-        vec3 shallows=mix(vec3(.065,.092,.053),vec3(.113,.097,.063),flow);
-        vec3 water=mix(mix(deep,shallows,.73*bank),reflectedSky*.73,.92*fresnel)+specular;
+        float fresnel=waterFresnel(n,eye);
+        vec3 water=reflectedWater(n,eye,fresnel,bank,flow);
         #ifndef DISTANT_WATER
         // Narrow contact band. Colour variations follow the mapped bank and disappear with distance.
         float contact=smoothstep(.84,.99,waterBank)*(1.-distant);
@@ -156,7 +178,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
           water=mix(water,photograph,blend);
         }
         #endif
-        water*=mix(vec3(1.0),vec3(.48,.60,.79),nightWater);
+        water*=waterNightTint();
         gl_FragColor=vec4(water,1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -166,21 +188,20 @@ export function waterMaterial(cell,distantCoverage=null,view){
   return material;
 }
 
-export function updateWaterLighting(material,lighting){
-  const uniforms=material.uniforms;
-  if(material.userData.waterLighting!==lighting){
-    const sky=lighting||DAYLIGHT;
-    uniforms.sunDirection.value.copy(sky.sun);
-    uniforms.horizonColor.value.copy(sky.horizon);
-    uniforms.zenithColor.value.copy(sky.zenith);
-    uniforms.nightWater.value=lighting?.night||0;
-    material.userData.waterLighting=lighting;
-  }
+export function setWaterLighting(uniforms,lighting){
+  const sky=lighting||DAYLIGHT;
+  uniforms.sunDirection.value.copy(sky.sun);
+  uniforms.horizonColor.value.copy(sky.horizon);
+  uniforms.zenithColor.value.copy(sky.zenith);
+  uniforms.nightWater.value=sky.night??0;
 }
 
 export function updateWaterMaterial(material,cell,time,lighting){
-  updateWaterLighting(material,lighting);
   const uniforms=material.uniforms;
+  if(material.userData.waterLighting!==lighting){
+    setWaterLighting(uniforms,lighting);
+    material.userData.waterLighting=lighting;
+  }
   const map=cell.photoMaterial?.map??null;
   if(uniforms.waterPhoto.value!==map){
     uniforms.waterPhoto.value=map;
