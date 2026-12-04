@@ -33,7 +33,7 @@ import { STOREFRONT_SLOT, storefrontSlot } from '../../demo/render/storefront-si
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
-import { entryCharacter, planEntryApproach } from '../../demo/buildings/entry-approach.mjs';
+import { entryCharacter, planEntryApproach, planEntryCover } from '../../demo/buildings/entry-approach.mjs';
 import { chooseStairs } from '../../demo/buildings/interior-stairs.mjs';
 import { districtPaving, updateDistrictApproaches } from '../../demo/render/district-paving.mjs';
 import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
@@ -683,7 +683,7 @@ test('exterior landings and risers fit their frontage and the player can cross t
   const terrain={...base, positions:new Float32Array([-9,0,-9,9,0,-9,-9,0,9,9,0,9]),
     indices:new Uint16Array([0,2,1,1,2,3])};
   const at=(x,y,z)=>[x-.465,y,-z];
-  const options={at,width:.93,floor:.51,ground:()=>0,setback:1.55,margin:.16,character:'house',loading:false};
+  const options={at,width:.93,floor:.51,ground:()=>0,setback:1.55,margin:.16,character:'house'};
   const approach=planEntryApproach(options);
   assert.equal(approach.count,3);
   assert.deepEqual(approach.treads.filter((_,i)=>i%6===0).map(p=>Math.round(p[1]*100)),[51,34,17]);
@@ -694,15 +694,18 @@ test('exterior landings and risers fit their frontage and the player can cross t
   assert.equal(compact.count,2);
   assert.equal(compact.depth,.41);
   assert.equal(planEntryApproach({...options,setback:.40}),null);
-  assert.equal(planEntryApproach({...options,floor:.01}).surfaces.length,0);
+  assert.equal(planEntryApproach({...options,floor:.01}).treads.length,0);
   const risingGround=planEntryApproach({...options,setback:.26,floor:.10,ground:(_x,z)=>z>.25 ? .14 : 0});
   assert.equal(risingGround.treads.length,6);
-  assert.equal(risingGround.surfaces.length,6);
   assert.equal(entryCharacter({kind:'civic'},'public',false),'public');
   assert.equal(entryCharacter({kind:'residential'},'retail',false),'street');
-  const ramp=planEntryApproach({...options,loading:true});
-  assert.equal(ramp.risers.length,0);
-  assert.equal(new Set(ramp.surfaces.map(p=>p[1])).size,2);
+  const service=planEntryApproach({...options,character:'service'});
+  assert.equal(service.count,3);
+  assert.ok(service.treads.every((point,i)=>point[1]===service.treads[i-i%6][1]));
+  assert.equal(planEntryApproach({...options,garage:true}),null);
+  const garage=planEntryApproach({...options,garage:true,character:'service',floor:.08});
+  assert.equal(garage.count,0);
+  assert.equal(garage.treads.length,0);
 
   const world=new TerrainPhysics([terrain],terrain.anchor);
   const index=points=>new TriangleIndex(new Float32Array(points.flat()),Uint16Array.from(points,(_,i)=>i));
@@ -725,6 +728,42 @@ test('exterior landings and risers fit their frontage and the player can cross t
   assert.ok(outside[2]<-1.82&&Math.abs(outside[1])<.035,`exit reached ${outside}`);
   assert.equal(player.state.grounded,true);
   world.dispose();
+});
+
+test('a recessed house can have a porch over a level deck and street buildings use a wall-mounted canopy',()=>{
+  const house={kind:'residential',roofStyle:'gable'};
+  const site={building:house,character:'house',head:2.1,ceiling:2.75,setback:1.55,margin:.16};
+  const cover=planEntryCover(site);
+  assert.equal(cover.kind,'porch');
+  assert.ok(cover.ridge>cover.eave&&cover.depth<=site.setback);
+  assert.equal(planEntryCover({...site,building:{...house,typology:'terraced'}}),null);
+  assert.equal(planEntryCover({...site,setback:.85}),null);
+  const deck={at:(x,y,z)=>[x,y,-z],width:.93,floor:.018,ground:()=>0,setback:1.55,margin:.16,character:'house',porch:true};
+  assert.equal(planEntryApproach(deck).landingDepth,1.06);
+  assert.equal(planEntryApproach({...deck,porch:false}).depth,0);
+  assert.equal(planEntryApproach({...deck,floor:.70,setback:1.15}),null);
+  assert.ok(planEntryApproach({...deck,floor:.70,setback:1.15,porch:false}));
+  const lobby=planEntryCover({...site,character:'street',use:'lobby',setback:.55});
+  assert.equal(lobby.kind,'canopy');
+  assert.equal(lobby.depth,.55);
+  assert.equal(planEntryCover({...site,character:'public',building:{kind:'healthcare',use:'healthcare'}}).kind,'canopy');
+  assert.equal(planEntryCover({...site,character:'service',use:'service'}),null);
+
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const building={...house,id:'porch',sourceKey:'fixture',outer:[[0,0,0],[4,0,0],[4,0,8],[0,0,8]],holes:[],
+    baseY:.03,height:6,roofHeight:1.2,floors:2,groundFloorUse:'residential',wallMaterial:'plaster',
+    wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0};
+  const stage=(b)=>view.stage(cell,{terrainSourceId:'fixture',buildings:[b]});
+  const covered=stage(building), bare=stage({...building,entrySetback:.7});
+  const [door]=covered.doors;
+  assert.deepEqual(door.hinge,bare.doors[0].hinge);
+  const posts=door.collision.solids.filter(([,y,z])=>y>door.floor+1&&z<-.5);
+  assert.equal(posts.length,24);
+  assert.ok(posts.every(([x])=>x<door.hinge[0]||x>door.hinge[0]+door.width));
+  assert.ok(bare.doors[0].collision.solids.every(([,y,z])=>y<=door.floor+1||z>=-.5));
+  view.remove(covered);
+  view.remove(bare);
 });
 
 test('a quick opening keeps the leaf closed until the shared room is ready', () => {

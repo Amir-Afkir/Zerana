@@ -31,58 +31,68 @@ export function entranceGround(terrain, street) {
 }
 
 export function entryCharacter(building, use, loading) {
-  if(loading || building.kind==='industrial')return 'service';
-  if(building.kind==='civic')return 'public';
+  if(loading||use==='service'||use==='loading'||building.kind==='industrial')return 'service';
+  if(use==='public'||building.kind==='civic')return 'public';
   if(use==='retail'||use==='office'||use==='lobby'||building.typology==='apartment')return 'street';
   return building.kind==='residential' ? 'house' : 'street';
 }
 
-export function planEntryApproach({at, width, floor, ground, setback, margin, character, loading}) {
-  const surfaces=[], treads=[], sides=[], risers=[];
-  const makePlan=(depth, count)=>({surfaces,treads,sides,risers,depth,count});
-  const grade=z=>ground(width*.5,z);
-  if (loading) {
-    const rise=floor-grade(0);
-    if(rise<=.09)return makePlan(0,0);
-    const depth=Math.max(.45,rise*2.35);
-    const end=grade(depth)-.015;
-    const a=at(0,floor,0),b=at(width,floor,0),c=at(width,end,depth),d=at(0,end,depth);
-    surfaces.push(a,b,c,a,c,d);
-    treads.push(...surfaces);
-    return makePlan(depth,0);
-  }
+export function planEntryCover({building,use,character,head,ceiling,setback,margin}) {
+  const room=ceiling-head;
+  if(room<.245||margin<.10)return null;
+  const porch=character==='house'&&building.typology!=='terraced'&&setback>=1.14&&room>=.33&&margin>=.13&&
+    ['gable','hip','mansard','shed'].includes(building.roofStyle);
+  const canopy=character==='public'&&['healthcare','transport','recreation'].includes(building.use)||
+    character==='street'&&['office','lobby','retail'].includes(use);
+  const depth=porch ? 1.04 : Math.min(.82,setback);
+  if((!porch&&!canopy)||depth<.42)return null;
+  const eave=head+.13;
+  return {kind:porch ? 'porch' : 'canopy',depth,extra:Math.min(porch ? .32 : .26,margin),
+    eave,ridge:porch ? Math.min(eave+.27,ceiling-.065) : eave+.045};
+}
 
-  const landing=character==='public' ? .86 : character==='house' ? .66 : .53;
+export function planEntryApproach({at, width, floor, ground, setback, margin, character, garage, porch}) {
+  const surfaces=[], treads=[], sides=[], risers=[];
+  const extra=Math.min(porch||character==='public' ? .24 : character==='house' ? .14 : .07,margin);
+  const left=-extra,right=width+extra;
+  const makePlan=(depth,count,landingDepth)=>({surfaces,treads,sides,risers,depth,count,landingDepth,left,right});
+  const grade=z=>ground(width*.5,z);
+  const thresholdRise=floor-grade(0);
+  if(garage)return thresholdRise<=.09 ? makePlan(0,0,0) : null;
+  const landing=porch ? 1.06 : character==='public' ? .86 :
+    character==='house' ? .66 : character==='service' ? .72 : .53;
   // Fit the flight inside the available frontage. A doorway at street level
   // can sit directly against the pavement when there is no room for a slab.
   const nominalLanding=Math.min(landing,setback);
-  if(nominalLanding<.16)return floor-grade(0)<=.09 ? makePlan(0,0) : null;
-  const toe=grade(nominalLanding+.05);
-  if(Math.max(floor-grade(0),floor-toe)<.025)return makePlan(0,0);
-  let count=1, depth=nominalLanding, groundY=toe;
+  if(nominalLanding<.16)return thresholdRise<=.09 ? makePlan(0,0,0) : null;
+  const toe=grade(nominalLanding);
+  if(!porch&&Math.max(thresholdRise,floor-toe)<.025)return makePlan(0,0,0);
+  const minLanding=porch ? .79 : .16;
+  let count=1,depth=nominalLanding,groundY=toe;
   for (;count<=MAX_RISERS;count++) {
-    const steps=(count-1)*TREAD;
-    depth=Math.min(setback,nominalLanding+steps);
-    if (depth < .16+(count-1)*MIN_TREAD-1e-8) return null;
-    groundY=grade(depth+.05);
+    depth=Math.min(setback,nominalLanding+(count-1)*TREAD);
+    if (depth < minLanding+(count-1)*MIN_TREAD-1e-8) return null;
+    if(count>1)groundY=grade(depth);
     if(floor-groundY<=RISER*count)break;
   }
   if(count>MAX_RISERS)return null;
 
-  const tread=count>1 ? Math.min(TREAD,(depth-.16)/(count-1)) : 0;
-  const extra=Math.min(character==='public' ? .24 : character==='house' ? .14 : .07,margin);
-  const left=-extra,right=width+extra;
+  const tread=count>1 ? Math.min(TREAD,(depth-minLanding)/(count-1)) : 0;
   const riser=Math.max(0,(floor-groundY)/count);
-  const landingFront=depth-(count-1)*tread;
-  // As with interior stairs, let the capsule ride over the step nosings.
-  // The eased portion ends at the landing and stays inside the frontage.
-  const start=Math.min(setback,depth+.19);
-  const low=Math.min(floor,grade(start));
-  if(floor-low>start*.97)return null;
-  const end=Math.min(landingFront,Math.max(0,start-(floor-low)/.78));
+  const landingDepth=depth-(count-1)*tread;
   const top=(a,b,c,d)=>surfaces.push(a,b,c,a,c,d);
-  if(end>.005)top(at(left,floor,0),at(right,floor,0),at(right,floor,end),at(left,floor,end));
-  if(start-end>.005)top(at(left,floor,end),at(right,floor,end),at(right,low,start),at(left,low,start));
+  if(riser<=.025){
+    top(at(left,floor,0),at(right,floor,0),at(right,floor,depth),at(left,floor,depth));
+  }else{
+    // The capsule can touch two nosings at once. Ease the flight beneath the
+    // treads so movement follows the steps without catching between them.
+    const start=Math.min(setback,depth+.19);
+    const low=Math.min(floor,grade(start));
+    if(floor-low>start*.97)return null;
+    const end=Math.min(landingDepth,Math.max(0,start-(floor-low)/.78));
+    if(end>.005)top(at(left,floor,0),at(right,floor,0),at(right,floor,end),at(left,floor,end));
+    top(at(left,floor,end),at(right,floor,end),at(right,low,start),at(left,low,start));
+  }
   let back=0;
   for (let step=0;step<count;step++) {
     const front=depth-(count-1-step)*tread, y=floor-step*riser;
@@ -97,5 +107,5 @@ export function planEntryApproach({at, width, floor, ground, setback, margin, ch
     risers.push([d,c,lower[1],lower[0]]);
     back=front;
   }
-  return makePlan(depth,count);
+  return makePlan(depth,count,landingDepth);
 }
