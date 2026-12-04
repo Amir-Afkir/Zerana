@@ -180,6 +180,8 @@ La végétation et le mobilier des cellules en préparation envoient les vrais b
 
 Les scripts, styles, modèles, textures et relevés locaux dont le nom contient une empreinte de version utilisent un cache navigateur d’un an sur Vercel. Le point d’entrée et les métadonnées de version conservent leur revalidation. Le nombre de cellules visibles, les distances de rendu, les textures et le flux de données géographiques restent identiques.
 
+Sur un trajet apparié d’environ 82 m à Semoy, 25 cellules restent visibles et les 20 requêtes cartographiques de la session couvrent le départ comme l’arrivée. Dans la comparaison locale, les images de plus de 50 ms passent de 18 à 4 et le 99e centile de 50,1 à 33,4 ms. Les résultats varient selon le chargement à froid et l’activité de la machine. Sur le site public, les six modèles et textures contrôlés sont servis localement par le navigateur lors de leur seconde lecture. Ils déclenchaient six revalidations avant le changement.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

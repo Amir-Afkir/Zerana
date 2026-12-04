@@ -115,18 +115,18 @@ test('environment warm-up computes missing bounds and preserves line primitives'
  const shadowMap={enabled:true,autoUpdate:true,needsUpdate:true};
  const scene=new THREE.Scene(),sun=new THREE.DirectionalLight();scene.fog=new THREE.Fog(0x0f0f0f,10,200);sun.castShadow=true;scene.add(sun);
  const lightCopy=sun.clone(),warmScene=new THREE.Scene();lightCopy.castShadow=false;warmScene.add(lightCopy);
- const view={scene,warmTarget,warmScene,warmLights:[[sun,lightCopy]],warmCamera:new THREE.PerspectiveCamera(),renderer:{
+ const view=Object.assign(Object.create(TerrainView.prototype),{scene,warmTarget,warmScene,warmLights:[[sun,lightCopy]],warmCamera:new THREE.PerspectiveCamera(),renderer:{
   shadowMap,getRenderTarget:()=>originalTarget,setRenderTarget:t=>targetCalls.push(t),render:scene=>{
    draws++;const mesh=scene.children[1];assert.equal(mesh.isLineSegments,true);assert.strictEqual(mesh.geometry,geometry);assert.strictEqual(mesh.material,material);
    assert.deepEqual(geometry.drawRange,{start:1,count:0});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:false,needsUpdate:false});
    assert.equal(mesh.receiveShadow,true);assert.equal(lightCopy.castShadow,true);assert.equal(scene.fog,view.scene.fog);
   }
- }};
- assert.equal(geometry.boundingSphere,null);TerrainView.prototype.warmMesh.call(view,line);
+ }});
+ assert.equal(geometry.boundingSphere,null);view.warmMesh(line);
  assert.ok(geometry.boundingSphere.radius>0);assert.equal(draws,1);assert.deepEqual(targetCalls,[warmTarget,originalTarget]);
  assert.deepEqual(geometry.drawRange,{start:1,count:1});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:true,needsUpdate:true});
  assert.deepEqual(warmScene.children,[lightCopy]);assert.strictEqual(line.parent,parent);
- view.renderer.render=()=>{throw Error('draw failure');};assert.throws(()=>TerrainView.prototype.warmMesh.call(view,line),/draw failure/);
+ view.renderer.render=()=>{throw Error('draw failure');};assert.throws(()=>view.warmMesh(line),/draw failure/);
  assert.strictEqual(targetCalls.at(-1),originalTarget);assert.deepEqual(warmScene.children,[lightCopy]);
  assert.deepEqual(geometry.drawRange,{start:1,count:1});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:true,needsUpdate:true});
  geometry.dispose();material.dispose();
