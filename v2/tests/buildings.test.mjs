@@ -116,6 +116,22 @@ test('district is a metric walkable lattice and resolves into two regional palet
   }
 });
 
+test('a dense cell keeps the same ordered prefix when its building byte budget is reached', () => {
+  const id=scheme.getCellAt(geo(2.35,48.86),19), n=2**id.level, t=terrain(id);
+  const footprints=Array.from({length:48},(_,index)=>{
+    const u=id.x+.04+.12*(index%8), v=id.y+.04+.15*Math.floor(index/8);
+    return {id:`${String(index).padStart(2,'0')}${'a'.repeat(246)}`,sourceKey:'fixture/'.padEnd(312,'s'),
+      outer:rect(u/n,v/n,(u+.07)/n,(v+.07)/n),holes:[],kind:'commercial',heightMeters:8,levels:2};
+  });
+  const individual=footprints.map(footprint=>buildBuildingPacket(t,[footprint],source).buildings[0]);
+  const packet=buildBuildingPacket(t,[...footprints].reverse(),source);
+  validateBuildingPacket(packet,t);
+  const retained=packet.buildings.length;
+  assert.ok(retained>0&&retained<footprints.length);
+  assert.deepEqual(packet.buildings,individual.slice(0,retained));
+  assert.ok(buildingPacketBytes({...packet,buildings:individual.slice(0,retained+1)})>BUILDING_LIMITS.maxCellBytes);
+});
+
 test('synthetic roof variety preserves the wall heights and entrances of existing homes', () => {
   const centre=scheme.getCellAt(geo(1.949214,47.932406),19);
   const results=[centre,...scheme.getNeighbors(centre)].flatMap(id=>{
@@ -336,6 +352,19 @@ test('measured tower and mast heights survive decoding, with a shorter measured 
   assert.equal(upper.minHeightMeters+upper.height+upper.roofHeight,443.2);
   assert.equal(upper.windowlessShaft,true);
   assert.equal(upper.floors,1);
+});
+
+test('a wide building keeps its party wall against a neighbour several cells away',()=>{
+  const id=scheme.getCellAt(geo(0,0),19), t=terrain(id), n=2**id.level;
+  const ring=(w,y,e,s)=>rect((id.x+w)/n,(id.y+y)/n,(id.x+e)/n,(id.y+s)/n);
+  const tower={id:'wide-tower',sourceKey:'vector',outer:ring(-.69,.2,1.79,.65),holes:[],heightMeters:60,
+    levels:18,kind:'commercial',typology:'office'};
+  const neighbour={...tower,id:'next-block',outer:ring(1.79,.2,2.4,.65),heightMeters:10,levels:3};
+  const packet=buildBuildingPacket(t,[tower,neighbour],source);
+  validateBuildingPacket(packet,t);
+  assert.deepEqual(packet.buildings.map(b=>b.id),['wide-tower']);
+  assert.deepEqual(packet.buildings[0].partyWallEdges,[1]);
+  assert.equal(packet.buildings[0].partyWallHeights[0][0],1);
 });
 
 test('a compact mapped outline with extra nodes can carry a ridge, while a deep wing stays ambiguous',()=>{

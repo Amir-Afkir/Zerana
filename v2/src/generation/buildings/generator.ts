@@ -13,8 +13,8 @@ import type { HydroFootprint } from '../hydro/conditioned-elevation.js';
 import type { TerrainHeightSource } from '../terrain/elevation-source.js';
 import { sampleTerrainPoint, terrainSegmentParameters } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
-import { BUILDING_LIMITS as L, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
-  buildingPacketBytes, buildingSeed, isHighRise } from './model.js';
+import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
+  buildingBytes, buildingSeed, isHighRise } from './model.js';
 import type { BuildingFootprint, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle } from './model.js';
 import { compactRoofAxis, pitchedRoofFrame } from './roof.js';
@@ -77,15 +77,17 @@ const UV_DENOMINATOR = 2 ** 49;
 const FOUNDATION_GAP_METERS = .08;
 const FOUNDATION_SAMPLE_SPACING_METERS = 2.5;
 const MAX_FOUNDATION_SAMPLES_PER_EDGE = 80;
+const RESIDENTIAL_CLEARANCE_METERS = 3.2;
 const terrainPoint = ([u, v]: BuildingPoint) => ({
   u: fraction(Math.round(u*UV_DENOMINATOR), UV_DENOMINATOR),
   v: fraction(Math.round(v*UV_DENOMINATOR), UV_DENOMINATOR),
 });
 
-function bounds(points: readonly BuildingPoint[]): Bounds {
+function bounds(points: readonly BuildingPoint[], near?: number): Bounds {
   let west=Infinity, east=-Infinity, north=Infinity, south=-Infinity;
   for (const [u,v] of points) {
-    west=Math.min(west,u); east=Math.max(east,u); north=Math.min(north,v); south=Math.max(south,v);
+    const x=near===undefined ? u : unwrap(u,near);
+    west=Math.min(west,x); east=Math.max(east,x); north=Math.min(north,v); south=Math.max(south,v);
   }
   return {west,east,north,south};
 }
@@ -566,7 +568,7 @@ function makeBuilding(
       const height=Math.max(...blocked.map(measuredNeighbourTop))-baseY+.35;
       return height<style.height ? height : Infinity;
     } : undefined;
-  const access=chooseEntry(rings[0]!,roads,m,lift===undefined?neighbours:[],lift===undefined?style.groundFloorUse:'unknown',pedestrianAreas,footprint,
+  const access=chooseEntry(rings[0]!,roads,m,neighbours,lift===undefined?style.groundFloorUse:'unknown',pedestrianAreas,footprint,
     lift===undefined&&style.kind==='residential'&&style.groundFloorUse==='residential'&&
     ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length,partialPartyWall);
   return {
@@ -651,6 +653,12 @@ export function buildBuildingPacket(
   context: BuildingContext = {},
 ): BuildingPacket {
   const n=2 ** terrain.id.level, centreU=(terrain.id.x+.5)/n, buildings: GeneratedBuilding[]=[];
+  const north=terrain.id.y/n, south=(terrain.id.y+1)/n;
+  const [mx,mz]=metricAt([centreU,Math.abs(north-.5)>Math.abs(south-.5) ? north : south]);
+  // An owned footprint extends at most half its allowed span past its centre.
+  // Include its approach clearance, even when the neighbour is owned elsewhere.
+  const reach=L.maxFootprintSpanMeters/2+RESIDENTIAL_CLEARANCE_METERS+.01;
+  const nearby={west:terrain.id.x/n-reach/mx,east:(terrain.id.x+1)/n+reach/mx,north:north-reach/mz,south:south+reach/mz};
   const roads=roadContext(context.roadGraph,terrain), seen=new Set<string>();
   const gradeFor=buildingGradeSampler(([u,v])=>localGround([unwrap(u,centreU),v],terrain,elevation,true)[1]);
   const neighbourTops=new Map<NearbyBuilding,number>();
@@ -675,17 +683,21 @@ export function buildBuildingPacket(
     if (lift!==undefined && (!Number.isFinite(lift)||lift<=0||footprint.heightMeters===null||
       !Number.isFinite(footprint.heightMeters)||footprint.heightMeters-lift<L.minElevatedThicknessMeters||
       footprint.heightMeters>L.maxBuildingHeightMeters)) continue;
+    const box=bounds(footprint.outer,centreU);
+    if (!overlaps(box,nearby)) continue;
+    const owner=centre(box);
+    const x=Math.floor(wrap(owner[0])*n), y=Math.floor(owner[1]*n);
+    const owned=x===terrain.id.x&&y===terrain.id.y;
+    if (!owned&&lift!==undefined) continue;
     const outer=footprint.outer.map(([u,v]): BuildingPoint=>[unwrap(u,centreU),v]);
-    const box=bounds(outer), owner=centre(box);
     const holes=footprint.holes.map(r=>r.map(([u,v]):BuildingPoint=>[unwrap(u,centreU),v]));
     if (!footprint.sourceKey.startsWith('zerana-synthetic') && landmarkConflict(footprint,outer,holes,box,owner)) continue;
     if (footprint.minHeightMeters===undefined) neighbours.push({id:footprint.id,footprint,outer,box,holes});
-    const x=Math.floor(wrap(owner[0])*n), y=Math.floor(owner[1]*n);
-    if (x===terrain.id.x&&y===terrain.id.y) candidates.push({footprint,outer,holes,box,owner});
+    if (owned) candidates.push({footprint,outer,holes,box,owner});
   }
   candidates.sort((a,b)=>Number(a.footprint.minHeightMeters!==undefined)-Number(b.footprint.minHeightMeters!==undefined)||
     a.footprint.id.localeCompare(b.footprint.id)||a.footprint.sourceKey.localeCompare(b.footprint.sourceKey));
-  let points=0;
+  let points=0, bytes=BUILDING_PACKET_HEADER_BYTES;
   for (const {footprint,outer,holes,box,owner} of candidates) {
     if (buildings.length>=L.maxBuildingsPerCell) break;
     if (seen.has(footprint.id)) continue;
@@ -701,16 +713,16 @@ export function buildBuildingPacket(
     // and pedestrian paths can connect directly to an entrance.
     if (!raised && roads.some(line=>line.vehicleRoute&&(inRing(line.a,outer)||inRing(line.b,outer)||outer.some((a,i)=>
       crosses(a,outer[(i+1)%outer.length]!,line.a,line.b))))) continue;
-    const clearance=footprint.kind==='residential' ? 3.2 : .3;
+    const clearance=footprint.kind==='residential' ? RESIDENTIAL_CLEARANCE_METERS : .3;
     const touch={west:box.west-clearance/m[0],east:box.east+clearance/m[0],north:box.north-clearance/m[1],south:box.south+clearance/m[1]};
-    const adjacent=neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch));
+    const adjacent=raised ? [] : neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch));
     const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,context.pedestrianAreas??[],gradeFor,measuredNeighbourTop);
     if (!result) continue;
-    buildings.push(result); points+=total;
-    if (buildingPacketBytes({schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings})>L.maxCellBytes) {
-      buildings.pop();
-      break;
-    }
+    const size=buildingBytes(result);
+    if (bytes+size>L.maxCellBytes) break;
+    buildings.push(result);
+    points+=total;
+    bytes+=size;
   }
   return {schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings};
 }

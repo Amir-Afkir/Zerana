@@ -124,7 +124,7 @@ export function buildingSeed(value: string): number {
   return hash >>> 0;
 }
 
-function buildingBytes(b: GeneratedBuilding): number {
+export function buildingBytes(b: GeneratedBuilding): number {
   return 512 + (b.constructionYear===undefined?0:8) + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
@@ -140,13 +140,13 @@ export function buildingFoundationBottom(building: GeneratedBuilding, ring: numb
   return Math.min(building.baseY, Math.min(ground, floor) - overlap);
 }
 
-const packetHeaderBytes = 256;
+export const BUILDING_PACKET_HEADER_BYTES = 256;
 export function buildingPacketBytes(packet: BuildingPacket): number {
-  return packet.buildings.reduce((bytes, b) => bytes + buildingBytes(b), packetHeaderBytes);
+  return packet.buildings.reduce((bytes, b) => bytes + buildingBytes(b), BUILDING_PACKET_HEADER_BYTES);
 }
 
 export function fitBuildingPacket(packet: BuildingPacket, budgetBytes: number): BuildingPacket | null {
-  let bytes = packetHeaderBytes;
+  let bytes = BUILDING_PACKET_HEADER_BYTES;
   const buildings = packet.buildings.filter(building => {
     const size = buildingBytes(building);
     if (bytes + size > budgetBytes) return false;
