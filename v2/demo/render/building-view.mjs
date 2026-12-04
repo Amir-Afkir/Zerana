@@ -1778,8 +1778,7 @@ export class BuildingView {
 
   warm(handle) {
     if (!handle) return;
-    this.view.warmMesh(handle.mesh);
-    if (handle.stairMesh) this.view.warmMesh(handle.stairMesh);
+    this.view.warmMeshes(handle.stairMesh ? [handle.mesh,handle.stairMesh] : [handle.mesh]);
   }
 
   commit(handle) {

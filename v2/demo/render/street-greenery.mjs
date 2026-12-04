@@ -15,6 +15,7 @@ const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
 const CANOPY_LOD_OUT_METERS = 70;
 const CANOPY_LOD_UPDATE_MS = 125;
+const MAX_MESHES_PER_UPLOAD = 3;
 const PLANT_LOD = {
   oak: { enter: 27, leave: 34, distance: Infinity },
   pine: { enter: 24, leave: 31, distance: Infinity },
@@ -472,7 +473,7 @@ export class StreetGreeneryView {
       const groundBytes=groundGeometry ? [groundGeometry.index,...Object.values(groundGeometry.attributes)]
         .reduce((sum,attribute)=>sum+attribute.array.byteLength,groundPlants.userData.selection.plots.byteLength) : 0;
       return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, vehicles, traffic, loadLevels, plants, groundPlants,
-        lastLodUpdate: -Infinity, stats: { bytes: bytes + plantBytes + groundBytes }, disposed: false };
+        lastLodUpdate: -Infinity, uploadCursor: 0, stats: { bytes: bytes + plantBytes + groundBytes }, disposed: false };
     } catch (error) {
       group.removeFromParent();
       for (const resource of resources) resource.dispose();
@@ -487,7 +488,7 @@ export class StreetGreeneryView {
     mesh.computeBoundingSphere();
     if (mesh.castShadow && model.depthMaterial) {
       mesh.customDepthMaterial = model.depthMaterial;
-      this.view.renderer.shadowMap.needsUpdate = true;
+      if(mesh.parent?.visible&&mesh.parent.parent?.visible)this.view.renderer.shadowMap.needsUpdate = true;
     }
   }
 
@@ -540,10 +541,10 @@ export class StreetGreeneryView {
     if (!handle.disposed) await this.view.renderer.compileAsync(handle.group, this.view.camera, this.view.scene);
   }
 
-  warm(handle) {
-    if (!handle) return;
-    const warmed = new Set();
-    for (const mesh of handle.meshes) if (!warmed.has(mesh.geometry)) {
+  warmNext(handle) {
+    const end=Math.min(handle.meshes.length,handle.uploadCursor+MAX_MESHES_PER_UPLOAD);
+    const batch=handle.meshes.slice(handle.uploadCursor,end);
+    for (const mesh of batch) {
       const kind = mesh.userData.streetModel;
       if (kind?.endsWith('-mesh') && !this.warmedModels.has(mesh.geometry)) {
         const { renderer } = this.view;
@@ -552,9 +553,10 @@ export class StreetGreeneryView {
         }
         this.warmedModels.add(mesh.geometry);
       }
-      this.view.warmMesh(mesh);
-      warmed.add(mesh.geometry);
     }
+    this.view.warmMeshes(batch);
+    handle.uploadCursor=end;
+    return end===handle.meshes.length;
   }
 
   commit(handle) {
@@ -575,15 +577,16 @@ export class StreetGreeneryView {
     handle.lastLodUpdate = now;
     const camera = this.view.camera.getWorldPosition(this.localCamera);
     handle.group.worldToLocal(camera);
+    const visibleCell=handle.cell.root.visible;
     for (const plant of handle.plants) if (updatePlantLod(plant, camera, force)) {
-      this.view.renderer.shadowMap.needsUpdate = true;
+      if(visibleCell)this.view.renderer.shadowMap.needsUpdate = true;
     }
     for (const { near, distant } of handle.loadLevels) {
       const { center, radius } = near.boundingSphere;
       const distance = camera.distanceTo(center) - radius;
       const threshold = near.visible ? CANOPY_LOD_OUT_METERS : CANOPY_LOD_IN_METERS;
       const visible = distance < threshold;
-      if (visible !== near.visible && near.castShadow) this.view.renderer.shadowMap.needsUpdate = true;
+      if (visibleCell && visible !== near.visible && near.castShadow) this.view.renderer.shadowMap.needsUpdate = true;
       near.visible = visible;
       if (distant) distant.visible = !near.visible;
     }

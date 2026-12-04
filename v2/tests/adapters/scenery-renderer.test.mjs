@@ -1,16 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Box3, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { Box3, BoxGeometry, Color, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Vector3 } from 'three';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { frameTransform } from '../../src/geo/floating-origin.ts';
 import { ReliefHorizon } from '../../demo/render/relief-horizon.mjs';
 import { DAYLIGHT } from '../../demo/render/district-atmosphere.mjs';
 import { updateGroundPlants } from '../../demo/render/ground-plants.mjs';
+import { StreetGreeneryView } from '../../demo/render/street-greenery.mjs';
+import { TerrainView } from '../../demo/render/terrain-view.mjs';
 
 const anchor = createGeoAnchor(geodeticDegrees(2.34,48.86,42));
 const tile = {level:16,x:33193,y:22520};
 const detailCell = (x,y) => ({level:17,x:tile.x*2+x,y:tile.y*2+y});
+
+test('streamed vegetation uploads real instance buffers in small batches without revealing the cell',()=>{
+  const scene=new Scene(), group=new Group(), geometry=new BoxGeometry();
+  geometry.setDrawRange(6,12);
+  scene.add(group);
+  group.visible=false;
+  const meshes=Array.from({length:5},(_,i)=>{
+    const mesh=new InstancedMesh(geometry,undefined,2);
+    mesh.setColorAt(0,new Color(i%2 ? 0xeeeeee : 0xffffff));
+    group.add(mesh);
+    return mesh;
+  });
+  let target=null, fail=false;
+  const batches=[];
+  const view=Object.assign(Object.create(TerrainView.prototype),{scene,renderer:{
+    shadowMap:{autoUpdate:false,needsUpdate:true},
+    getRenderTarget:()=>target,
+    setRenderTarget:value=>{target=value;},
+    render(warmScene){
+      assert.equal(geometry.drawRange.count,0);
+      assert.equal(this.shadowMap.needsUpdate,false);
+      assert.ok(warmScene.children.every(proxy=>proxy.isInstancedMesh&&proxy.geometry===geometry));
+      const actual=warmScene.children.map(proxy=>meshes.findIndex(mesh=>
+        mesh.instanceMatrix===proxy.instanceMatrix&&mesh.instanceColor===proxy.instanceColor));
+      batches.push(actual);
+      if(fail)throw new Error('test upload failure');
+    },
+  }});
+  const greenery=new StreetGreeneryView(view), handle={meshes,uploadCursor:0};
+  assert.equal(greenery.warmNext(handle),false);
+  assert.equal(greenery.warmNext(handle),true);
+  assert.deepEqual(batches,[[0,1,2],[3,4]]);
+  fail=true;
+  assert.throws(()=>view.warmMesh(meshes[0]),/test upload failure/);
+  assert.deepEqual(geometry.drawRange,{start:6,count:12});
+  assert.equal(view.warmScene.children.length,0);
+  assert.equal(view.renderer.shadowMap.needsUpdate,true);
+  assert.equal(target,null);
+  assert.equal(group.visible,false);
+  assert.deepEqual(group.children,meshes);
+  view.warmTarget.dispose();
+});
 
 test('ground plant batches keep all roots within the fade through movement, reflections and a rebase',()=>{
   const geometry=new InstancedBufferGeometry();

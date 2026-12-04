@@ -191,6 +191,8 @@ export class DistrictDetails {
 
   update(deadline, allowUpload) {
     this.didPrepareInterior=false;
+    this.didWarmDetails=false;
+    this.visibleGeometryChanged=false;
     this.greenery.windTime.value=performance.now()/1000;
     let changed = false;
     const shown = this.stream.shown;
@@ -198,6 +200,7 @@ export class DistrictDetails {
     const active = prefetch ? this.stream.plan?.activeKeys : shown;
     const wanted = prefetch ? this.stream.plan?.retained : shown;
     for (const [key, detail] of this.records) if (!this.current(detail)) {
+      if(detail.stage==='ready'&&this.shown?.has(key))this.visibleGeometryChanged=true;
       this.release(detail);
       this.records.delete(key);
       changed = true;
@@ -264,19 +267,24 @@ export class DistrictDetails {
         this.bytes += bytes;
         detail.residentBytes = bytes;
         detail.stage = 'compile';
-      } else if (detail.stage === 'compile') {
+      } else if (detail.stage === 'compile' && allowUpload) {
+        this.didWarmDetails=true;
         detail.stage = 'waiting';
         Promise.all([this.buildings.compile(detail.building,prefetch), this.greenery.compile(detail.trees,prefetch),
           this.doors?.prepare(detail.building?.doors)]).then(
           () => { if (this.pending === detail) detail.stage = 'building-upload'; },
           () => { if (this.pending === detail) detail.stage = 'failed'; },
         );
-      } else if (detail.stage === 'building-upload' && allowUpload && detail.building) {
+      } else if (detail.stage === 'building-upload' && allowUpload) {
+        this.didWarmDetails=!!detail.building;
         this.buildings.warm(detail.building);
-        detail.stage = 'greenery-upload';
-      } else if ((detail.stage === 'greenery-upload' || detail.stage === 'building-upload') && allowUpload) {
-        this.greenery.warm(detail.trees);
+        detail.stage = detail.trees ? 'greenery-upload' : 'commit';
+      } else if (detail.stage === 'greenery-upload' && allowUpload) {
+        this.didWarmDetails=true;
+        if(this.greenery.warmNext(detail.trees))detail.stage='commit';
+      } else if (detail.stage === 'commit' && allowUpload) {
         this.finish(detail);
+        this.visibleGeometryChanged=shown.has(detail.key)||this.visibleGeometryChanged;
         changed = true;
       }
     } catch {

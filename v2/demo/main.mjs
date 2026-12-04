@@ -557,7 +557,7 @@ try{
   $('site-token-state').textContent=isPublicMapboxToken(siteToken)?'Token public du site disponible ; laisse ce champ vide pour l’utiliser.':'Aucun token de site configuré ; saisis ton token public.';
   view=new TerrainView($('viewport'),error=>status(error,true));
   landmarks=new LandmarkView(view);
-  view.onVisibleCells=()=>{horizonDirty=true;landmarksDirty=true;};
+  view.onVisibleCells=()=>{horizonDirty=true;landmarksDirty=true;atmosphere?.invalidateShadows();};
   view.controls.addEventListener('start',()=>{if(cameraMode==='map'&&!busy)mapCameraMoved=true;});
   atmosphere=new DistrictAtmosphere(view,gameMode);
   if(params.get('time')==='night')$('time-of-day').value='night';
@@ -673,9 +673,9 @@ try{
     const uploadsAvailable=layersIdle&&!environmentBusy;
     const previousDetailStage=details.pending?.stage;
     const detailsChanged=details.update(deadline,uploadsAvailable);
-    if(detailsChanged)atmosphere.invalidateShadows();
+    if(details.visibleGeometryChanged)atmosphere.invalidateShadows();
     if(detailsChanged||roadsBefore!==surface.completed||waterBefore!==surface.water.records.size||waterBusy)horizonDirty=true;
-    if(uploadsAvailable&&!detailsChanged&&!details.didPrepareInterior&&previousDetailStage===details.pending?.stage&&
+    if(uploadsAvailable&&!detailsChanged&&!details.didPrepareInterior&&!details.didWarmDetails&&previousDetailStage===details.pending?.stage&&
       (pendingRelief.size||pendingScenery.size)&&performance.now()<deadline&&performance.now()>=nextHorizonInstall){
       stageScenery();
       const speed=playerSession.player?.state.velocityEcefMetersPerSecond;

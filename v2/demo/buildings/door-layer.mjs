@@ -91,7 +91,7 @@ export class DoorLayer {
       return null;
     }
     cell.root.add(...handle.meshes);
-    this.visuals.invalidateShadows();
+    if(cell.root.visible)this.visuals.invalidateShadows();
     return handle;
   }
 
@@ -110,7 +110,7 @@ export class DoorLayer {
     for (const door of handle.doors) this.animating.delete(door);
     handle.physics.setBuildingPortals(handle.cell.packet,null,null);
     for (const mesh of handle.meshes) { mesh.removeFromParent(); mesh.dispose(); }
-    this.visuals.invalidateShadows();
+    if(handle.cell.root.visible)this.visuals.invalidateShadows();
   }
 
   dispose() {

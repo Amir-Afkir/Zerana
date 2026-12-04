@@ -174,6 +174,12 @@ Le dénivelé entre le seuil et le sol détermine le raccord. La génération r�
 
 Le seuil reste à la hauteur du plancher intérieur. Les marches visibles sont horizontales. La collision simplifie leur profil sous les pieds du personnage pour franchir les nez de marche sans accrocher. Les côtés et les poteaux restent solides et les poteaux se placent hors de l’ouverture. Si le dénivelé ne laisse pas de place pour le porche, le générateur essaie un perron simple. Si cinq marches ne tiennent pas dans le recul disponible, la façade conserve la représentation de l’entrée. Les surfaces rejoignent le maillage existant de la cellule avec ses matériaux.
 
+## Régularité du streaming
+
+La végétation et le mobilier des cellules en préparation envoient les vrais buffers d’instances à la carte graphique, par groupes de trois maillages au plus. Les maillages partagent une passe hors écran par groupe. Le calcul des collisions et le raccord au terrain se font à l’étape suivante. Une cellule préchargée garde ses groupes masqués jusqu’à la publication du décor. Ses changements d’ombre sont intégrés lorsqu’elle entre dans la fenêtre visible.
+
+Les scripts, styles, modèles, textures et relevés locaux dont le nom contient une empreinte de version utilisent un cache navigateur d’un an sur Vercel. Le point d’entrée et les métadonnées de version conservent leur revalidation. Le nombre de cellules visibles, les distances de rendu, les textures et le flux de données géographiques restent identiques.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

@@ -221,6 +221,10 @@ export class TerrainView{
     this.warmMesh(cell.mesh);
   }
   warmMesh(source){
+    this.warmMeshes([source]);
+  }
+  warmMeshes(sources){
+    if(!sources.length)return;
     if(!this.warmTarget){
       this.warmTarget=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false});
       this.warmScene=new THREE.Scene();
@@ -230,27 +234,45 @@ export class TerrainView{
     }
     for(const [light,copy] of this.warmLights??[]){copy.castShadow=light.castShadow;copy.visible=light.visible;}
     this.warmScene.fog=this.scene?.fog??null;
-    // Preserve the primitive kind for diagnostic lines, and compute bounds
-    // before the first draw (new BufferGeometry has no bounding sphere yet).
-    if(!source.geometry.boundingSphere)source.geometry.computeBoundingSphere();
-    const mesh=source.isLineSegments?new THREE.LineSegments(source.geometry,source.material):new THREE.Mesh(source.geometry,source.material);mesh.frustumCulled=false;
-    mesh.receiveShadow=source.receiveShadow;
-    const sphere=mesh.geometry.boundingSphere,extent=Math.max(1,sphere.radius);
+    const geometry=sources[0].geometry;
+    if(!geometry.boundingSphere)geometry.computeBoundingSphere();
+    const sphere=geometry.boundingSphere,extent=Math.max(1,sphere.radius);
     this.warmCamera.position.copy(sphere.center).add(new THREE.Vector3(0,extent*2,extent*2));
-    this.warmCamera.lookAt(sphere.center);this.warmScene.add(mesh);
+    this.warmCamera.lookAt(sphere.center);
     const renderer=this.renderer,previous=renderer.getRenderTarget(),shadow=renderer.shadowMap;
     const autoUpdate=shadow?.autoUpdate,needsUpdate=shadow?.needsUpdate;
-    const {start,count}=source.geometry.drawRange;
+    const ranges=new Map(), maps=new Set(), meshes=[];
     try{
-      for(const material of Array.isArray(source.material)?source.material:[source.material])if(material.map)renderer.initTexture(material.map);
-      // Three binds/uploads the full vertex and index buffers before issuing the draw.
-      source.geometry.setDrawRange(start,0);
+      for(const source of sources){
+        const {geometry,material}=source;
+        const mesh=source.isInstancedMesh ? new THREE.InstancedMesh(geometry,material,0) :
+          source.isLineSegments ? new THREE.LineSegments(geometry,material) : new THREE.Mesh(geometry,material);
+        if(source.isInstancedMesh){
+          // Use the real buffers so first visibility does not upload the instances.
+          mesh.instanceMatrix=source.instanceMatrix;
+          mesh.instanceColor=source.instanceColor;
+          mesh.boundingSphere=source.boundingSphere;
+        }
+        mesh.frustumCulled=false;
+        mesh.receiveShadow=source.receiveShadow;
+        meshes.push(mesh);
+        this.warmScene.add(mesh);
+        for(const surface of Array.isArray(material)?material:[material])if(surface.map)maps.add(surface.map);
+        if(!ranges.has(geometry)){
+          const {start,count}=geometry.drawRange;
+          ranges.set(geometry,{start,count});
+          // Three uploads geometry and instance buffers before checking this draw range.
+          geometry.setDrawRange(start,0);
+        }
+      }
+      for(const map of maps)renderer.initTexture(map);
       if(shadow){shadow.autoUpdate=false;shadow.needsUpdate=false;}
       renderer.setRenderTarget(this.warmTarget);renderer.render(this.warmScene,this.warmCamera);
     }finally{
-      source.geometry.setDrawRange(start,count);
+      for(const [geometry,{start,count}] of ranges)geometry.setDrawRange(start,count);
       if(shadow){shadow.autoUpdate=autoUpdate;shadow.needsUpdate=needsUpdate;}
-      renderer.setRenderTarget(previous);mesh.removeFromParent();
+      renderer.setRenderTarget(previous);
+      for(const mesh of meshes)mesh.removeFromParent();
     }
   }
   /** Imagery changes the material only; terrain vertices/collision are untouched. */
