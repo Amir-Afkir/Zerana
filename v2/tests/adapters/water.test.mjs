@@ -15,8 +15,8 @@ import { syntheticElevation } from '../../src/generation/terrain/synthetic-eleva
 import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { area2 } from '../../src/generation/water/geometry.ts';
 import { fraction, value } from '../../src/generation/roads/exact.ts';
-import { WaterReflections, waterReflectionPlanes } from '../../demo/render/water-reflections.mjs';
-import { createWaterRippleTexture } from '../../demo/render/water-ripples.mjs';
+import { WaterReflections, waterReflectionCrop, waterReflectionPlanes } from '../../demo/render/water-reflections.mjs';
+import { createWaterRippleTexture, WATER_RIPPLE_SCALE } from '../../demo/render/water-ripples.mjs';
 import { groundCover, groundCoverTexture } from '../../demo/render/ground-cover.mjs';
 import { updateWaterMaterial, waterMaterial } from '../../demo/render/water-surface-view.mjs';
 const ring=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
@@ -72,6 +72,15 @@ test('water slope texture has no directional bias or hard wrap across either axi
   assert.equal(texture.wrapS,THREE.RepeatWrapping);
   assert.equal(texture.wrapT,THREE.RepeatWrapping);
   assert.equal(texture.generateMipmaps,true);
+  const {broad,fine,axisStretch,mirror}=WATER_RIPPLE_SCALE;
+  let maxWarp=0;
+  for(let i=0;i<data.length;i+=4){
+   const x=(data[i]-128)*broad,y=(data[i+1]-128)*broad;
+   const withFineX=x+(data[i+2]-128)*fine,withFineY=y+(data[i+3]-128)*fine;
+   const warp=(x,y)=>(Math.max(Math.abs(x),Math.abs(y))+axisStretch*(Math.abs(x)+Math.abs(y)))*2/255*mirror;
+   maxWarp=Math.max(maxWarp,warp(x,y),warp(withFineX,withFineY));
+  }
+  assert.ok(texture.userData.mirrorRipplePadding>=maxWarp);
   for(let channel=0;channel<4;channel++){
    let mean=0,deltaX=0,deltaY=0,seamX=0,seamY=0;
    const slope=(x,y)=>data[(y*width+x)*4+channel]-128;
@@ -101,6 +110,41 @@ test('water reflections retain both basin heights and discard steep triangles',(
  const planes=waterReflectionPlanes(geometry);
  assert.deepEqual(planes.map(plane=>Number(plane.center.y.toFixed(2))),[0,.15]);
  assert.deepEqual(planes.map(plane=>plane.area),[8,8]);
+});
+
+test('the reflection crop covers every horizontal-plane sample with the ripple margin and tilted cameras',()=>{
+ const width=641,height=400,margin=.07;
+ const camera=new THREE.PerspectiveCamera(50,1.6025,.05,1600);
+ camera.position.set(1,-2,3);
+ const projection=new THREE.Matrix4();
+ for(const [target,up] of [
+  [[1,-2,-18],[0,-1,0]],
+  [[-4,-6,-19],[.62,-.79,0]],
+  [[1,5,-18],[-.83,-.55,0]],
+ ]){
+  camera.up.set(...up).normalize();
+  camera.lookAt(...target);
+  camera.updateMatrixWorld();
+  projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+  const crop=waterReflectionCrop(projection.clone().invert(),camera.position.y,width,height,margin);
+  if(target[0]===1&&target[1]===-2){
+   assert.equal(crop.width,width);
+   assert.ok(crop.height<height*.60);
+  }
+  let samples=0;
+  for(let x=-70;x<=70;x+=3)for(let z=-145;z<=5;z+=3){
+   const point=new THREE.Vector4(x,0,z,1).applyMatrix4(projection);
+   if(point.w<=0)continue;
+   for(const du of [-margin,0,margin])for(const dv of [-margin,0,margin]){
+    const u=(point.x/point.w*.5+.5+du)*width,v=(point.y/point.w*.5+.5+dv)*height;
+    if(u<0||u>width||v<0||v>height)continue;
+    assert.ok(u>=crop.x&&u<=crop.x+crop.width);
+    assert.ok(v>=crop.y&&v<=crop.y+crop.height);
+    samples++;
+   }
+  }
+  assert.ok(samples>30);
+ }
 });
 
 test('shallow water borrows the current terrain texture and keeps the distant surface independent',()=>{
@@ -159,6 +203,7 @@ test('water reflections hide water and sky only during the mirrored draw and res
   assert.deepEqual(draws,[-2]);
   assert.equal(copies,1);
   assert.equal(reflections.report().levels.length,1);
+  assert.ok(reflections.report().renderedPixels<reflections.report().fullCapturePixels);
   startup.candidates=()=>[{height:0},{height:-1}];
   assert.equal(startup.update(frame,200,true),false);
   assert.equal(startup.update(frame,201,true),true);

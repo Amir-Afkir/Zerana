@@ -1,9 +1,11 @@
 import * as THREE from 'three';
+import { mirrorRipplePadding, WATER_RIPPLE_SCALE } from './water-ripples.mjs';
 
 const REACH=92;
 const PLANE_MATCH=.045;
 const REFLECTION_INTERVAL=70;
 const RESOLUTION=400;
+const MAX_RIPPLE_PADDING=mirrorRipplePadding(Math.SQRT2*(WATER_RIPPLE_SCALE.broad+WATER_RIPPLE_SCALE.fine)*256/255);
 
 export const reflectionVertex=`
   varying vec3 waterWorldPosition;
@@ -14,8 +16,9 @@ export const reflectionFragment=`
   uniform sampler2D waterMirrorImage0, waterMirrorImage1;
   uniform mat4 waterMirrorView0, waterMirrorView1;
   uniform vec3 waterMirrorLevel0, waterMirrorLevel1;
+  uniform vec4 waterMirrorCrop0, waterMirrorCrop1;
 
-  vec4 waterMirrorSample(sampler2D image,mat4 camera,vec3 level,float distanceToPlane,vec2 ripples){
+  vec4 waterMirrorSample(sampler2D image,mat4 camera,vec3 level,vec4 crop,float distanceToPlane,vec2 ripples){
     if(level.z<=0.0 || distanceToPlane>=1.0)return vec4(0.0);
     vec3 surface=vec3(waterWorldPosition.x,level.x,waterWorldPosition.z);
     vec4 projected=camera*vec4(surface,1.0);
@@ -23,7 +26,9 @@ export const reflectionFragment=`
     vec2 uv=projected.xy/projected.w*.5+.5+ripples;
     vec2 edge=min(uv,1.0-uv);
     float visibility=smoothstep(.005,.055,min(edge.x,edge.y));
-    vec4 reflected=texture2D(image,clamp(uv,.0,1.0));
+    vec2 sampleUv=uv-crop.xy;
+    if(visibility<=0.0||any(lessThan(sampleUv,vec2(0.)))||any(greaterThan(sampleUv,crop.zw)))return vec4(0.0);
+    vec4 reflected=texture2D(image,sampleUv);
     // The target starts transparent. Coverage at a filtered silhouette is
     // stored premultiplied and softens into the analytic sky underneath.
     vec3 srgb=clamp(reflected.rgb/max(.01,reflected.a),.0,1.0);
@@ -36,8 +41,8 @@ export const reflectionFragment=`
     float slopeAllowance=.23*flow;
     float a=waterMirrorLevel0.z>0.0 ? abs(waterWorldPosition.y-waterMirrorLevel0.x)/(waterMirrorLevel0.y+slopeAllowance) : 2.0;
     float b=waterMirrorLevel1.z>0.0 ? abs(waterWorldPosition.y-waterMirrorLevel1.x)/(waterMirrorLevel1.y+slopeAllowance) : 2.0;
-    if(a<=b)return waterMirrorSample(waterMirrorImage0,waterMirrorView0,waterMirrorLevel0,a,ripples);
-    return waterMirrorSample(waterMirrorImage1,waterMirrorView1,waterMirrorLevel1,b,ripples);
+    if(a<=b)return waterMirrorSample(waterMirrorImage0,waterMirrorView0,waterMirrorLevel0,waterMirrorCrop0,a,ripples);
+    return waterMirrorSample(waterMirrorImage1,waterMirrorView1,waterMirrorLevel1,waterMirrorCrop1,b,ripples);
   }
 `;
 
@@ -66,6 +71,36 @@ export function waterReflectionPlanes(geometry){
       group.center.divideScalar(group.area);
       return group;
     });
+}
+
+/** Only rays rising from the mirrored eye can hit its horizontal water plane.
+ * Bound those rays in the original projection, including the shader's UV warp. */
+export function waterReflectionCrop(clipToWorld,eyeHeight,width,height,padding=MAX_RIPPLE_PADDING){
+  const m=clipToWorld.elements;
+  const riseX=m[1]-eyeHeight*m[3],riseY=m[5]-eyeHeight*m[7];
+  const riseCenter=m[9]+m[13]-eyeHeight*(m[11]+m[15]);
+  const limit=1+2*padding;
+  const corners=[[-limit,-limit],[limit,-limit],[limit,limit],[-limit,limit]].map(([x,y])=>
+    [x,y,riseX*x+riseY*y+riseCenter]);
+  let left=Infinity,bottom=Infinity,right=-Infinity,top=-Infinity;
+  const include=(x,y)=>{
+    left=Math.min(left,x);bottom=Math.min(bottom,y);
+    right=Math.max(right,x);top=Math.max(top,y);
+  };
+  for(let i=0;i<corners.length;i++){
+    const [x,y,rise]=corners[i],[nextX,nextY,nextRise]=corners[(i+1)%corners.length];
+    if(rise>=0)include(x,y);
+    if((rise>=0)!==(nextRise>=0)){
+      const t=rise/(rise-nextRise);
+      include(x+(nextX-x)*t,y+(nextY-y)*t);
+    }
+  }
+  // Keep the same texel grid, with an extra texel on either side for filtering.
+  const lower=(ndc,size)=>Math.max(0,Math.floor((ndc*.5+.5-padding)*size)-1);
+  const upper=(ndc,size)=>Math.min(size,Math.ceil((ndc*.5+.5+padding)*size)+1);
+  const x=lower(left,width),y=lower(bottom,height);
+  const w=upper(right,width)-x,h=upper(top,height)-y;
+  return w>0&&h>0?{x,y,width:w,height:h}:{x:0,y:0,width,height};
 }
 
 function mirrorCamera(camera,mirror,level){
@@ -98,14 +133,18 @@ export class WaterReflections {
     this.uniforms={};
     this.slots=[0,1].map(index=>{
       const sampler={value:null},matrix={value:new THREE.Matrix4()},plane={value:new THREE.Vector3(0,1,0)};
+      const crop={value:new THREE.Vector4(0,0,1,1)};
       this.uniforms['waterMirrorImage'+index]=sampler;
       this.uniforms['waterMirrorView'+index]=matrix;
       this.uniforms['waterMirrorLevel'+index]=plane;
-      return {sampler,matrix,plane,last:-Infinity,first:-Infinity,eye:new THREE.Vector3(),direction:new THREE.Vector3()};
+      this.uniforms['waterMirrorCrop'+index]=crop;
+      return {sampler,matrix,plane,crop,last:-Infinity,first:-Infinity,eye:new THREE.Vector3(),direction:new THREE.Vector3()};
     });
     this.meshPlanes=new WeakMap();
     this.mirror=new THREE.PerspectiveCamera();
     this.frustum=new THREE.Frustum();
+    this.clipToWorld=new THREE.Matrix4();
+    this.cropProjection=new THREE.Matrix4();
     this.box=new THREE.Box3();
     this.position=new THREE.Vector3();
     this.size=new THREE.Vector2();
@@ -113,6 +152,8 @@ export class WaterReflections {
     this.scissor=new THREE.Vector4();
     this.nextCapture=0;
     this.captures=0;
+    this.renderedPixels=0;
+    this.fullCapturePixels=0;
     this.cpuMs=0;
     this.peakCpuMs=0;
   }
@@ -129,6 +170,7 @@ export class WaterReflections {
   report(){
     return {levels:this.slots.filter(slot=>slot.plane.value.z>0).map(slot=>slot.plane.value.x),
       captures:this.captures,lastCpuMs:this.cpuMs,maxCpuMs:this.peakCpuMs,drawCalls:this.drawCalls??0,
+      renderedPixels:this.renderedPixels,fullCapturePixels:this.fullCapturePixels,
       width:this.slots.find(slot=>slot.texture)?.texture.image.width??0};
   }
   candidates(cells,camera,eye){
@@ -218,7 +260,16 @@ export class WaterReflections {
       slot.texture.magFilter=THREE.LinearFilter;
       slot.texture.minFilter=THREE.LinearFilter;
     }
-    try {this.capture(renderer,scene,view.cellViews,slot.texture,eye);}
+    const crop=waterReflectionCrop(this.clipToWorld.copy(matrix).invert(),this.mirror.position.y,width,height,
+      view.waterRipples?.userData?.mirrorRipplePadding);
+    if(crop.width!==width||crop.height!==height){
+      this.cropProjection.set(width/crop.width,0,0,(width-crop.width-2*crop.x)/crop.width,
+        0,height/crop.height,0,(height-crop.height-2*crop.y)/crop.height,
+        0,0,1,0, 0,0,0,1);
+      this.mirror.projectionMatrix.premultiply(this.cropProjection);
+      this.mirror.projectionMatrixInverse.copy(this.mirror.projectionMatrix).invert();
+    }
+    try {this.capture(renderer,scene,view.cellViews,slot.texture,eye,crop);}
     catch(error){
       this.failed=true;this.reset();
       console.warn('Reflets locaux indisponibles',error);
@@ -226,6 +277,7 @@ export class WaterReflections {
     }
     slot.sampler.value=slot.texture;
     slot.matrix.value.copy(matrix);
+    slot.crop.value.set(crop.x/width,crop.y/height,crop.width/width,crop.height/height);
     const firstCapture=!Number.isFinite(slot.last);
     if(firstCapture)slot.first=now;
     slot.plane.value.set(level.height,.10,firstCapture ? .096 : slot.plane.value.z);
@@ -233,13 +285,15 @@ export class WaterReflections {
     slot.eye.copy(eye);
     slot.direction.copy(direction);
     this.captures++;
+    this.renderedPixels+=crop.width*crop.height;
+    this.fullCapturePixels+=width*height;
     this.cpuMs=performance.now()-started;
     this.peakCpuMs=Math.max(this.peakCpuMs,this.cpuMs);
     // Let streaming and the main view use the following frames on busy devices.
     this.nextCapture=now+Math.max(REFLECTION_INTERVAL,Math.min(280,this.cpuMs*12));
     return !preparing||[...matched.values()].every(slot=>Number.isFinite(slot.last));
   }
-  capture(renderer,scene,cells,texture,eye){
+  capture(renderer,scene,cells,texture,eye,crop){
     const hidden=[];
     for(const {root} of cells){
       if(root.visible&&eye.distanceToSquared(this.position.setFromMatrixPosition(root.matrixWorld))>144**2){
@@ -247,23 +301,27 @@ export class WaterReflections {
         hidden.push(root);
       }
     }
-    scene.traverseVisible(object=>{
+    const hideFromMirror=object=>{
+      if(!object.visible)return;
       if(object.name==='water-surface-preview'||object.name==='district-sky'||object.name==='relief-horizon'||
         object.name==='scenery-horizon'||object.isLine||object.isHelper){
         object.visible=false;
         hidden.push(object);
+        return;
       }
-    });
+      for(const child of object.children)hideFromMirror(child);
+    };
+    hideFromMirror(scene);
     const background=scene.background,alpha=renderer.getClearAlpha(),scissorTest=renderer.getScissorTest();
     const viewport=renderer.getViewport(this.viewport),scissor=renderer.getScissor(this.scissor);
-    const ratio=renderer.getPixelRatio(),width=texture.image.width/ratio,height=texture.image.height/ratio;
+    const ratio=renderer.getPixelRatio(),width=crop.width/ratio,height=crop.height/ratio;
     const shadow=renderer.shadowMap,autoUpdate=shadow.autoUpdate,needsUpdate=shadow.needsUpdate;
     try{
       scene.background=null;
       shadow.autoUpdate=false;
       shadow.needsUpdate=false;
-      // Capture a small corner of the back buffer and copy it before the
-      // main draw. The same shaders serve both passes, including on cold start.
+      // Draw the aperture into the lower-left of the back buffer. The fixed
+      // texture keeps its texel size and avoids reallocating during camera pitch changes.
       renderer.setViewport(0,0,width,height);
       renderer.setScissor(0,0,width,height);
       renderer.setScissorTest(true);

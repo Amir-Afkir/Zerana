@@ -6,6 +6,7 @@ import { skySampling } from './day-sky.mjs';
 import { groundCover } from './ground-cover.mjs';
 import { reflectionFragment, reflectionVertex } from './water-reflections.mjs';
 import { SCAN } from './scanned-materials.mjs';
+import { WATER_RIPPLE_SCALE } from './water-ripples.mjs';
 
 export function waterLightingUniforms(sky){
   return {
@@ -245,9 +246,9 @@ export function waterMaterial(cell,distantCoverage=null,view){
         vec2 ripples=vec2(0.);
         ${rippleField?`vec4 slopes=rippleSlopes(waterUv,waterCurrent,bank,optics.y);
         vec2 coarse=slopes.xy, fine=slopes.zw;
-        ripples=coarse*.066+fine*.074*(1.-smoothstep(16.,61.,distanceMeters));
+        ripples=coarse*${WATER_RIPPLE_SCALE.broad}+fine*${WATER_RIPPLE_SCALE.fine}*(1.-smoothstep(16.,61.,distanceMeters));
         // Stretch the crests along the channel using its doubled-angle axis.
-        ripples-=.28*vec2(axis.x*ripples.x+axis.y*ripples.y,axis.y*ripples.x-axis.x*ripples.y);
+        ripples-=${WATER_RIPPLE_SCALE.axisStretch}*vec2(axis.x*ripples.x+axis.y*ripples.y,axis.y*ripples.x-axis.x*ripples.y);
         bankGrain=smoothstep(.12,.76,length(fine)+.58*length(coarse));
         sedimentGrain=smoothstep(-.16,.43,coarse.x*.61+coarse.y*.39);
         ripples*=mix(.48,1.,flow)*mix(1.,.58,bank)*(1.-distant);
@@ -259,7 +260,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         float fresnel=waterFresnel(n,eye);
         vec4 localReflection=vec4(0.0);
         ${reflections?`if(distant<1.0){
-          localReflection=waterSceneReflection(vec2(ripples.x,-ripples.y)*mix(.34,.52,flow),flow);
+          localReflection=waterSceneReflection(vec2(ripples.x,-ripples.y)*mix(.34,${WATER_RIPPLE_SCALE.mirror},flow),flow);
           localReflection.a*=mix(1.0,.73,flow)*(1.0-distant);
         }`:''}
         vec3 body=waterBodyColor(bank,flow);
