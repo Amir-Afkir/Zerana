@@ -14,6 +14,7 @@ import { WoodlandCanopyAtlases } from './woodland-canopy.mjs';
 import { districtPaving, updateDistrictApproaches } from './district-paving.mjs';
 import { sportPaintUniforms } from './sport-paint.mjs';
 import { WaterReflections } from './water-reflections.mjs';
+import { createWaterRippleTexture } from './water-ripples.mjs';
 
 const MARKER_HEIGHT_METERS=1.8;
 const INITIAL_MODES=Object.freeze({wireframe:true,normals:false,metricGrid:false});
@@ -63,9 +64,11 @@ export class TerrainView{
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
-    this.scans=createScannedMaterials(this.renderer.capabilities.getMaxAnisotropy());
+    const anisotropy=this.renderer.capabilities.getMaxAnisotropy();
+    this.scans=createScannedMaterials(anisotropy);
     this.canopies=new WoodlandCanopyAtlases();
-    this.surfaceDetail=createSurfaceDetailTexture(this.renderer.capabilities.getMaxAnisotropy());
+    this.surfaceDetail=createSurfaceDetailTexture(anisotropy);
+    this.waterRipples=createWaterRippleTexture(anisotropy);
     this.waterReflections=new WaterReflections();
     this.reflectionsReady=true;
     this.renderer.domElement.setAttribute('aria-label','Terrain 3D');
@@ -456,6 +459,6 @@ export class TerrainView{
     if(this.disposed)return;this.disposed=true;cancelAnimationFrame(this.frame);
     this.observer.disconnect();this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost',this.contextLost);
-    this.clearPatch();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
+    this.clearPatch();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterRipples.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
   }
 }

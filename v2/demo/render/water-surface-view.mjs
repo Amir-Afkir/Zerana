@@ -54,11 +54,11 @@ export function waterMaterial(cell,distantCoverage=null,view){
     photoCellMeters:{value:new THREE.Vector2(...(crossings?.meters??[1,1]))},
   }]);
   if(distantCoverage)uniforms.waterCoverage=distantCoverage;
-  const sky=view?.daySky, grain=view?.surfaceDetail;
+  const sky=view?.daySky, rippleField=!distantCoverage&&view?.waterRipples;
   const reflections=!distantCoverage&&view?.waterReflections;
   Object.assign(uniforms,waterLightingUniforms(sky));
   if(reflections)Object.assign(uniforms,reflections.uniforms);
-  if(grain)uniforms.waterGrain={value:grain};
+  if(rippleField)uniforms.waterRipples={value:rippleField};
   const material=new THREE.ShaderMaterial({uniforms,fog:true,depthTest:true,depthWrite:true,
     defines:distantCoverage?{DISTANT_WATER:1}:{},
     vertexShader:`
@@ -110,40 +110,25 @@ export function waterMaterial(cell,distantCoverage=null,view){
       #endif
       ${waterOptics(sky)}
       ${reflections?reflectionFragment:''}
-      ${grain?/* glsl */`
-      uniform sampler2D waterGrain;
-      vec2 riverGrain(vec2 uv,vec2 current,float alongBank){
-        vec2 drift=current*mix(.31,.125,alongBank);
-        float phase=fract(waterTime/13.);
-        // Blend two alternating passes through the repeating noise. Each
-        // pass wraps while its weight is zero, even when the flow bends.
-        vec2 a=texture2D(waterGrain,uv-drift*phase).rb;
-        vec2 b=texture2D(waterGrain,uv-drift*fract(phase+.5)).rb;
-        return mix(a,b,smoothstep(0.,1.,abs(2.*phase-1.)))-.5;
-      }
-      vec2 surfaceWaterGrain(vec2 uv,vec2 current,float bank){
-        float weight=smoothstep(.018,.18,length(current));
-        if(weight>=1.)return riverGrain(uv,current,bank);
-        vec2 wind=texture2D(waterGrain,uv+waterTime*vec2(.010,-.006)).rb-.5;
-        if(weight<=0.)return wind;
-        return mix(wind,riverGrain(uv,current,bank),weight);
+      ${rippleField?/* glsl */`
+      uniform sampler2D waterRipples;
+      vec4 rippleSlopes(vec2 uv,vec2 current,float bank){
+        // All three frequencies have whole repeats across the 256-unit world
+        // UV period. The wider field breaks up the pattern across the river.
+        vec2 warp=(texture2D(waterRipples,uv*.125).rg-128./255.)*.92;
+        float speed=smoothstep(.015,.16,length(current));
+        vec2 drift=mix(vec2(.13,-.09),current*mix(.75,.24,bank),speed);
+        float phase=fract(waterTime/12.);
+        float secondPhase=fract(phase+.5);
+        vec4 a=texture2D(waterRipples,uv*2.25+warp-drift*phase);
+        vec2 q=uv*(529./256.)+warp.yx-drift*secondPhase;
+        vec4 b=texture2D(waterRipples,vec2(q.y,-q.x)+vec2(.37,.69));
+        b=vec4(256./255.-b.y,b.x,256./255.-b.w,b.z);
+        // Both passes travel with the flow. Each wraps at minimum influence.
+        return (mix(a,b,smoothstep(0.,1.,abs(2.*phase-1.)))-128./255.)*2.;
       }`:''}
       #include <fog_pars_fragment>
 
-      vec2 wave(vec2 uv, vec2 cycles, float speed, float strength){
-        // Whole cycles per 256-unit UV block keep phase continuous across cells.
-        float spatial=dot(uv / 256.0,cycles);
-        float phase=6.2831853*fract(spatial-waterTime*speed);
-        float resolved=1.0-smoothstep(.09,.30,fwidth(spatial));
-        return normalize(cycles)*(strength*resolved*sin(phase));
-      }
-      vec2 channelWave(vec2 uv,vec2 cycles,float speed,float strength,vec2 axis){
-        vec2 unit=normalize(cycles);
-        float stretch=dot(axis,vec2(unit.x*unit.x-unit.y*unit.y,2.*unit.x*unit.y));
-        // Dampen wave vectors along the channel, so the small crests form long ribbons.
-        float bend=1.-.56*stretch;
-        return wave(uv,cycles,speed,strength*bend);
-      }
       float photographWeight(vec2 cellUv){
         vec2 p=cellUv*photoCellMeters;
         float weight=1.0;
@@ -167,41 +152,30 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #ifdef DISTANT_WATER
         if(texture2D(waterCoverage,waterUv).r>.5) discard;
         #else
-        float distant=smoothstep(44.0,112.0,length(waterView));
+        float distanceMeters=length(waterView);
+        float distant=smoothstep(44.0,112.0,distanceMeters);
         vec3 normal=n;
         vec3 east=normalize(waterEast-normal*dot(waterEast,normal));
         vec3 south=cross(east,normal);
         vec2 axis=waterFlow*(1.-distant);
         flow=min(1.,length(axis));
-        vec2 current=waterCurrent*(1.-distant);
-        // Broad winds change the direction and strength of the smaller ripples.
-        vec2 wind=wave(waterUv,vec2(211.0,83.0),.037,.13)
-            +wave(waterUv,vec2(-109.0,283.0),.047,.10);
-        vec2 waveUv=waterUv+wind;
-        ${grain?`vec2 surfaceGrain=surfaceWaterGrain(waterUv*.5,current,bank);
-          waveUv+=mix(.13,.42,flow)*surfaceGrain;`:''}
-        vec2 broad=channelWave(waveUv,vec2(947.,173.),.16,.012,axis)
-            +channelWave(waveUv,vec2(-281.,1511.),.26,.014,axis);
-        vec2 ripples=broad*mix(1.,.56,flow)
-            +channelWave(waveUv,vec2(3713.,3203.),.40,.019,axis)
-            +channelWave(waveUv,vec2(7949.,-7877.),.62,.015,axis)
-            +channelWave(waveUv,vec2(3029.,5689.),.83,.014*flow,axis);
-        float windStrength=.73+1.70*length(wind);
-        float shear=bank*(1.-.58*bank)*flow;
-        ${grain?`vec2 curl=vec2(-surfaceGrain.y,surfaceGrain.x);
-        ripples+=mix(.020,.068,flow)*surfaceGrain+.18*shear*curl;
-        windStrength*=mix(1.,.72+.65*smoothstep(-.30,.18,surfaceGrain.x),flow);
-        sedimentGrain=smoothstep(-.12,.19,.81*surfaceGrain.x+.43*surfaceGrain.y);
+        vec2 ripples=vec2(0.);
+        ${rippleField?`vec4 slopes=rippleSlopes(waterUv,waterCurrent,bank);
+        vec2 coarse=slopes.xy, fine=slopes.zw;
+        ripples=coarse*.066+fine*.074*(1.-smoothstep(16.,61.,distanceMeters));
+        // Stretch the crests along the channel using its doubled-angle axis.
+        ripples-=.28*vec2(axis.x*ripples.x+axis.y*ripples.y,axis.y*ripples.x-axis.x*ripples.y);
+        bankGrain=smoothstep(.12,.76,length(fine)+.58*length(coarse));
+        sedimentGrain=smoothstep(-.16,.43,coarse.x*.61+coarse.y*.39);
+        ripples*=mix(.48,1.,flow)*mix(1.,.58,bank)*(1.-distant);
         `:''}
-        bankGrain=clamp(.5+8.*(length(ripples)-.035+wind.y*.15),0.,1.);
-        ripples*=windStrength*mix(.62,1.45,flow)*mix(1.0,mix(.37,.86,flow),bank)*(1.0-.82*distant);
         n=normalize(normal+east*ripples.x+south*ripples.y);
         #endif
         vec3 eye=normalize(waterView);
         float fresnel=waterFresnel(n,eye);
         vec4 localReflection=vec4(0.0);
         ${reflections?`if(distant<1.0){
-          localReflection=waterSceneReflection(vec2(ripples.x,-ripples.y)*mix(.74,1.12,flow),flow);
+          localReflection=waterSceneReflection(vec2(ripples.x,-ripples.y)*mix(.34,.52,flow),flow);
           localReflection.a*=mix(1.0,.73,flow)*(1.0-distant);
         }`:''}
         vec3 water=reflectedWater(n,eye,fresnel,bank,flow,localReflection);

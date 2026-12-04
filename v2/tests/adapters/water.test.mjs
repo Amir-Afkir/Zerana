@@ -14,6 +14,7 @@ import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { area2 } from '../../src/generation/water/geometry.ts';
 import { value } from '../../src/generation/roads/exact.ts';
 import { WaterReflections, waterReflectionPlanes } from '../../demo/render/water-reflections.mjs';
+import { createWaterRippleTexture } from '../../demo/render/water-ripples.mjs';
 const ring=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 function tile(x=32768,y=32768,{empty=false,line=false,intermittent=false}={}){
  return canonicalizeEnvironmentTile({z:16,x,y,providerId:'fixture',version:'1',digest:'a'.repeat(64),layers:[
@@ -28,6 +29,31 @@ const sig=()=>new AbortController().signal;
 function input(extra={}){return {tiles:context(),terrain,source:'mapbox',profile:'flat',token:'pk.fixture',signal:sig(),...extra};}
 const heights={id:'fixture/dem',verticalReference:'UNRESOLVED_DATUM_PREVIEW',provenance:'estimated',heightAt:()=>11};
 const preview={...terrain,verticalReference:'UNRESOLVED_DATUM_PREVIEW',altitudeAuthority:'preview-only',sourceId:'mapbox.terrain-rgb/fixture/unresolved-preview-v1'};
+
+test('water slope texture has no directional bias or hard wrap across either axis',()=>{
+ const texture=createWaterRippleTexture(8);
+ try{
+  const {data,width,height}=texture.image;
+  assert.equal(texture.wrapS,THREE.RepeatWrapping);
+  assert.equal(texture.wrapT,THREE.RepeatWrapping);
+  assert.equal(texture.generateMipmaps,true);
+  for(let channel=0;channel<4;channel++){
+   let mean=0,deltaX=0,deltaY=0,seamX=0,seamY=0;
+   const slope=(x,y)=>data[(y*width+x)*4+channel]-128;
+   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const value=slope(x,y);
+    const dx=Math.abs(value-slope((x+1)%width,y));
+    const dy=Math.abs(value-slope(x,(y+1)%height));
+    mean+=value;deltaX+=dx;deltaY+=dy;
+    if(x===width-1)seamX+=dx;
+    if(y===height-1)seamY+=dy;
+   }
+   assert(Math.abs(mean)/(width*height)<.1);
+   assert(deltaX>width*height && deltaY>width*height);
+   assert(seamX*width<1.5*deltaX && seamY*height<1.5*deltaY);
+  }
+ }finally{texture.dispose();}
+});
 
 test('water reflections retain both basin heights and discard steep triangles',()=>{
  const geometry=new THREE.BufferGeometry();
