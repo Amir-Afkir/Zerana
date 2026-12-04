@@ -29,6 +29,7 @@ export const BUILDING_LIMITS = Object.freeze({
   maxOuterPoints: 64, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
   maxBuildingHeightMeters: 1024, maxStoreys: 480, minElevatedThicknessMeters: .12,
   maxStairCollisionTrianglesPerCell: 3072,
+  maxEntryRisers: 5,
   maxGardenWallTrianglesPerBuilding: 54,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
 });
@@ -108,6 +109,8 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly trimColor: number;
   readonly entryEdge: number;
   readonly entryFraction?: number;
+  /** Estimated clear depth at the front entrance, in metres. */
+  readonly entrySetback?: number;
   readonly shopFrontEdges?: readonly number[];
   readonly partyWallEdges?: readonly number[];
   /** Height of a mapped neighbour on a partially exposed party wall, relative to baseY. */
@@ -137,7 +140,8 @@ export function buildingSeed(value: string): number {
 }
 
 export function buildingBytes(b: GeneratedBuilding): number {
-  return 512 + (b.constructionYear===undefined?0:8) + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
+  return 512 + (b.constructionYear===undefined?0:8) + (b.entrySetback===undefined?0:8) +
+    ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
     (b.storefrontCategory===undefined?0:24) + (b.storefrontLocale===undefined?0:16) +
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
@@ -184,6 +188,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       b.outer.length<3||b.outer.length>BUILDING_LIMITS.maxOuterPoints||
       !Number.isInteger(b.entryEdge)||b.entryEdge<0||b.entryEdge>=b.outer.length||
       (b.entryFraction!==undefined&&(!Number.isFinite(b.entryFraction)||b.entryFraction<0||b.entryFraction>1))||
+      (b.entrySetback!==undefined&&(!Number.isFinite(b.entrySetback)||b.entrySetback<0||b.entrySetback>2))||
       (b.shopFrontEdges!==undefined && (!Array.isArray(b.shopFrontEdges)||b.shopFrontEdges.length>2||
         b.groundFloorUse!=='retail'||new Set(b.shopFrontEdges).size!==b.shopFrontEdges.length||
         b.shopFrontEdges.some((edge:number)=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length||

@@ -231,7 +231,7 @@ export class DistrictDetails {
       if (detail.stage === 'failed') throw new Error('DISTRICT_SHADER');
       if (detail.stage === 'building-mesh' && detail.road.buildings?.buildings.length) {
         const road = detail.road;
-        detail.building = this.buildings.stage(road.cell, road.buildings);
+        detail.building = this.buildings.stage(road.cell, road.buildings, road.streetIndex??road.bundle.streetIndex);
         detail.stage = 'greenery-mesh';
       } else if (detail.stage === 'greenery-mesh' || detail.stage === 'building-mesh') {
         const road = detail.road;

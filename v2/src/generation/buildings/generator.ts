@@ -41,6 +41,7 @@ interface RoadLine {
   readonly a: BuildingPoint;
   readonly b: BuildingPoint;
   readonly vehicleRoute: boolean;
+  readonly halfWidth: number;
   readonly frontage: boolean;
   readonly street: boolean;
   readonly service: boolean;
@@ -337,7 +338,8 @@ function roadContext(graph: RoadGraph | undefined, terrain: TerrainCellPacket): 
       if(ends.has(pointKey(edge.a)))drivewayEnds.push(a);
       if(ends.has(pointKey(edge.b)))drivewayEnds.push(b);
     }
-    roads.push({a,b,vehicleRoute:vehicleRoutes.has(category),frontage,street,service:category==='SERVICE'||category==='TRACK',approachEnds,
+    roads.push({a,b,vehicleRoute:vehicleRoutes.has(category),halfWidth:style.widthMeters*.5,
+      frontage,street,service:category==='SERVICE'||category==='TRACK',approachEnds,
       drivewayEnds,garageStreet:frontage&&category==='STREET'});
   }
   return roads;
@@ -551,13 +553,46 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     }
   }
   if(footprint.entryEdge!==undefined){entryEdge=footprint.entryEdge;entryFraction=undefined;}
+  const [a,b]=[outer[entryEdge]!,outer[(entryEdge+1)%outer.length]!];
+  const fraction=entryFraction??.5;
+  const entry:BuildingPoint=[a[0]+(b[0]-a[0])*fraction,a[1]+(b[1]-a[1])*fraction];
+  const dx=(b[0]-a[0])*m[0], dz=(b[1]-a[1])*m[1], length=Math.hypot(dx,dz)||1;
+  const nx=winding*dz/length, nz=-winding*dx/length;
+  let setback=2;
+  for (const road of roads) {
+    if (!road.vehicleRoute) continue;
+    const ax=(road.a[0]-entry[0])*m[0], az=(road.a[1]-entry[1])*m[1];
+    const rx=(road.b[0]-road.a[0])*m[0], rz=(road.b[1]-road.a[1])*m[1];
+    const span=Math.hypot(rx,rz);
+    if(!span)continue;
+    const tx=rx/span,tz=rz/span;
+    const across=ax*tz-az*tx, outward=nz*tx-nx*tz;
+    if(Math.abs(outward)<.15 || across*outward>=0)continue;
+    const axis=-across/outward;
+    const curb=axis-(road.halfWidth+.24)/Math.abs(outward);
+    // Narrow mapped streets sometimes carry a default width that reaches the
+    // facade. Use the measured gap to the street axis in that case.
+    const depth=curb>=.22 ? curb : axis*.52;
+    const along=-ax*tx-az*tz+depth*(nx*tx+nz*tz);
+    if(along>=-.25&&along<=span+.25)setback=Math.min(setback,depth);
+  }
+  for (const depth of [.35,.65,.95,1.3,1.65,2]) {
+    if (depth>=setback) break;
+    const point:BuildingPoint=[entry[0]+nx*depth/m[0],entry[1]+nz*depth/m[1]];
+    const blocked=(ring:readonly BuildingPoint[])=>inRing(point,ring);
+    if (blocked(outer)||neighbours.some(n=>blocked(n.outer)&&!n.holes.some(blocked))) {
+      setback=depth-.14;
+      break;
+    }
+  }
   // A corner shop can wrap its display along a second street while keeping one door.
   const sides=groundFloor==='retail' ? streetEdges.filter(i=>Math.abs(i-entryEdge)===1 ||
     Math.abs(i-entryEdge)===outer.length-1) : [];
   const garage=garageCandidates.filter(candidate=>candidate.edge===entryEdge ? candidate.length>=6.4 :
     candidate.cost<15 || [1,outer.length-1].includes(Math.abs(candidate.edge-entryEdge)))
     .sort((a,b)=>a.cost-b.cost||a.edge-b.edge||a.fraction-b.fraction)[0];
-  return {entryEdge,...(entryFraction === undefined ? {} : {entryFraction}),...(sides.length ? {shopFrontEdges:sides} : {}),
+  return {entryEdge,...(entryFraction === undefined ? {} : {entryFraction}),
+    ...(setback<2 ? {entrySetback:Math.max(0,setback)} : {}),...(sides.length ? {shopFrontEdges:sides} : {}),
     ...(partyWallEdges.length ? {partyWallEdges} : {}),...(partyWallHeights.length ? {partyWallHeights} : {}),
     ...(garage ? {garageAccess:{edge:garage.edge,fraction:garage.fraction}} : {})};
 }

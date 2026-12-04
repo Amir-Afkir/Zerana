@@ -73,14 +73,6 @@ function upward(a, b, c) {
   return normal < 0 ? [a,c,b] : [a,b,c];
 }
 
-export function entryRamp(at,width,floor,ground) {
-  const rise=floor-ground;
-  if(rise<=.09)return [];
-  const length=Math.max(.45,rise*2.35);
-  return [...upward(at(0,floor,0),at(width,floor,0),at(width,ground-.015,length)),
-    ...upward(at(0,floor,0),at(width,ground-.015,length),at(0,ground-.015,length))];
-}
-
 function triangulateFloor(rings, floor) {
   const points = [], flat = [], holes = [];
   for (const ring of rings) {
@@ -98,7 +90,7 @@ function triangulateFloor(rings, floor) {
   return surface;
 }
 
-export function planInterior(building, {at, width, floor, ceiling, ground, use, levels, stairBudget = 0, furnish = true, shelter = false}) {
+export function planInterior(building, {at, width, floor, ceiling, use, levels, stairBudget = 0, furnish = true, shelter = false}) {
   const rings = [building.outer, ...building.holes];
   const perStorey=2*(rings.reduce((sum,ring)=>sum+ring.length,0)+2*building.holes.length+9)+40;
   const count=Math.max(0,Math.min((levels?.rows??1)-1,Math.floor(stairBudget/perStorey)));
@@ -115,7 +107,6 @@ export function planInterior(building, {at, width, floor, ceiling, ground, use, 
   solids.push(...ceilingAt(opened,ceiling));
   const ceilingFaces = solids.length;
   const floorFaces = floors.length;
-  floors.push(...entryRamp(at,width,floor,ground));
 
   // Keep the passage clear. A counter, a bench or a low cabinet is fitted to
   // the available room rather than assumed to fit every mapped outline.

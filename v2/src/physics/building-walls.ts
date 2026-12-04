@@ -71,7 +71,8 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
     if (openings.length>2 || openings.some(entry=>!Number.isInteger(entry.edge) || entry.edge < 0 || entry.edge >= building.outer.length ||
         ![entry.left, entry.right, entry.floor, entry.top].every(Number.isFinite) || entry.left < 0 ||
         entry.left >= entry.right || entry.right > 1 || entry.floor >= entry.top || entry.top > top + .0001 ||
-        entry.solids.length % 3 || entry.solids.length > 3 * (2*BUILDING_LIMITS.maxFootprintPoints + 12 + BUILDING_LIMITS.maxStairCollisionTrianglesPerCell) ||
+        entry.solids.length % 3 || entry.solids.length > 3 * (2*BUILDING_LIMITS.maxFootprintPoints + 12 +
+          4*BUILDING_LIMITS.maxEntryRisers + BUILDING_LIMITS.maxStairCollisionTrianglesPerCell) ||
         entry.solids.some(point => !point.every(Number.isFinite)))) throw new Error('INVALID_BUILDING_ENTRY');
     openings.sort((a,b)=>a.edge-b.edge||a.left-b.left);
     if(openings[1]&&openings[0]!.edge===openings[1].edge&&openings[0]!.right>openings[1].left)

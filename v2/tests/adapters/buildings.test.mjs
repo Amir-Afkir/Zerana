@@ -33,6 +33,7 @@ import { STOREFRONT_SLOT, storefrontSlot } from '../../demo/render/storefront-si
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
+import { entryCharacter, planEntryApproach } from '../../demo/buildings/entry-approach.mjs';
 import { chooseStairs } from '../../demo/buildings/interior-stairs.mjs';
 import { districtPaving, updateDistrictApproaches } from '../../demo/render/district-paving.mjs';
 import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
@@ -542,7 +543,7 @@ test('procedural stairs can be walked in both directions and a saved elevation s
     const elevations=[floor,...Array.from({length:floors-1},(_,i)=>floor+levels.first+i*levels.upper)];
     const stair=chooseStairs(house,at,.93,elevations);
     assert.equal(stair?.kind,kind);
-    const interior=planInterior(house,{at,width:.93,floor,ceiling:floor+levels.roomHeight,ground:0,
+    const interior=planInterior(house,{at,width:.93,floor,ceiling:floor+levels.roomHeight,
       use:'residential', levels, stairBudget:1000, furnish:false});
     assert.equal(interior.storeys,floors);
     const world=new TerrainPhysics([terrain],terrain.anchor);
@@ -674,6 +675,56 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   layer.dispose();
   physics.dispose();
   view.remove(facade);
+});
+
+test('exterior landings and risers fit their frontage and the player can cross them both ways', () => {
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(2,48,0),19);
+  const base=buildTerrainCell(id,new TerrainSampler(syntheticElevation('flat')),8);
+  const terrain={...base, positions:new Float32Array([-9,0,-9,9,0,-9,-9,0,9,9,0,9]),
+    indices:new Uint16Array([0,2,1,1,2,3])};
+  const at=(x,y,z)=>[x-.465,y,-z];
+  const options={at,width:.93,floor:.51,ground:()=>0,setback:1.55,margin:.16,character:'house',loading:false};
+  const approach=planEntryApproach(options);
+  assert.equal(approach.count,3);
+  assert.deepEqual(approach.treads.filter((_,i)=>i%6===0).map(p=>Math.round(p[1]*100)),[51,34,17]);
+  assert.equal(approach.sides.length,6);
+  assert.equal(approach.risers.length,3);
+  assert.ok(approach.depth<=options.setback);
+  const compact=planEntryApproach({...options,setback:.41,floor:.31,character:'street'});
+  assert.equal(compact.count,2);
+  assert.equal(compact.depth,.41);
+  assert.equal(planEntryApproach({...options,setback:.40}),null);
+  assert.equal(planEntryApproach({...options,floor:.01}).surfaces.length,0);
+  const risingGround=planEntryApproach({...options,setback:.26,floor:.10,ground:(_x,z)=>z>.25 ? .14 : 0});
+  assert.equal(risingGround.treads.length,6);
+  assert.equal(risingGround.surfaces.length,6);
+  assert.equal(entryCharacter({kind:'civic'},'public',false),'public');
+  assert.equal(entryCharacter({kind:'residential'},'retail',false),'street');
+  const ramp=planEntryApproach({...options,loading:true});
+  assert.equal(ramp.risers.length,0);
+  assert.equal(new Set(ramp.surfaces.map(p=>p[1])).size,2);
+
+  const world=new TerrainPhysics([terrain],terrain.anchor);
+  const index=points=>new TriangleIndex(new Float32Array(points.flat()),Uint16Array.from(points,(_,i)=>i));
+  const room=[at(-1,.51,0),at(2,.51,-3),at(2,.51,0),at(-1,.51,0),at(-1,.51,-3),at(2,.51,-3)];
+  world.setBuildingPortals(terrain,index([...approach.surfaces,...room]),null);
+  world.setBuildingWalls(terrain,index(approach.sides.flatMap(([a,b,c,d])=>[a,b,c,a,c,d])));
+  const player=new MetricPlayer(threeLocalToEcef([0,0,-2],terrain.anchor),terrain.anchor,world,true);
+  const walk=(target)=>{
+    for (let i=0;i<200;i++){
+      const [x,,z]=ecefToThreeLocal(player.state.ecefPosition,terrain.anchor);
+      if(Math.abs(z-target)<.06)break;
+      player.look(Math.atan2(-x,-(target-z))-player.state.headingRad,0,true);
+      player.step(1/60,{forward:.6,right:0,sprint:false,jump:false});
+    }
+    return ecefToThreeLocal(player.state.ecefPosition,terrain.anchor);
+  };
+  const inside=walk(.9);
+  assert.ok(inside[2]>.82&&Math.abs(inside[1]-.51)<.035,`entry reached ${inside}`);
+  const outside=walk(-1.9);
+  assert.ok(outside[2]<-1.82&&Math.abs(outside[1])<.035,`exit reached ${outside}`);
+  assert.equal(player.state.grounded,true);
+  world.dispose();
 });
 
 test('a quick opening keeps the leaf closed until the shared room is ready', () => {
@@ -968,10 +1019,14 @@ test('known public building uses give the same outline distinct facades and entr
     wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0};
   const stage=use=>view.stage(cell,{terrainSourceId:'fixture',buildings:[{...building,use}]});
   const civic=stage('civic'),school=stage('education'),clinic=stage('healthcare'),unknown=stage('unknown');
-  const projection=handle=>-handle.geometry.boundingBox.min.z;
+  const projection=({geometry:{attributes:{position}}})=>{
+    let depth=0;
+    for(let i=0;i<position.count;i++)if(position.getY(i)>2)depth=Math.max(depth,-position.getZ(i));
+    return depth;
+  };
   assert.ok(Math.abs(projection(civic)-.16)<.001);
   assert.ok(Math.abs(projection(school)-.13)<.001);
-  assert.ok(Math.abs(projection(clinic)-.63)<.001);
+  assert.ok(Math.abs(projection(clinic)-.82)<.001);
   assert.ok(projection(unknown)<.1);
   assert.ok(clinic.geometry.getAttribute('buildingFinish').array.includes(8));
   for (const handle of [civic,school,clinic,unknown]) {
