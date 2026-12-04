@@ -33,7 +33,7 @@ export interface RoadSurfacePacket {
   readonly widthAuthority: 'estimated-horizontal-meters';
   readonly positions: Float32Array; readonly normals: Float32Array;
   readonly colors: Float32Array; readonly uvs: Float32Array;
-  /** Metres along, transverse projection coordinate, material detail mode. */
+  /** Path axes (linear or radial at an unpaved join), plus material detail mode. */
   readonly paintCoordinates: Float32Array;
   readonly indices: Uint16Array;
   /** Raised pavement/ramp triangles, in the same frame and vertex buffer. */
@@ -160,7 +160,7 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
       tuple[10] = 1 - p[1] / n;
       tuple[11] = along;
       tuple[12] = across;
-      tuple[13] = roadAppearanceMode(style, !!projection);
+      tuple[13] = roadAppearanceMode(style, !!projection, projection?.radial);
       const key = tupleBits.join(',');
       let index = vertices.get(key);
       if (index === undefined) {
@@ -325,7 +325,7 @@ export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket):
       p.colors.some(v => v < 0 || v > 1) ||
       !Array.isArray(p.sourceTiles) || p.sourceTiles.length > 16 || p.sourceTiles.some(s => typeof s !== 'string' || s.length > 128) ||
       ![p.positions, p.normals, p.colors, p.uvs, p.paintCoordinates].every(a => a.every(Number.isFinite)) ||
-      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.wetQuay)) ||
+      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.compactedTrailJoin)) ||
       p.uvs.some(v => v < -1e-7 || v > 1 + 1e-7) || roadSurfaceBytes(p) > ROAD_SURFACE_LIMITS.maxBytes)
     throw new Error('ROAD_SURFACE_PACKET_CONTRACT');
   // The collider is a subsequence of the visible triangles, never a second mesh.

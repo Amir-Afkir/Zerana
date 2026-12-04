@@ -1,8 +1,9 @@
 import type { RoadAttributes, RoadCategory } from './model.js';
 
 /** Versioned visual defaults, not observations and not lane-count inference. */
-export const ROAD_STYLE_VERSION = 'road-surface-style-v7';
-export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13, compactedTrail: 14, wetQuay: 15 } as const;
+export const ROAD_STYLE_VERSION = 'road-surface-style-v8';
+export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13,
+  compactedTrail: 14, wetQuay: 15, earthJoin: 16, compactedTrailJoin: 17 } as const;
 /** Distant masonry packs metres above water beside the legacy 1–2 range. */
 export const QUAY_WATERLINE_OFFSET=64;
 export type SurfaceMaterial = 'asphalt' | 'paved-path' | 'earth';
@@ -19,9 +20,9 @@ export interface RoadSurfaceStyle {
   readonly color: readonly [number, number, number];
 }
 
-export function roadAppearanceMode(style: RoadSurfaceStyle, projected: boolean): number {
-  if (style.paintMode === ROAD_MATERIAL_MODE.compactedTrail) return style.paintMode;
-  if (style.material === 'earth') return ROAD_MATERIAL_MODE.earth;
+export function roadAppearanceMode(style: RoadSurfaceStyle, projected: boolean, radial = false): number {
+  if (style.paintMode === ROAD_MATERIAL_MODE.compactedTrail) return radial ? ROAD_MATERIAL_MODE.compactedTrailJoin : style.paintMode;
+  if (style.material === 'earth') return radial ? ROAD_MATERIAL_MODE.earthJoin : ROAD_MATERIAL_MODE.earth;
   if (style.paintMode === ROAD_MATERIAL_MODE.curb || projected && style.paintMode) return style.paintMode;
   return style.material === 'paved-path' ? ROAD_MATERIAL_MODE.paving : 0;
 }
@@ -52,7 +53,7 @@ export function resolveRoadSurfaceStyle(a: RoadAttributes): RoadSurfaceStyle | n
     priority: path ? 1 : 2,
     paintMode: compacted ? ROAD_MATERIAL_MODE.compactedTrail : stepping ? ROAD_MATERIAL_MODE.steppingStones
       : painted ? (a.oneway === 'forward' || a.category === 'MOTORWAY' ? 1 : 2) : verge ? 3 : 0,
-    color: compacted ? [.23,.194,.143] as const : stepping ? [.51,.49,.43] as const : material === 'asphalt' ? [.065, .074, .085] as const
-      : material === 'earth' ? [.29, .20, .105] as const : [.34, .32, .28] as const,
+    color: compacted ? [.23,.210,.173] as const : stepping ? [.51,.49,.43] as const : material === 'asphalt' ? [.065, .074, .085] as const
+      : material === 'earth' ? [.265,.242,.201] as const : [.34, .32, .28] as const,
   });
 }

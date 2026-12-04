@@ -21,9 +21,10 @@ export interface RoadFootprint {
   readonly heightAt?: (point: Point2) => number;
   readonly paintProjection?: {
     readonly origin: Point2;
-    /** Metres along, plus transverse coordinates scaled by the material. */
+    /** Metres along and normalized across, or two normalized radial axes at an unpaved join. */
     readonly along: Point2;
     readonly across: Point2;
+    readonly radial?: true;
   };
 }
 const point = (p: RoadPoint): Point2 => [value(p.u), value(p.v)];
@@ -108,7 +109,7 @@ export function roadFootprints(graph: RoadGraph, cell: WorldCellId,
     const delta: Point2 = [b[0] - a[0], b[1] - a[1]];
     const mm = metricAt([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
     const length = Math.hypot(delta[0] * mm[0], delta[1] * mm[1]);
-    const paintProjection: RoadFootprint['paintProjection'] = (style.paintMode || style.material === 'asphalt') && length > 1e-9 ? {
+    const paintProjection: RoadFootprint['paintProjection'] = (style.paintMode || style.material !== 'paved-path') && length > 1e-9 ? {
       origin: a,
       along: [delta[0] * mm[0] ** 2 / length, delta[1] * mm[1] ** 2 / length],
       across: [-delta[1] * mm[0] * mm[1] / length * 2 / style.widthMeters,
@@ -139,7 +140,12 @@ export function roadFootprints(graph: RoadGraph, cell: WorldCellId,
     const polygon: Point2[] = [];
     for (let i = 0; i < sides; i++) polygon.push(offset(p,
       radius * Math.cos(i / sides * 2 * Math.PI), radius * Math.sin(i / sides * 2 * Math.PI)));
-    append(`node/${node.key}`, polygon, style);
+    let projection: RoadFootprint['paintProjection'];
+    if (style.material==='earth') {
+      const [east,south]=metricAt(p);
+      projection={origin:p,along:[east/radius,0],across:[0,south/radius],radial:true};
+    }
+    append(`node/${node.key}`, polygon, style, projection);
   }
   if (details?.streetDetails && !details.paintOnly) appendStreetDetails(nearby, details, near, overlaps, metricAt, append);
   // Explicit material priority and stable geometric tie-break. Provider arrival

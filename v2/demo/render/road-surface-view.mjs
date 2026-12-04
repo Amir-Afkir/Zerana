@@ -1,5 +1,9 @@
 import * as THREE from 'three';
+import { ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts';
 import { addSurfaceDetail } from './surface-detail.mjs';
+
+const unpavedModes=new Set([ROAD_MATERIAL_MODE.earth,ROAD_MATERIAL_MODE.earthJoin,
+  ROAD_MATERIAL_MODE.compactedTrail,ROAD_MATERIAL_MODE.compactedTrailJoin]);
 
 /** Per-cell ownership: the terrain root supplies visibility and rebase, while
  * its resource set supplies final disposal. No independent road coordinates. */
@@ -7,8 +11,10 @@ export class RoadSurfaceView {
   constructor(view) { this.view = view; }
   stage(cell, packet) {
     const geometry = new THREE.BufferGeometry();
+    const multisampled=this.view.renderer.getContext().getContextAttributes()?.antialias;
+    const feathered=!!multisampled&&packet.paintCoordinates.some((mode,index)=>index%3===2&&unpavedModes.has(mode));
     const material = new THREE.MeshStandardMaterial({vertexColors:true,roughness:.93,metalness:0,
-      polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,depthTest:true,depthWrite:true});
+      polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,depthTest:true,depthWrite:true,alphaToCoverage:feathered});
     try {
       const kind=cell.packet.sourceId==='synthetic-district-v1'?'district-road':'road';
       addSurfaceDetail(material,this.view.surfaceDetail,cell.packet.anchor,kind,null,null,this.view.scans,null,this.view.daySky);

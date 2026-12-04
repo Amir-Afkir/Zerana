@@ -77,7 +77,22 @@ for(const [roadClass,mode] of [['primary',2],['street',0]])test(`${roadClass} us
  assert.ok(west.some(([along,across])=>along>1&&Math.abs(across)>.9));
  for(const [along,across] of west)assert.ok(east.some(p=>Math.abs(p[0]-along)<.001&&Math.abs(p[1]-across)<.001));
  const t=terrain();
- assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(ROAD_MATERIAL_MODE.wetQuay+1)},t),/CONTRACT/);
+ assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(ROAD_MATERIAL_MODE.compactedTrailJoin+1)},t),/CONTRACT/);
+});
+test('unpaved routes keep the same feathering coordinates across cells and around endpoints',()=>{
+ const g=buildRoadGraph([tile([[[300,1024],[3200,1024]]],{props:{class:'track',type:'track',surface:'unpaved'}})]);
+ const collect=(packet,mode,edge)=>Array.from(packet.uvs).flatMap((u,i)=>
+  i%2===0 && (edge===undefined||Math.abs(u-edge)<1e-7) &&
+  packet.paintCoordinates[i/2*3+2]===mode ? [[...packet.paintCoordinates.slice(i/2*3,i/2*3+2)]] : []);
+ const left=terrain(), right=terrain(65537);
+ const a=buildRoadSurface(g,left), b=buildRoadSurface(g,right);
+ validateRoadSurface(a,left);validateRoadSurface(b,right);
+ for(const [x,y] of [[a,1],[b,0]]){
+  const across=collect(x,ROAD_MATERIAL_MODE.earth,y).map(point=>point[1]);
+  assert.ok(across.some(v=>v>.99)&&across.some(v=>v<-.99));
+  assert.ok(collect(x,ROAD_MATERIAL_MODE.earthJoin).some(([east,south])=>Math.abs(east)>.5&&Math.abs(south)>.35));
+  assert.equal(x.walkableIndices.length,0);
+ }
 });
 for(const [name,lines] of [
  ['right turn',[[[300,900],[1000,900],[1000,1600]]]],

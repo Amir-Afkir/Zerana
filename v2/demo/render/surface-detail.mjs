@@ -241,16 +241,25 @@ const IMAGERY = /* glsl */`
 `;
 const ROAD = district => /* glsl */`
   diffuseColor.rgb *= .72 + .28 * zeranaDetail.r + .28 * zeranaDetail.g;
-  float across = abs(vZeranaRoad.y);
+  float across = earthJoin ? length(vZeranaRoad.xy) : abs(vZeranaRoad.y);
   float antialias = clamp(fwidth(vZeranaRoad.y), .001, .08);
+  float feather = clamp(.19+fwidth(across)*1.3,.19,.33);
   float alongAA = fwidth(vZeranaRoad.x);
   float paintRange = 1.0 - smoothstep(80.0, 160.0, distanceMeters);
-  if (compactedTrail) {
-    float edge=.85+.15*smoothstep(.2,.8,.68*zeranaDetail.r+.32*zeranaDetail.g);
-    if(across>mix(1.,edge,1.-smoothstep(20.,48.,distanceMeters)))discard;
-    float verge=smoothstep(.53,1.,across);
-    float use=smoothstep(.31,.70,.65*zeranaDetail.r+.35*zeranaDetail.g);
-    diffuseColor.rgb*=mix(vec3(.86+.20*use),vec3(.62,.67,.47),verge*.55);
+  if (earth) {
+    float grain=.69*zeranaDetail.r+.31*zeranaDetail.b;
+    float edge=mix(compactedTrail?.83:.87,1.,smoothstep(.21,.76,grain));
+    float coverage=1.-smoothstep(edge-feather,edge,across);
+    #ifdef ALPHA_TO_COVERAGE
+      if(coverage<=.002)discard;
+      diffuseColor.a*=coverage;
+    #else
+      if(coverage<.19+.57*zeranaDetail.g)discard;
+    #endif
+    float verge=smoothstep(.43,edge,across);
+    float dust=smoothstep(.28,.64,grain);
+    vec3 soil=mix(vec3(.77,.78,.73),vec3(1.13,1.10,1.04),dust);
+    diffuseColor.rgb*=mix(soil,soil*vec3(.78,.86,.72),verge*.66);
   } else if (stoneWall) {
     if(wetQuay){
       float runoff=zeranaQuayRunoff(vZeranaRoad.x,vZeranaRoad.y);
@@ -322,8 +331,9 @@ const ROAD = district => /* glsl */`
 
 const ROAD_CLASSIFICATION = district => /* glsl */`
   float mode = floor(vZeranaRoad.z+.5);
-  bool compactedTrail = mode==${ROAD_MATERIAL_MODE.compactedTrail}.;
-  bool earth = mode==${ROAD_MATERIAL_MODE.earth}. || compactedTrail;
+  bool compactedTrail = mode==${ROAD_MATERIAL_MODE.compactedTrail}.||mode==${ROAD_MATERIAL_MODE.compactedTrailJoin}.;
+  bool earthJoin = mode==${ROAD_MATERIAL_MODE.earthJoin}.||mode==${ROAD_MATERIAL_MODE.compactedTrailJoin}.;
+  bool earth = mode==${ROAD_MATERIAL_MODE.earth}.||compactedTrail||earthJoin;
   bool wetQuay=mode==${ROAD_MATERIAL_MODE.wetQuay}.;
   bool stoneWall = mode==${ROAD_MATERIAL_MODE.stoneWall}.||wetQuay;
   float quayFilm=0.;
@@ -414,7 +424,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const roadOffset=road ? new THREE.Vector3(
     wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v16/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v17/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);
