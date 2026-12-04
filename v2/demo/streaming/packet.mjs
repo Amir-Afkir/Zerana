@@ -56,6 +56,8 @@ export function validatePacket(bundle, job) {
       p.sampleKeys.some(k => typeof k !== 'string' || k.length > 100) ||
       p.indices.some(i => i >= vertexCount) || ![p.positions,p.normals,p.uvs,p.heightsMeters].every(a => a.every(Number.isFinite)))
     throw new Error('INVALID_STREAM_PACKET');
+  if(p.shoreMaterial!==undefined&&(!cut||p.wallStart===p.indices.length||p.shoreMaterial!=='earth'))
+    throw new Error('HYDRO_SHORE_MATERIAL_CONTRACT');
   if(p.waterPhotograph){
     const {meters,segments}=p.waterPhotograph;
     if(job.hydro!==true||!Array.isArray(meters)||meters.length!==2||meters.some(v=>!Number.isFinite(v)||v<=0)||
@@ -147,7 +149,7 @@ export async function packetDigest(bundle) {
     vertical:p.verticalReference, authority:p.altitudeAuthority, anchor:p.anchor,
     engineering:bundle.engineering||null,hydro:bundle.hydro||null,buildings:bundle.buildings||null,dressing:bundle.dressing||null,
     bridges:bundle.roadSurface?.bridges??null,
-    subdivisions:p.subdivisions, keys:p.sampleKeys, bounds:p.bounds, wallStart:p.wallStart, waterPhotograph:p.waterPhotograph,
+    subdivisions:p.subdivisions, keys:p.sampleKeys, bounds:p.bounds, wallStart:p.wallStart, shoreMaterial:p.shoreMaterial, waterPhotograph:p.waterPhotograph,
     texture:bundle.texture ? {width:bundle.texture.width,cellKey:bundle.texture.cellKey,
       uvScale:bundle.texture.uvScale,uvOffset:bundle.texture.uvOffset} : null,
     landCover:bundle.landCover ? {size:bundle.landCover.size,cellKey:bundle.landCover.cellKey} : null }));

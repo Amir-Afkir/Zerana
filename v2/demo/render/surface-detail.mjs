@@ -389,7 +389,8 @@ const DISTRICT_GROUND = paths => /* glsl */`
 export function addSurfaceDetail(material, detail, anchor, kind, district = null, cover = null, scans = null, courts = null, sky = null) {
   const sport = cover && courts;
   const road = kind === 'road' || kind === 'district-road';
-  const shore = kind === 'shore-wall';
+  const earthBank = kind === 'shore-earth';
+  const shore = kind === 'shore-wall' || earthBank;
   const wetRoad = road && sky;
   const scanned = scans && (road || cover || district || shore);
   const scanSample = cover ? sampleGroundScan :
@@ -404,7 +405,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       if(earth){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
       if(stoneWall){scanLayer=${SCAN.stone}.; scanPeriod=4.;}
     ` : shore ? `
-      scanLayer=${SCAN.stone}.; scanPeriod=4.;
+      scanLayer=${earthBank?SCAN.forestFloor:SCAN.stone}.; scanPeriod=${earthBank?'2.':'4.'};
     ` : district ? `
       scanLayer=${SCAN.grass}.; scanPeriod=2.;
       if(soil>.40) scanLayer=${SCAN.forestFloor}.;

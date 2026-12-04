@@ -145,9 +145,10 @@ export class TerrainView{
       const groundMaterial=this.makeGroundMaterial(packet,landCover,own);
       const photoMaterial=imagePacket?own(this.makePhotoMaterial(own(imageryTexture(imagePacket)))):null;
       const surfaceMaterial=photoMaterial||groundMaterial;
+      const earth=packet.shoreMaterial==='earth';
       const wallMaterial=packet.wallStart<packet.indices.length?own(addSurfaceDetail(new THREE.MeshStandardMaterial({
-        color:0x998e7c, roughness:.93, side:THREE.DoubleSide,
-      }), this.surfaceDetail, packet.anchor, 'shore-wall',null,null,this.scans)):null;
+        color:earth?0x756144:0x998e7c, roughness:.93, side:THREE.DoubleSide,
+      }), this.surfaceDetail, packet.anchor, earth?'shore-earth':'shore-wall',null,null,this.scans)):null;
       if(wallMaterial){
         geometry.addGroup(0,packet.wallStart,0);
         geometry.addGroup(packet.wallStart,packet.indices.length-packet.wallStart,1);

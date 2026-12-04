@@ -36,8 +36,9 @@ import { surveyedStoneBankGrade } from './stone-bank-grade.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyCombleuxWater, COMBLEUX_WATER_REVISION } from './combleux-water-survey.mjs';
-import { applyBionneStreams, BIONNE_STREAM_REVISION, BIONNE_STREAM_CREDIT } from './bionne-stream-survey.mjs';
+import { applyBionneStreams, BIONNE_STREAM_REVISION, BIONNE_STREAM_CREDIT, surveyedIvoirieBankGrade } from './bionne-stream-survey.mjs';
 import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
+import { applyIvoirieElevation, IVOIRIE_ELEVATION_CREDIT, ivoirieReliefTouches, preloadIvoirieElevation } from './ivoirie-elevation.mjs';
 import { applyLoireBridgeSurvey, applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches, preloadLoireElevation, withQuayWaterlines } from './loire-elevation.mjs';
 import { LOIRE_CURRENT_REVISION, LOIRE_CURRENT_CREDIT } from '../regional/loire-current.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
@@ -153,6 +154,7 @@ export class HydroSource {
     const landscapeTask=includeBuildings ? loadLandscapeSurvey({z,x,y}) : null;
     const context=planRoadTiles([regionId],z);
     preloadLoireElevation(context);
+    preloadIvoirieElevation(context);
     const controller=new AbortController(),providerSignal=AbortSignal.any([signal,controller.signal]);
     const vectors=(async()=>{
       const data=await this.roads.load([regionId],token,providerSignal,32,consume,includeBuildings);
@@ -168,15 +170,17 @@ export class HydroSource {
       const loaded=await this.raster({cells:context.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
         allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,
         onFirstRelief:earlyRelief&&onRelief?preview=>{
-          if(!pasteurReliefTouches(preview.evidence)&&!loireReliefTouches(preview.evidence))
+          if(!pasteurReliefTouches(preview.evidence)&&!loireReliefTouches(preview.evidence)&&!ivoirieReliefTouches(preview.evidence))
             onRelief({...preview,key,partial:true});
         }:undefined});
       abort(providerSignal);
       const pasteur=applyPasteurElevation(loaded.source,loaded.evidence);
-      const source=await applyLoireElevation(pasteur,loaded.evidence);
+      const loire=await applyLoireElevation(pasteur,loaded.evidence);
+      const source=await applyIvoirieElevation(loire,loaded.evidence);
       const surveys=[
         ...(pasteur!==loaded.source?[{id:pasteur.evidenceId,touches:pasteurReliefTouches,credit:PASTEUR_ELEVATION_CREDIT}]:[]),
-        ...(source!==pasteur?[{id:source.evidenceId,touches:loireReliefTouches,credit:LOIRE_ELEVATION_CREDIT}]:[]),
+        ...(loire!==pasteur?[{id:loire.evidenceId,touches:loireReliefTouches,credit:LOIRE_ELEVATION_CREDIT}]:[]),
+        ...(source!==loire?[{id:source.evidenceId,touches:ivoirieReliefTouches,credit:IVOIRIE_ELEVATION_CREDIT}]:[]),
       ];
       const raw={...loaded,source,surveys,attributions:[...loaded.attributions,...surveys.map(survey=>survey.credit),
         ...(source.quayWalls?.length?[LOIRE_QUAYS_CREDIT]:[])]};
@@ -386,9 +390,11 @@ export class HydroSource {
       (job.id.x+1)/cellScale,(job.id.y+1)/cellScale);
     const rawPositions=new Float32Array(packet.positions.length),rawHeightsMeters=new Float64Array(packet.heightsMeters.length);
     const quayShoulder=surveyedQuayShoulder(job.id,packet.subdivisions,r.retainingWalls);
-    const stoneGrade=r.raw.evidenceId?.startsWith('combleux-lidar/')?surveyedStoneBankGrade(job.id):null;
-    const restoreShoulder=quayShoulder&&stoneGrade?(u,v,base,observed)=>
-      Math.max(quayShoulder(u,v,base,observed),stoneGrade(u,v,base,observed)):quayShoulder??stoneGrade;
+    const stoneGrade=r.elevationSurveys.some(survey=>survey.id.startsWith('combleux-lidar/'))?surveyedStoneBankGrade(job.id):null;
+    const naturalGrade=r.elevationSurveys.some(survey=>survey.touches===ivoirieReliefTouches)?surveyedIvoirieBankGrade(job.id):null;
+    const shoulders=[quayShoulder,stoneGrade,naturalGrade].filter(Boolean);
+    const restoreShoulder=shoulders.length?(u,v,base,observed)=>
+      shoulders.reduce((height,grade)=>Math.max(height,grade(u,v,base,observed)),base):null;
     const restoreBanks=roads.length>0||compactBasins||restoreShoulder!==null;
     const dryPositions=restoreBanks||islandBed?packet.positions.slice():null;
     const islandRim=islandBed?{
@@ -568,7 +574,9 @@ export class HydroSource {
       return null;
     };
     const waterPhotograph=water.triangleCount?photographCrossings(r.graph,job.id):undefined;
-    const bundle={packet:waterPhotograph?{...ground,waterPhotograph}:ground,roadSurface,water,environment,buildings,dressing:buildDressing(roadSurface),landCover,rawHeightsMeters,texture:null,snapshotId,probeHeight,
+    const shoreMaterial=naturalGrade&&shore&&ground.wallStart<ground.indices.length?'earth':undefined;
+    const terrainPacket=waterPhotograph||shoreMaterial?{...ground,waterPhotograph,shoreMaterial}:ground;
+    const bundle={packet:terrainPacket,roadSurface,water,environment,buildings,dressing:buildDressing(roadSurface),landCover,rawHeightsMeters,texture:null,snapshotId,probeHeight,
       evidence:r.reads,attributions:[...new Set([...r.attributions,...catalog.attributions,...(regional?.attributions||[])])],
       ...(r.field?{engineering:{version:REAL_ENGINEERING_VERSION,
         readSet:canonicalReadSet(r.reads.map(row=>({...row,layer:row.layer==='vector'?'road':row.layer}))),

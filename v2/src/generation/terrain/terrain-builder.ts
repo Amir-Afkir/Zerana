@@ -25,6 +25,7 @@ export interface TerrainCellPacket {
   /** Additional shore faces at the end of the index buffer. The original
    * grid vertices stay at the start of the vertex arrays for seam diagnostics. */
   readonly wallStart?: number;
+  readonly shoreMaterial?: 'earth';
   readonly waterPhotograph?: {
     readonly meters: readonly [number,number];
     readonly segments: readonly (readonly [number,number,number,number,number])[];

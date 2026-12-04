@@ -19,6 +19,8 @@ import { certifyHydroTriangles } from '../../src/generation/hydro/certificate.ts
 import { projectMercator,unprojectMercator } from '../../src/geo/mercator.ts';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees,geodeticRadians } from '../../src/geo/geodetic.ts';
+import { geodeticToEcef } from '../../src/geo/ecef.ts';
+import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { meters } from '../../src/geo/units.ts';
 import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
@@ -88,6 +90,29 @@ test('the surveyed Ivoirie keeps its open contour and directed current across so
   assert.ok(downstream[0][0]>downstream.at(-1)[2]);
   assert.ok(downstream[0][1]<downstream.at(-1)[3]);
  }
+});
+
+test('the Ivoirie survey replaces the false perennial detour while preserving external streams',()=>{
+ const x=33130,y=22806,z=16,extent=4096,n=2**z;
+ const grid=([lon,lat])=>{
+  const p=geodeticDegrees(lon,lat,0),{u,v}=projectMercator(p.longitudeRad,p.latitudeRad);
+  return [Math.round((u*n-x)*extent),Math.round((v*n-y)*extent)];
+ };
+ const line=(sourceIndex,points)=>({sourceIndex,geometry:'line',attributes:normalizeMapboxEnvironment('waterway',{class:'stream'}),
+  paths:[points.map(grid)]});
+ const tile=canonicalizeEnvironmentTile({z,x,y,providerId:'fixture',version:'1',digest:'a'.repeat(64),layers:[
+  {name:'waterway',extent,state:'present',features:[
+   line(0,[[1.99434,47.90720],[1.99390,47.90629],[1.992466,47.905426],[1.99111,47.90495]]),
+   line(1,[[1.99410,47.90829],[1.99398,47.90854]])]},
+ ]});
+ const surveyed=applyBionneStreams(tile);
+ const tails=surveyed.features.filter(feature=>feature.key.startsWith(`${tile.features[0].key}/outside-ivoirie/`));
+ assert.equal(tails.length,2);
+ assert.deepEqual(tails[0].paths[0][0],tile.features[0].paths[0][0]);
+ assert.deepEqual(tails[1].paths[0].at(-1),tile.features[0].paths[0].at(-1));
+ assert.ok(surveyed.features.includes(tile.features[1]));
+ assert.ok(surveyed.features.some(feature=>feature.key.endsWith('6028453')&&feature.attributes.intermittent));
+ assert.equal(prepareWaterGeometry(surveyed).deferredWaterways,1);
 });
 
 test('hydro adapter: a complete ground/water/collider cohort is constructed before admission',async()=>{
@@ -947,4 +972,57 @@ test('Combleux shares the measured embankment, quays and bridge deck across near
   assert.ok(deck.stations.at(-1).distanceMeters>deck.spanEndMeters);
   assert.equal(applyLoireBridgeSurvey(raw,graph).graph,graph);
   assert.deepEqual(applyLoireBridgeSurvey(a,{edges:[mapped,{...mapped,key:'duplicate'}]}).profiles,[]);
+});
+
+test('the Ivoirie keeps its surveyed dry banks and a certified bed beneath the same waterline',async t=>{
+  const {default:ivoirie}=await import('../../demo/regional/catalog/ivoirie-elevation.json');
+  const {applyIvoirieElevation}=await import('../../demo/hydro/ivoirie-elevation.mjs');
+  const {compileElevationSurvey}=await import('../../demo/hydro/elevation-survey.mjs');
+  assert.throws(()=>compileElevationSurvey({...ivoirie,predictiveCentimeters:'gA=='},
+    {key:'truncated',featherMeters:24}),/ELEVATION_SURVEY_FORMAT/);
+  const fetch=t.mock.method(globalThis,'fetch',async asset=>{
+    assert.match(String(asset),/ivoirie-elevation\.json$/);
+    return Response.json(ivoirie);
+  });
+  const evidence=[{layer:'elevation',tile:'15/16565/11403',sha256:'c'.repeat(64)}];
+  const raw={...sourceHeight,heightAt:()=>96,heightBounds:()=>({minimumMeters:96,maximumMeters:96})};
+  const location=(lon,lat)=>geodeticDegrees(lon,lat,0);
+  const channel=location(1.992503,47.905347),bank=location(1.992451,47.905388);
+  assert.equal(await applyIvoirieElevation(raw,[]),raw);
+  const first=await applyIvoirieElevation(raw,evidence);
+  const neighboring=await applyIvoirieElevation(raw,[...evidence,{...evidence[0],tile:'15/16564/11403'}]);
+  assert.equal(first.evidenceId,neighboring.evidenceId);
+  assert.equal(first.heightAt(bank),neighboring.heightAt(bank));
+  assert.ok(Math.abs((first.heightAt(bank)-first.heightAt(channel))-.95)<.02);
+  assert.equal(first.heightAt(location(1.98713,47.89949)),96);
+
+  const {u,v}=projectMercator(channel.longitudeRad,channel.latitudeRad),n=2**16;
+  const x=Math.floor(u*n),y=Math.floor(v*n),digest='a'.repeat(64);
+  const tiles=Array.from({length:9},(_,i)=>{
+    const tx=x+i%3-1,ty=y+Math.floor(i/3)-1;
+    const environment=canonicalizeEnvironmentTile({z:16,x:tx,y:ty,providerId:'fixture',version:'1',digest,layers:[]});
+    return {z:16,x:tx,y:ty,extent:4096,providerId:'fixture',version:'1',digest,features:[],environment};
+  });
+  const {source}=fixture({tiles});
+  source.raster=async()=>({source:raw,evidence,attributions:[],decodedHeightBytes:262144});
+  const request={...job(),id:cellId(19,Math.floor(u*2**19),Math.floor(v*2**19))};
+  const bundle=await source.build(request,signal(),()=>{});
+  validatePacket(bundle,request);
+  assert.equal(fetch.mock.callCount(),1);
+  assert.ok(bundle.hydro.certificate.passed);
+  assert.ok(bundle.hydro.openWaterTriangleCount>0);
+  assert.ok(bundle.packet.wallStart<bundle.packet.indices.length);
+  assert.equal(bundle.packet.shoreMaterial,'earth');
+  const physics=new TerrainPhysics([bundle.packet],bundle.packet.anchor,{allowPreview:true});
+  const elevation=p=>{
+    const high=geodeticRadians(p.longitudeRad,p.latitudeRad,meters(104));
+    const origin=ecefToThreeLocal(geodeticToEcef(high),bundle.packet.anchor);
+    const hit=physics.raycast(origin,[0,-1,0],16);
+    assert.ok(hit);
+    return 104-hit.distance;
+  };
+  try{
+    assert.ok(Math.abs(elevation(bank)-first.heightAt(bank))<.17);
+    assert.ok(elevation(bank)-elevation(channel)>1);
+  }finally{physics.dispose();}
 });

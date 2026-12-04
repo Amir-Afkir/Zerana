@@ -26,6 +26,32 @@ function knots(min,max,start,end,divisions){
   return axis;
 }
 
+function decodePredictiveGrid(encoded,cols,rows){
+  const bytes=atob(encoded),grid=new Int16Array(cols*rows);
+  let offset=0;
+  for(let i=0;i<grid.length;i++){
+    if(offset>=bytes.length)throw new Error('ELEVATION_SURVEY_FORMAT');
+    const code=bytes.charCodeAt(offset++);
+    let height;
+    if(code===128){
+      if(offset+2>bytes.length)throw new Error('ELEVATION_SURVEY_FORMAT');
+      const centimeters=bytes.charCodeAt(offset++)|(bytes.charCodeAt(offset++)<<8);
+      height=(centimeters<<16)>>16;
+    }else{
+      // Predict from the previous column and row. Escape values carry an
+      // absolute Int16 sample so steep breaks retain centimetre precision.
+      const firstColumn=i%cols===0;
+      const left=firstColumn?0:grid[i-1],above=i<cols?0:grid[i-cols];
+      const diagonal=firstColumn||i<cols?0:grid[i-cols-1];
+      height=left+above-diagonal+((code<<24)>>24);
+    }
+    if(height< -32768||height>32767)throw new Error('ELEVATION_SURVEY_FORMAT');
+    grid[i]=height;
+  }
+  if(offset!==bytes.length)throw new Error('ELEVATION_SURVEY_FORMAT');
+  return grid;
+}
+
 export function compileElevationSurvey(survey,{key,featherMeters}){
   const [westLongitude,southLatitude,eastLongitude,northLatitude]=survey.bounds;
   const [west,north]=regionalMercator([westLongitude,northLatitude]);
@@ -34,12 +60,14 @@ export function compileElevationSurvey(survey,{key,featherMeters}){
   const [metersU,metersV]=metricFactors((north+south)/2);
   const inner=[west+featherMeters/metersU,north+featherMeters/metersV,
     east-featherMeters/metersU,south-featherMeters/metersV];
-  const {cols,rows,centimeters,baseHeightMeters,revision}=survey;
+  const {cols,rows,centimeters,predictiveCentimeters,baseHeightMeters,revision}=survey;
   if(!(east>west&&south>north)||!Number.isInteger(cols)||!Number.isInteger(rows)||
     cols<2||rows<2||cols*rows>100000||!Number.isFinite(baseHeightMeters))
     throw new Error('ELEVATION_SURVEY_FORMAT');
   let grid;
-  if(typeof centimeters==='string'){
+  if(typeof predictiveCentimeters==='string'){
+    grid=decodePredictiveGrid(predictiveCentimeters,cols,rows);
+  }else if(typeof centimeters==='string'){
     const bytes=Uint8Array.from(atob(centimeters),c=>c.charCodeAt(0));
     if(bytes.length!==cols*rows*2)throw new Error('ELEVATION_SURVEY_FORMAT');
     const view=new DataView(bytes.buffer);
