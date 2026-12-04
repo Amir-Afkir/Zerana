@@ -68,11 +68,19 @@ Les dimensions des parties sont définies par `min_height` pour la face inférie
 
 Les contours qui dépassent le budget sont réduits uniquement si la simplification conserve leurs limites, l’orientation et les cours intérieures, avec une tolérance maximale de 0,72 m. La cellule propriétaire et l’identifiant reposent sur l’empreinte source. Les parties suspendues sont fermées par dessous et le plan de ce plafond fournit les triangles de collision. Les façades ne reçoivent pas de porte suspendue. Plusieurs étages peuvent traverser une voie ou un plan d’eau lorsque la source indique cette superposition.
 
-Pour limiter le coût, les pièces hautes utilisent le rendu de fenêtres simplifié. Les pièces suspendues les plus basses ont un budget de géométrie dédié. Les contours dont la simplification ne respecte pas le budget sont encore écartés. Les relevés qui ne permettent pas de relier une pièce à un parent complet utilisent le relief local. Les pièces exceptionnellement hautes dont le sommet dépasse la limite actuelle de 350 m demandent encore une extension de la plage de hauteurs et du nombre de rangées de fenêtres.
+Pour limiter le coût, les pièces hautes utilisent le rendu de fenêtres simplifié. Les pièces suspendues les plus basses ont un budget de géométrie dédié. Les contours dont la simplification ne respecte pas le budget sont encore écartés. Les relevés qui ne permettent pas de relier une pièce à un parent complet utilisent le relief local.
 
 Sur les vues comparées, le rendu proche comporte deux pièces suspendues autour de l’Hôtel de Ville, deux au-dessus du passage parisien et 33 dans la vue de Manhattan. Le décor lointain du secteur industriel lyonnais en reçoit également. Lors des quatre marches instrumentées, les 25 cellules sont restées affichées. Le p95 est de 33,4 ms sur la machine de test avant et après. Les tests de mouvement sous le passage retrouvent le plafond dans la nouvelle version tout en permettant de continuer au sol.
 
 L’examen des identifiants confirme que les deux portes procédurales perdues dans la vue du passage appartenaient à des pièces d’un édifice religieux. Une pièce est désormais reconnue comme mitoyenne sur tout son contour. L’autre garde le même seuil et la même façade de référence, avec les règles d’accès d’un bâtiment public. Les entrées cartographiées restent un axe de travail pour résoudre les accès de ces ensembles avec de meilleures données.
+
+## Tours et lignes de toit
+
+L’échantillon de tuiles de Manhattan comprend neuf volumes au-dessus de l’ancienne limite de 350 m. La partie qui forme le sommet de l’Empire State Building commence à 330 m et culmine à 443,2 m dans la source. Le moteur accepte désormais des hauteurs jusqu’à 1 024 m et peut encoder jusqu’à 480 rangées. Un volume très fin, déjà surélevé et dépourvu de nombre d’étages dans la source, peut garder l’aspect plein d’une flèche.
+
+La composition des entrées au niveau de la rue est indépendante de la grille des étages supérieurs. Un mur mitoyen retrouve des fenêtres à partir du premier étage entièrement dégagé au-dessus d’un voisin dont la hauteur est connue. La façade lointaine conserve aussi le rythme des fenêtres sur les faces latérales. Les coordonnées restent sur six octets par sommet, près comme loin, et les étages supérieurs détaillent leurs fenêtres sans ajouter de géométrie par rangée.
+
+Les quatre parcours appariés à Manhattan et Tokyo affichent 25 cellules et un temps de trame au 95e centile de 33,4 ms dans les deux versions de l’essai. Un ralentissement ponctuel dans la première capture autour du Chrysler Building ne s’est pas reproduit lors du même parcours instrumenté.
 
 ## Comparaison visuelle de référence
 

@@ -16,9 +16,10 @@ export type RoofStyle = 'gable' | 'hip' | 'flat' | 'terrace' | 'shed' | 'pyramid
 export type RoofOrientation = 'along' | 'across';
 
 export const BUILDING_VERSION = 'procedural-buildings-v1';
+export const HIGH_RISE_MIN_HEIGHT_METERS = 42;
 export const BUILDING_LIMITS = Object.freeze({
   maxOuterPoints: 64, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
-  maxBuildingHeightMeters: 350, minElevatedThicknessMeters: .12,
+  maxBuildingHeightMeters: 1024, maxStoreys: 480, minElevatedThicknessMeters: .12,
   maxStairCollisionTrianglesPerCell: 3072,
   maxGardenWallTrianglesPerBuilding: 54,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
@@ -86,6 +87,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly height: number;
   readonly roofHeight: number;
   readonly floors: number;
+  readonly windowlessShaft?: true;
   readonly kind: BuildingKind;
   readonly profile: BuildingProfile;
   readonly roofStyle: RoofStyle;
@@ -97,6 +99,8 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly entryFraction?: number;
   readonly shopFrontEdges?: readonly number[];
   readonly partyWallEdges?: readonly number[];
+  /** Height of a mapped neighbour on a partially exposed party wall, relative to baseY. */
+  readonly partyWallHeights?: readonly (readonly [edge: number, height: number])[];
   readonly garageAccess?: { readonly edge: number; readonly fraction: number };
   readonly wallMaterialAuthority?: 'tagged' | 'estimated';
   readonly roofMaterialAuthority?: 'tagged' | 'estimated';
@@ -109,6 +113,10 @@ export interface BuildingPacket {
   readonly buildings: readonly GeneratedBuilding[];
 }
 
+export function isHighRise(building: Pick<GeneratedBuilding, 'height' | 'minHeightMeters' | 'floors' | 'windowlessShaft'>): boolean {
+  return building.floors>=3 && !building.windowlessShaft && building.height+(building.minHeightMeters??0)>=HIGH_RISE_MIN_HEIGHT_METERS;
+}
+
 /** Stable scope-local choices rather than per-frame or arrival-order randomness. */
 export function buildingSeed(value: string): number {
   let hash = 2166136261;
@@ -118,6 +126,7 @@ export function buildingSeed(value: string): number {
 
 function buildingBytes(b: GeneratedBuilding): number {
   return 512 + (b.constructionYear===undefined?0:8) + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
+    (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
     (b.garageAccess ? 32 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
@@ -169,6 +178,10 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       (b.partyWallEdges!==undefined && (!Array.isArray(b.partyWallEdges)||b.partyWallEdges.length>b.outer.length||
         new Set(b.partyWallEdges).size!==b.partyWallEdges.length||
         b.partyWallEdges.some(edge=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length)))||
+      (b.partyWallHeights!==undefined && (!Array.isArray(b.partyWallHeights)||b.partyWallHeights.length>b.outer.length||
+        b.partyWallHeights.some(row=>!Array.isArray(row)||row.length!==2||!b.partyWallEdges?.includes(row[0])||
+          !Number.isFinite(row[1])||row[1]<=0||row[1]>=b.height)||
+        new Set(b.partyWallHeights.map(row=>row[0])).size!==b.partyWallHeights.length))||
       (b.garageAccess!==undefined && (!b.garageAccess||b.kind!=='residential'||
         !Number.isInteger(b.garageAccess.edge)||b.garageAccess.edge<0||b.garageAccess.edge>=b.outer.length||
         b.partyWallEdges?.includes(b.garageAccess.edge)||!Number.isFinite(b.garageAccess.fraction)||
@@ -177,7 +190,8 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       (b.parentFeatureId!==undefined&&(typeof b.parentFeatureId!=='string'||!/^\d{1,20}$/.test(b.parentFeatureId)))||
       (lifted&&(!Number.isFinite(offset)||offset<=0||b.foundationFloors!==undefined||
         b.garageAccess!==undefined||b.shopFrontEdges!==undefined))||
-      !Number.isInteger(b.floors)||b.floors<1||b.floors>30||
+      !Number.isInteger(b.floors)||b.floors<1||b.floors>BUILDING_LIMITS.maxStoreys||
+      (b.windowlessShaft!==undefined&&(b.windowlessShaft!==true||b.floors!==1))||
       !Number.isFinite(b.baseY)||!Number.isFinite(b.height)||b.height<(lifted?BUILDING_LIMITS.minElevatedThicknessMeters:1.8)||
       !Number.isFinite(b.roofHeight)||b.roofHeight<0||b.roofHeight>30||
       b.height+b.roofHeight+offset>BUILDING_LIMITS.maxBuildingHeightMeters+1e-8||

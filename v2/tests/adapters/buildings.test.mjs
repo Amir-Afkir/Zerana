@@ -716,7 +716,7 @@ test('detailed and simplified storefronts share their sill and door lintel', () 
   const base = front.find(i=>Math.abs(position.getZ(i))<.001 && buildingGrid.getZ(i)>0 && buildingGrid.getY(i)===0 &&
     Math.abs(position.getY(i)-building.baseY)<.001);
   assert.notEqual(base,undefined);
-  assert.equal(buildingGrid.getY(base+1),256);
+  assert.equal(buildingGrid.getY(base+1),64);
   const storey = position.getY(base+1)-position.getY(base);
   const windowYs = front.filter(i=>Math.abs(position.getZ(i)-.161)<.0001).map(i=>position.getY(i));
   assert.ok(windowYs.length>0);
@@ -925,6 +925,32 @@ test('upper floors keep windows after the geometric opening budget runs out', ()
   assert.ok(handle.stats.detailedBays<=120);
   assert.ok(handle.geometry.boundingBox.min.z<-.66);
   view.remove(handle);
+});
+
+test('high-rise panels retain the row count and reveal windows over the adjoining building',()=>{
+  const {heightMeters,levels}=normalizeBuildingProperties({height:420,'building:levels':120});
+  assert.deepEqual([heightMeters,levels],[420,120]);
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const tower={id:'tower',sourceKey:'fixture',outer:[[0,0,0],[64,0,0],[64,0,54],[0,0,54]],holes:[],
+    baseY:0,height:heightMeters,roofHeight:0,floors:levels,kind:'commercial',typology:'office',use:'commercial',
+    groundFloorUse:'office',wallMaterial:'concrete',roofStyle:'flat',profile:'modern',wallColor:0xc2bdb2,
+    roofColor:0x626669,trimColor:0xd9d3ca,entryEdge:1,partyWallEdges:[0],partyWallHeights:[[0,12.4]]};
+  const staged=view.stage(cell,{terrainSourceId:'fixture',buildings:[tower]});
+  const {position,normal,buildingGrid}=staged.geometry.attributes;
+  const marks=Array.from(buildingGrid.array.keys()).filter(i=>i%3===0&&buildingGrid.array[i+2]>0).map(i=>i/3);
+  const behind=marks.filter(i=>Math.abs(position.getZ(i))<.001&&Math.abs(normal.getZ(i))>.99);
+  assert.equal(staged.geometry.boundingBox.max.y,420);
+  assert.ok(staged.stats.detailedBays<=120);
+  assert.equal(staged.doors.length,1);
+  assert.ok(behind.length>0&&behind.every(i=>position.getY(i)>=12.4));
+  assert.ok(behind.some(i=>position.getY(i)===420&&buildingGrid.getY(i)>100*64));
+  assert.ok(behind.some(i=>buildingGrid.getX(i)>10*256));
+  const podium=view.stage(cell,{terrainSourceId:'fixture',buildings:[{...tower,height:32,floors:10,partyWallHeights:undefined}]});
+  assert.deepEqual(staged.doors[0].hinge,podium.doors[0].hinge);
+  assert.equal(staged.doors[0].width,podium.doors[0].width);
+  view.remove(podium);
+  view.remove(staged);
 });
 
 test('regional facades vary by stable building ID while dense streets keep the mapped entrance', () => {

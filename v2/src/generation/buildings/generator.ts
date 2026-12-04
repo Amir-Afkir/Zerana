@@ -13,7 +13,8 @@ import type { HydroFootprint } from '../hydro/conditioned-elevation.js';
 import type { TerrainHeightSource } from '../terrain/elevation-source.js';
 import { sampleTerrainPoint, terrainSegmentParameters } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
-import { BUILDING_LIMITS as L, BUILDING_VERSION, buildingPacketBytes, buildingSeed } from './model.js';
+import { BUILDING_LIMITS as L, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
+  buildingPacketBytes, buildingSeed, isHighRise } from './model.js';
 import type { BuildingFootprint, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle } from './model.js';
 import { compactRoofAxis, pitchedRoofFrame } from './roof.js';
@@ -348,7 +349,14 @@ function floorCount(footprint: BuildingFootprint, seed: number): number {
   const domestic = footprint.typology === 'house' || footprint.typology === 'terraced';
   if (footprint.heightMeters === null) return domestic ? 1 + seed % 2 : 1 + seed % 3;
   const envelope=footprint.heightMeters-(footprint.minHeightMeters??0);
-  return Math.max(1,Math.min(domestic ? 3 : 30,Math.round(envelope / 3.2)));
+  return Math.max(1,Math.min(domestic ? 3 : L.maxStoreys,Math.round(envelope / 3.2)));
+}
+
+function slenderShaft(outline: readonly BuildingVertex[], shortSpan: number, height: number) {
+  if (shortSpan>12 || height<36) return false;
+  const x=outline.map(p=>p[0]), z=outline.map(p=>p[2]);
+  const span=Math.max(Math.max(...x)-Math.min(...x),Math.max(...z)-Math.min(...z));
+  return span<=12 && height>=8*span;
 }
 
 function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVertex[])[],
@@ -363,7 +371,7 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
     : profile==='japanese' ? (seed%3===0?'gable':'hip')
     : profile === 'coastal' ? (seed % 5 ? 'terrace' : 'hip') : (seed % 4 ? 'gable' : 'hip');
   const lift=footprint.minHeightMeters;
-  const requested = footprint.roofHint ?? (lift===undefined?fallback:'flat');
+  const requested = footprint.roofHint ?? (lift===undefined&&height<HIGH_RISE_MIN_HEIGHT_METERS?fallback:'flat');
   const requiresFrame = requested === 'gable' || requested === 'hip' || requested === 'pyramid' || requested === 'mansard';
   const surveyedPitch=footprint.roofSurveyed && footprint.roofDirectionDegrees!==undefined && (requested==='gable'||requested==='hip');
   const fittedPitch=requested==='gable'||requested==='hip' ? fitted : null;
@@ -409,11 +417,12 @@ function districtRoof(footprint: BuildingFootprint, local: readonly (readonly Bu
     ...(direction===undefined ? {} : {roofDirectionDegrees:direction})};
 }
 
-interface NearbyBuilding { readonly id:string; readonly outer:readonly BuildingPoint[]; readonly holes:BuildingFootprint['holes']; readonly box:Bounds }
+interface NearbyBuilding { readonly id:string; readonly footprint:BuildingFootprint; readonly outer:readonly BuildingPoint[];
+  readonly holes:BuildingFootprint['holes']; readonly box:Bounds }
 
 function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[], m: BuildingPoint,
   neighbours:readonly NearbyBuilding[], groundFloor:GroundFloorUse, pedestrianAreas:readonly PedestrianArea[],
-  footprint:BuildingFootprint, garageEligible:boolean) {
+  footprint:BuildingFootprint, garageEligible:boolean, partyWallHeight?: (neighbours:readonly NearbyBuilding[])=>number) {
   const origin = outer[0]!;
   const winding = Math.sign(outer.reduce((sum,a,i) => {
     const b = outer[(i + 1) % outer.length]!;
@@ -423,6 +432,7 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
   let bestMidpoint: BuildingPoint = [Infinity,Infinity];
   const streetEdges:number[]=[];
   const partyWallEdges:number[]=[];
+  const partyWallHeights: [number,number][]=[];
   const garageCandidates:{edge:number; fraction:number; length:number; cost:number}[]=[];
   const inferredGarage=garageEligible&&buildingSeed(`${footprint.id}/garage`)%5===0;
   const loading=groundFloor==='loading'||groundFloor==='service';
@@ -434,8 +444,15 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     const tx=dx/length, tz=dz/length, nx=winding*tz, nz=-winding*tx;
     const sample=(fraction:number,depth:number):BuildingPoint=>[
       a[0]+(b[0]-a[0])*fraction+nx*depth/m[0],a[1]+(b[1]-a[1])*fraction+nz*depth/m[1]];
-    const blocked=(point:BuildingPoint)=>neighbours.some(n=>inRing(point,n.outer)&&!n.holes.some(hole=>inRing(point,hole)));
-    if([.2,.5,.8].filter(f=>blocked(sample(f,.27))).length>=2){partyWallEdges.push(i);continue;}
+    const occupies=(n:NearbyBuilding,point:BuildingPoint)=>inRing(point,n.outer)&&!n.holes.some(hole=>inRing(point,hole));
+    const blocked=(point:BuildingPoint)=>neighbours.some(n=>occupies(n,point));
+    const stations=[.2,.5,.8].map(f=>sample(f,.27));
+    if(stations.filter(blocked).length>=2){
+      partyWallEdges.push(i);
+      const height=partyWallHeight?.(neighbours.filter(n=>stations.some(p=>occupies(n,p))));
+      if (height!==undefined&&Number.isFinite(height)&&height>0) partyWallHeights.push([i,height]);
+      continue;
+    }
     // Keep an approach clear on both sides of the leaf and check that a car can fit inside.
     const offerGarage=(fraction:number,cost:number)=>{
       if(length<3.6||fraction*length<1.6||(1-fraction)*length<1.6)return;
@@ -512,14 +529,15 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     candidate.cost<15 || [1,outer.length-1].includes(Math.abs(candidate.edge-entryEdge)))
     .sort((a,b)=>a.cost-b.cost||a.edge-b.edge||a.fraction-b.fraction)[0];
   return {entryEdge,...(entryFraction === undefined ? {} : {entryFraction}),...(sides.length ? {shopFrontEdges:sides} : {}),
-    ...(partyWallEdges.length ? {partyWallEdges} : {}),...(garage ? {garageAccess:{edge:garage.edge,fraction:garage.fraction}} : {})};
+    ...(partyWallEdges.length ? {partyWallEdges} : {}),...(partyWallHeights.length ? {partyWallHeights} : {}),
+    ...(garage ? {garageAccess:{edge:garage.edge,fraction:garage.fraction}} : {})};
 }
 
 function makeBuilding(
   footprint: BuildingFootprint, rings: readonly (readonly BuildingPoint[])[],
   terrain: TerrainCellPacket, elevation: TerrainHeightSource | undefined,
   owner: BuildingPoint, m: BuildingPoint, roads: readonly RoadLine[], neighbours:readonly NearbyBuilding[], pedestrianAreas:readonly PedestrianArea[],
-  gradeFor: ReturnType<typeof buildingGradeSampler>,
+  gradeFor: ReturnType<typeof buildingGradeSampler>, measuredNeighbourTop: (neighbour:NearbyBuilding)=>number,
 ): GeneratedBuilding | null {
   const local: BuildingVertex[][] = [];
   let high=-Infinity, low=Infinity;
@@ -542,11 +560,17 @@ function makeBuilding(
   const plan=bounds(rings[0]!);
   const shortSpan=Math.min((plan.east-plan.west)*m[0],(plan.south-plan.north)*m[1]);
   const style=buildingVisualStyle(footprint,owner,local,high,low,shortSpan,reference);
+  const baseY=grade+.03+(lift??0);
+  const partialPartyWall=isHighRise({...style,...(lift===undefined?{}:{minHeightMeters:lift})}) ?
+    (blocked:readonly NearbyBuilding[])=>{
+      const height=Math.max(...blocked.map(measuredNeighbourTop))-baseY+.35;
+      return height<style.height ? height : Infinity;
+    } : undefined;
   const access=chooseEntry(rings[0]!,roads,m,lift===undefined?neighbours:[],lift===undefined?style.groundFloorUse:'unknown',pedestrianAreas,footprint,
     lift===undefined&&style.kind==='residential'&&style.groundFloorUse==='residential'&&
-    ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length);
+    ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length,partialPartyWall);
   return {
-    id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY:grade+.03+(lift??0),
+    id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY,
     ...style,
     ...(lift===undefined?{}:{minHeightMeters:lift}),
     ...(footprint.parentFeatureId===undefined?{}:{parentFeatureId:footprint.parentFeatureId}),
@@ -560,9 +584,11 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   local: readonly (readonly BuildingVertex[])[], high: number, low: number, shortSpan: number, reference=high) {
   const seed=buildingSeed(`${BUILDING_VERSION}/${footprint.id}`);
   const profile=skin(footprint,owner,seed), colors=palette[profile];
-  const floors=floorCount(footprint,seed);
-  const heightAuthority=footprint.heightMeters!==null?'mapped':footprint.levels!==null&&!footprint.sourceKey.startsWith('zerana-synthetic-district/')?'levels':'estimated';
   const lift=footprint.minHeightMeters??0;
+  const windowlessShaft=lift>=HIGH_RISE_MIN_HEIGHT_METERS&&footprint.levels===null&&footprint.heightMeters!==null&&
+    slenderShaft(local[0]!,shortSpan,footprint.heightMeters-lift);
+  const floors=windowlessShaft?1:floorCount(footprint,seed);
+  const heightAuthority=footprint.heightMeters!==null?'mapped':footprint.levels!==null&&!footprint.sourceKey.startsWith('zerana-synthetic-district/')?'levels':'estimated';
   // Keep the existing threshold on a ground volume. Only its tagged top
   // shares the higher overlying volume's datum.
   const sharedTop=lift===0&&footprint.heightMeters!==null&&footprint.heightReference!=='eave'&&!footprint.roofSurveyed&&
@@ -595,15 +621,17 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     else if(wallStructure==='concrete')regionalFinish=use==='residential'?'plaster':'concrete';
     else regionalFinish=wallStructure;
   }
-  const wallMaterial=footprint.wallMaterial??regionalFinish??(profile==='masonry'&&!limewash?'stone':profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
+  const wallMaterial=footprint.wallMaterial??regionalFinish??(windowlessShaft?'metal':profile==='masonry'&&!limewash?'stone':
+    profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
   const roofMaterial=footprint.roofMaterial??(buildingRoof.roofStyle==='flat'||buildingRoof.roofStyle==='terrace'?'gravel':
     buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||buildingRoof!==baselineRoof&&(seed>>>11)%5===0?'slate':
       profile==='japanese'&&seed%3===0?'metal':'tile');
-  const wallColors=footprint.wallMaterial||regionalFinish ? wallsByMaterial[wallMaterial]??colors.walls : limewash ? palette.loire.walls : colors.walls;
+  const wallColors=footprint.wallMaterial||regionalFinish||windowlessShaft ? wallsByMaterial[wallMaterial]??colors.walls :
+    limewash ? palette.loire.walls : colors.walls;
   const roofColors=footprint.roofMaterial || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
     ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;
   return {
-    ...buildingRoof, floors,
+    ...buildingRoof, floors,...(windowlessShaft?{windowlessShaft:true as const}:{}),
     kind:footprint.kind, use, typology, groundFloorUse, roofMaterial, wallMaterial, profile, heightAuthority,
     wallMaterialAuthority:footprint.wallMaterial ? 'tagged' : 'estimated',
     roofMaterialAuthority:footprint.roofMaterial ? 'tagged' : 'estimated',
@@ -625,6 +653,20 @@ export function buildBuildingPacket(
   const n=2 ** terrain.id.level, centreU=(terrain.id.x+.5)/n, buildings: GeneratedBuilding[]=[];
   const roads=roadContext(context.roadGraph,terrain), seen=new Set<string>();
   const gradeFor=buildingGradeSampler(([u,v])=>localGround([unwrap(u,centreU),v],terrain,elevation,true)[1]);
+  const neighbourTops=new Map<NearbyBuilding,number>();
+  const measuredNeighbourTop=(neighbour:NearbyBuilding):number=>{
+    const {footprint,outer}=neighbour;
+    if (footprint.heightMeters===null) return Infinity;
+    if (!neighbourTops.has(neighbour)) {
+      try {
+        const ground=Math.max(...outer.map(p=>localGround(p,terrain,elevation,true)[1]));
+        const grade=Math.max(ground,gradeFor(footprint,ground));
+        const roof=footprint.heightReference==='eave' ? footprint.roofHeightMeters??3 : 0;
+        neighbourTops.set(neighbour,grade+footprint.heightMeters+roof+.03);
+      } catch { neighbourTops.set(neighbour,Infinity); }
+    }
+    return neighbourTops.get(neighbour)!;
+  };
   const neighbours:NearbyBuilding[]=[];
   const candidates: {footprint: BuildingFootprint; outer: readonly BuildingPoint[]; holes: BuildingFootprint['holes']; box: Bounds; owner: BuildingPoint}[]=[];
   for (const footprint of footprints) {
@@ -637,7 +679,7 @@ export function buildBuildingPacket(
     const box=bounds(outer), owner=centre(box);
     const holes=footprint.holes.map(r=>r.map(([u,v]):BuildingPoint=>[unwrap(u,centreU),v]));
     if (!footprint.sourceKey.startsWith('zerana-synthetic') && landmarkConflict(footprint,outer,holes,box,owner)) continue;
-    if (footprint.minHeightMeters===undefined) neighbours.push({id:footprint.id,outer,box,holes});
+    if (footprint.minHeightMeters===undefined) neighbours.push({id:footprint.id,footprint,outer,box,holes});
     const x=Math.floor(wrap(owner[0])*n), y=Math.floor(owner[1]*n);
     if (x===terrain.id.x&&y===terrain.id.y) candidates.push({footprint,outer,holes,box,owner});
   }
@@ -662,7 +704,7 @@ export function buildBuildingPacket(
     const clearance=footprint.kind==='residential' ? 3.2 : .3;
     const touch={west:box.west-clearance/m[0],east:box.east+clearance/m[0],north:box.north-clearance/m[1],south:box.south+clearance/m[1]};
     const adjacent=neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch));
-    const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,context.pedestrianAreas??[],gradeFor);
+    const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,context.pedestrianAreas??[],gradeFor,measuredNeighbourTop);
     if (!result) continue;
     buildings.push(result); points+=total;
     if (buildingPacketBytes({schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings})>L.maxCellBytes) {

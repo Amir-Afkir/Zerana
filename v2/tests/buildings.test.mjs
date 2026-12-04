@@ -318,6 +318,26 @@ test('an inferred roof reserves measured floors inside the mapped total height',
   assert.equal(facadeLevels(surveyed,surveyed.height,'residential').rows,1);
 });
 
+test('measured tower and mast heights survive decoding, with a shorter measured party wall',()=>{
+  const cell=scheme.getCellAt(geo(0,0),19), t=terrain(cell), n=2**cell.level;
+  const ring=(w,y,e,s)=>rect((cell.x+w)/n,(cell.y+y)/n,(cell.x+e)/n,(cell.y+s)/n);
+  const shell=(id,outer,heightMeters)=>({id,sourceKey:'vector',outer,holes:[],heightMeters,levels:null,kind:'commercial',typology:'office'});
+  const tower=shell('tower',ring(.1,.1,.48,.5),330);
+  const side=shell('abutment',ring(.48,.1,.75,.5),10);
+  const mast={...shell('mast',ring(.22,.22,.29,.29),443.2),minHeightMeters:330};
+  const packet=buildBuildingPacket(t,[tower,side,mast],source);
+  validateBuildingPacket(packet,t);
+  const body=packet.buildings.find(b=>b.id==='tower'), upper=packet.buildings.find(b=>b.id==='mast');
+  assert.equal(body.height,330);
+  assert.equal(body.floors,103);
+  assert.deepEqual(body.partyWallEdges,[1]);
+  assert.equal(body.partyWallHeights[0][0],1);
+  assert.ok(Math.abs(body.partyWallHeights[0][1]-10.35)<.01);
+  assert.equal(upper.minHeightMeters+upper.height+upper.roofHeight,443.2);
+  assert.equal(upper.windowlessShaft,true);
+  assert.equal(upper.floors,1);
+});
+
 test('a compact mapped outline with extra nodes can carry a ridge, while a deep wing stays ambiguous',()=>{
   const detailed=[[0,0,0],[6,0,0],[12,0,0],[12,0,7],[10,0,8],[0,0,8]];
   const layout=compactRoofAxis(detailed);

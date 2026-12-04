@@ -10,7 +10,7 @@ import { setWaterLighting, waterLightingUniforms, waterMaterial, waterOptics } f
 import { bankWeathering } from './bank-weathering.mjs';
 import { CANOPY_CARD_BYTES,CANOPY_INSTANCE_BYTES,distantCanopyMesh } from './distant-canopy.mjs';
 import { CANOPY_STRIDE } from '../hydro/canopy-preview.mjs';
-import { BAY_SCALE, GROUND_SCALE, ROW_SCALE, STYLE_SCALE } from '../buildings/scenery-grid.mjs';
+import { BAY_SCALE, GROUND_SCALE, ROW_ORIGIN, ROW_SCALE, STYLE_SCALE } from '../buildings/scenery-grid.mjs';
 
 const MAX_MASK_SIDE = 256;
 const MAX_DETAILED_CELLS = 25;
@@ -106,7 +106,7 @@ function addWaterReflection(shader, water, weight) {
 
 function maskMaterial(material, coverage, facades = false, water, quayElevation) {
   material.customProgramCacheKey = () => water ? `scenery-water-cover/${Number(!!water.sky)}` :
-    facades ? 'scenery-window-grid-v2' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
+    facades ? 'scenery-window-grid-v3' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
     shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
@@ -117,7 +117,7 @@ function maskMaterial(material, coverage, facades = false, water, quayElevation)
     if(facades){
       shader.vertexShader='attribute vec3 sceneryFacade; varying vec4 vSceneryFacade;\n'+shader.vertexShader
         .replace('#include <begin_vertex>',`#include <begin_vertex>
-          vSceneryFacade=vec4(mod(sceneryFacade.x,${BAY_SCALE}.),sceneryFacade.y/${ROW_SCALE}.,
+          vSceneryFacade=vec4(mod(sceneryFacade.x,${BAY_SCALE}.),(sceneryFacade.y-${ROW_ORIGIN}.)/${ROW_SCALE}.,
             sceneryFacade.z,floor(sceneryFacade.x/${BAY_SCALE}.));`);
       shader.fragmentShader='varying vec4 vSceneryFacade;\n'+shader.fragmentShader
         .replace('#include <color_fragment>',`#include <color_fragment>
@@ -202,7 +202,7 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor) 
       normals.length !== positions.length || colors.length !== positions.length || uvs.length !== count * 2) return null;
   if (map && (kind !== 'cover' || !Number.isInteger(map.size) || map.size < 1 || map.size > 256 ||
     !(map.rgba instanceof Uint8Array) || map.rgba.length !== map.size ** 2 * 4)) return null;
-  if(facades && (kind!=='buildings' || !(facades instanceof Int16Array) || facades.length!==positions.length)) return null;
+  if(facades && (kind!=='buildings' || !(facades instanceof Uint16Array) || facades.length!==positions.length)) return null;
   if(quay && (kind!=='road' || !(quay instanceof Float32Array) || quay.length!==count*2)) return null;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));

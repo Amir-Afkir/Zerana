@@ -11,7 +11,7 @@ import { clipEnvironmentCell, environmentAt } from '../../src/generation/environ
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { surveyedStoneBankCover } from '../regional/assembly.mjs';
 import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
-import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
+import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
@@ -136,7 +136,7 @@ function layerBuilder(kind, withFacades = false, capacity = LAYER_VERTICES[kind]
   return { indices, room, vertex, face,
     finish: () => indices.length ? { kind, positions: Float32Array.from(positions), normals: Float32Array.from(normals),
       uvs: Float32Array.from(uvs), colors: Uint8Array.from(colors), indices: Uint16Array.from(indices),
-      ...(hasWindows && {facades: Int16Array.from(facades)}) } : null };
+      ...(hasWindows && {facades: Uint16Array.from(facades)}) } : null };
 }
 
 function clip(points, axis, boundary, keepBelow) {
@@ -483,7 +483,8 @@ function streetFacade(a,b,winding,roads,metric) {
 }
 
 function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null) {
-  const withFacades=district||!!streets;
+  const withFacades=district||!!streets||footprints.some(footprint=>
+    (footprint.heightMeters??(footprint.levels??0)*3.3+.5)>=HIGH_RISE_MIN_HEIGHT_METERS);
   const buildings = layerBuilder('buildings',withFacades), seen = new Set();
   const gradeFor=buildingGradeSampler(frame.gradeAt);
   let elevatedBuildings=0;
@@ -513,7 +514,9 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     if (soffit&&!buildings.room(pointCount*9+soffit.length)) continue;
     const style = buildingVisualStyle(footprint,frame.geographic(owner),ground,high,low,Math.min(width,depth),reference);
     const top = baseY + style.height, wallColor = colorsOf(style.wallColor);
-    const levels = facadeLevels(lift===undefined?style:{...style,minHeightMeters:lift},style.height,style.groundFloorUse);
+    const volume=lift===undefined?style:{...style,minHeightMeters:lift};
+    const levels = facadeLevels(volume,style.height,style.groundFloorUse);
+    const highRise=withFacades&&isHighRise(volume);
     const windowed=['residential','commercial','mixed','office'].includes(style.use)
       || style.use==='unknown'&&style.kind==='residential'&&style.floors>=2;
     const streetWindows=!!streets&&windowed;
@@ -530,7 +533,7 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       const middle = lift===undefined?frame.sample(interpolate(ring[i],ring[j],.5)):null;
       const base = lift===undefined?Math.min(a[1],b[1],middle?.[1]??a[1])-.3:baseY;
       const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/2.7));
-      const windows=district||index===0&&streetWindows&&streetFacade(ring[i],ring[j],winding,streets,frame.metric);
+      const windows=!style.windowlessShaft&&(district||index===0&&(highRise||streetWindows&&streetFacade(ring[i],ring[j],winding,streets,frame.metric)));
       const bottom=(base-baseY)*levels.rows/style.height;
       buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],top,b[2]],[a[0],top,a[2]]],
         [owner,owner,owner,owner],wallColor,false,windows?sceneryWindowGrid(bays,bottom,facadeType,levels,style.height):undefined);

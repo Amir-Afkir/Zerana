@@ -2,7 +2,7 @@ import { skySampling } from './day-sky.mjs';
 import { SCAN, scanUniforms, sampleScan, scanNormal } from './scanned-materials.mjs';
 import * as THREE from 'three';
 import earcut from 'earcut';
-import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildingSeed } from '../../src/generation/buildings/model.ts';
+import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildingSeed, isHighRise } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame, roofDownhill } from '../../src/generation/buildings/roof.ts';
 import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
 import { doorKey, entryRamp, facadeDoorBand, facadeLevels, facadeWindowBand, planInterior, portalDimensions, validDoorKey } from '../buildings/portal-plan.mjs';
@@ -14,6 +14,8 @@ const MAX_DETAILED_BAYS = 120;
 const MAX_SOFFIT_LEVEL_BAYS = 24;
 const SOFFIT_DETAIL_HEIGHT = 12;
 const MAX_BAYS_PER_EDGE = 10;
+const MAX_TOWER_BAYS_PER_EDGE = 127;
+const WINDOW_ROW_SCALE = 64;
 const MIN_EDGE_METERS = 0.15;
 const URBAN_WINDOW_GRID_OFFSET = 2;
 const WINDOW_RHYTHM_GRID_STRIDE = 4;
@@ -162,7 +164,7 @@ function meshData() {
         windowGrid.push(Math.round(256 * (along - left) / width), Math.round(256 * (y - low) / height), -256 * slot);
       } else {
         windowGrid.push(grid ? (grid.first + (i >= 2 ? grid.columns : 0)) * 256 : 0,
-          grid && (i === 1 || i === 2) ? grid.rows * 256 : 0,
+          grid && (i === 1 || i === 2) ? grid.rows * WINDOW_ROW_SCALE : 0,
           grid ? Math.round((grid.width + WINDOW_RHYTHM_GRID_STRIDE * grid.rhythm + WINDOW_PARITY_GRID_STRIDE * grid.parity
             + (grid.urban ? URBAN_WINDOW_GRID_OFFSET : 0)) * 256) : 0);
       }
@@ -703,13 +705,16 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
   const floorY = floor => floor === 0 ? baseY : floor === rows ? top : baseY + groundStorey + (floor-1)*upper;
   data.setFacade(edge,baseY);
   if (!raised) buildFoundation(data, edge, building, palette.foundation);
-  if(edge.partyWall){
+  if(building.windowlessShaft||edge.partyWall&&edge.partyWallHeight===undefined){
     wall(data,edge,0,edge.length,baseY,top,palette.wall,0,palette.wallFinish);
     return 0;
   }
   const regionalSpacing = style !== FACADE_STYLES.house ? 1 : profile === 'japanese' ? .82 : profile === 'maghreb' ? 1.14 : 1;
   const spacing = style.bay * regionalSpacing * (composition?.bay ?? 1);
-  let bays = Math.max(1, Math.min(MAX_BAYS_PER_EDGE, Math.round(edge.length / spacing)));
+  const desiredBays=Math.round(edge.length/spacing);
+  // Keep the lobby and its entrance on the ground-floor bay grid. Wide
+  // towers can then carry narrower, human scale windows above the podium.
+  let bays = Math.max(1,Math.min(MAX_BAYS_PER_EDGE,desiredBays));
   if (edge.isEntrance && building.venue === 'town-hall' && bays%2 === 0) bays--;
   if(edge.garageFraction!==undefined&&roomHeight>=2.40){
     const fraction=edge.garageFraction;
@@ -724,6 +729,8 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     }
   }
   const bayWidth = edge.length / bays;
+  const upperBays=palette.highRise ? Math.max(bays,Math.min(MAX_TOWER_BAYS_PER_EDGE,desiredBays)) : bays;
+  const upperBayWidth=edge.length/upperBays;
   const use = groundFloorUse(building);
   const shop = use === 'retail' && (edge.isEntrance || edge.shopFront);
   const domestic = style === FACADE_STYLES.house;
@@ -736,32 +743,45 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     tall:!shop && (style === FACADE_STYLES.industrial || style === FACADE_STYLES.service ||
       rows === 1 && (style === FACADE_STYLES.religious || style === FACADE_STYLES.recreation)),
   };
-  const regularWidth = Math.min(bayWidth*style.width*(composition?.width ?? 1)*(side ? .75 : rear ? .91 : 1),
-    bayWidth-.28,domestic ? 1.55 : 3.5);
-  const groundWidth = shop ? Math.min(bayWidth*.85,bayWidth-.28,3.5) : regularWidth;
+  const regularWidth = width=>Math.min(width*style.width*(composition?.width ?? 1)*(side ? .75 : rear ? .91 : 1),
+    width-.28,domestic ? 1.55 : 3.5);
+  const groundWidth = shop ? Math.min(bayWidth*.85,bayWidth-.28,3.5) : regularWidth(bayWidth);
+  const upperWidth=regularWidth(upperBayWidth);
   const groundBand = facadeWindowBand(groundStorey,raised?windowStyle:{...windowStyle,roomHeight,use,shop});
   const upperBand = rows > 1 ? facadeWindowBand(upper,windowStyle) : null;
   const groundWindows = groundBand && groundWidth >= .42 ? {...groundBand,width:groundWidth,parity:shop ? 0 : parity} : null;
-  const upperWindows = upperBand && regularWidth >= .42 ? {...upperBand,width:regularWidth,parity} : null;
-  const canDetail = edge.exterior && groundStorey > 1.55 && (bayWidth > 1.08 || (data.doors && edge.isEntrance && bayWidth >= .97));
-  const detailRows = canDetail ? Math.min(rows, Math.floor(remainingBays / bays)) : 0;
+  const upperWindows = upperBand && upperWidth >= .42 ? {...upperBand,width:upperWidth,parity} : null;
+  const canDetail = edge.exterior && !edge.partyWall && groundStorey > 1.55 && (bayWidth > 1.08 || (data.doors && edge.isEntrance && bayWidth >= .97));
+  const detailRows = canDetail&&remainingBays>=bays
+    ? Math.min(rows,1+Math.floor((remainingBays-bays)/upperBays)) : 0;
   for (let floor = 0; floor < detailRows; floor++) {
-    rowFacade(data, edge, floorY(floor), floorY(floor+1), bays, palette, building, floor+Number(raised), style,roomHeight,
+    rowFacade(data, edge, floorY(floor), floorY(floor+1), floor === 0 ? bays : upperBays, palette, building, floor+Number(raised), style,roomHeight,
       floor === 0 ? groundWindows : upperWindows);
   }
   const groundFloorTop = floorY(1);
-  const panel = (bottom, ceiling, count, color, finish, windows, rhythm, first = 0, last = bays) => {
+  const rhythm = composition?.rhythm ?? 0;
+  const groundLayout={width:bayWidth,bays,windows:groundWindows,rhythm:shop?0:rhythm,
+    color:raised?palette.wall:palette.groundFloor,finish:raised?palette.wallFinish:palette.groundFinish};
+  const upperLayout={width:upperBayWidth,bays:upperBays,windows:upperWindows,rhythm,color:palette.wall,finish:palette.wallFinish};
+  const panel = (bottom, ceiling, count, layout, first = 0, last = layout.bays) => {
     if (count <= 0 || first >= last) return;
+    const {width,windows,color,finish,rhythm}=layout;
     const storey = (ceiling-bottom)/count;
-    const grid = windows && (edge.exterior || palette.urbanModules) && bayWidth > 1.08
-      ? { first, columns:last-first, rows:count, width:windows.width/bayWidth, urban:palette.urbanModules, rhythm, parity:windows.parity,
+    const grid = windows && (edge.exterior || palette.urbanModules) && width > 1.08
+      ? { first, columns:last-first, rows:count, width:windows.width/width, urban:palette.urbanModules, rhythm, parity:windows.parity,
         bottom:Math.round(65535*windows.bottom/storey), top:Math.round(65535*windows.top/storey) } : undefined;
-    const start = first * bayWidth, end = last * bayWidth;
+    const start = first * width, end = last * width;
     data.polygon([wallPoint(edge,start,bottom),wallPoint(edge,start,ceiling),wallPoint(edge,end,ceiling),
       wallPoint(edge,end,bottom)],color,finish,false,grid);
   };
-  const rhythm = composition?.rhythm ?? 0;
-  const groundRhythm = shop ? 0 : rhythm;
+  if (edge.partyWall) {
+    const row=rows>1 ? Math.min(rows,1+Math.max(0,Math.ceil((edge.partyWallHeight-groundStorey)/upper))) : 1;
+    const exposed=floorY(row);
+    wall(data,edge,0,edge.length,baseY,exposed,palette.wall,0,palette.wallFinish);
+    panel(exposed,top,rows-row,upperLayout);
+    if (row<rows) wall(data,edge,0,edge.length,top-.12,top,palette.cornice,.046);
+    return 0;
+  }
   let partialBays = 0;
   if (!detailRows) {
     // A dense cell can still model its mapped entrance without stretching the
@@ -774,8 +794,7 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     const start = Math.max(0, Math.min(bays-partialBays, entry-Math.floor(partialBays/2)));
     const drawn=new Set(Array.from({length:partialBays},(_,i)=>start+i));
     if(edge.garageBay!==undefined)drawn.add(edge.garageBay);
-    const groundPanel=(from,to)=>panel(baseY,groundFloorTop,1,raised?palette.wall:palette.groundFloor,
-      raised?palette.wallFinish:palette.groundFinish,groundWindows,groundRhythm,from,to);
+    const groundPanel=(from,to)=>panel(baseY,groundFloorTop,1,groundLayout,from,to);
     let cursor=0;
     for(const bay of [...drawn].sort((a,b)=>a-b)){
       groundPanel(cursor,bay);
@@ -786,7 +805,7 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     partialBays=drawn.size;
   }
   const first=Math.max(1,detailRows);
-  panel(floorY(first),top,rows-first,palette.wall,palette.wallFinish,upperWindows,rhythm);
+  panel(floorY(first),top,rows-first,upperLayout);
   if (!raised && rows > 1 && profile !== 'modern' && !palette.urbanModules) {
     wall(data, edge, 0, edge.length, groundFloorTop - Math.min(0.10, groundStorey * 0.06), groundFloorTop, palette.trim, 0.028);
   }
@@ -796,7 +815,7 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
   } else {
     wall(data, edge, 0, edge.length, top - bandHeight, top, palette.cornice, 0.046);
   }
-  return detailRows * bays + partialBays;
+  return detailRows ? bays+(detailRows-1)*upperBays : partialBays;
 }
 
 function elevated(point, y) { return [point[0], y, point[2]]; }
@@ -999,7 +1018,7 @@ function validBuilding(building) {
   const { outer, holes, baseY, height, floors, roofHeight } = building;
   const minHeight=building.minHeightMeters===undefined?1:BUILDING_LIMITS.minElevatedThicknessMeters;
   if (![baseY, height, roofHeight].every(Number.isFinite) || height < minHeight || roofHeight < 0 ||
-      !Number.isInteger(floors) || !Array.isArray(outer) || !Array.isArray(holes)) return false;
+      !Number.isInteger(floors) || floors<1 || floors>BUILDING_LIMITS.maxStoreys || !Array.isArray(outer) || !Array.isArray(holes)) return false;
   return [outer, ...holes].every(ring => Array.isArray(ring) && ring.length >= 3 &&
     ring.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)) && Math.abs(area(ring)) > 0.15);
 }
@@ -1054,6 +1073,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     const seed = buildingSeed(building.id);
     const style = facadeStyle(building);
     const composition = facadeComposition(building, style, seed, showUses);
+    const highRise=isHighRise(building);
     const traditionalWindow=building.constructionYear===undefined
       ? building.profile==='loire'&&building.wallMaterial==='stone' : building.constructionYear<1948;
     const wallTint = showUses ? BUILDING_USE_COLORS[building.use ?? building.kind] : building.wallColor;
@@ -1062,7 +1082,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
       (['flat','terrace'].includes(building.roofStyle) ? FINISH.gravel : FINISH.tile);
     const shopColors=REGIONAL_SHOP_ACCENTS[building.profile]??SHOP_ACCENTS;
     const palette = {
-      seed, composition, levels, wall: fadedColor(wallTint), groundFloor: fadedColor(wallTint,composition?.balconette ? .76 : .83),
+      seed, composition, levels, highRise, wall: fadedColor(wallTint), groundFloor: fadedColor(wallTint,composition?.balconette ? .76 : .83),
       wallFinish, roofFinish, groundFinish: wallFinish === FINISH.glass ? FINISH.concrete : wallFinish,
       foundation: fadedColor(wallTint,0.52),
       trim: fadedColor(building.trimColor, 0.89), cornice: fadedColor(building.trimColor, 0.76),
@@ -1079,7 +1099,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
         ['stone','plaster','brick'].includes(building.wallMaterial) ? fadedColor(0xe4d9c2,.88):null,
       windowJoinery:{traditional:traditionalWindow,color:fadedColor(traditionalWindow
         ? [0xd6cdb9,0xc8d1c6,0xc4c3b9][seed%3] : [0xcdd1ca,0xd5d4cb,0x646862][seed%3])},
-      swingShutters: !showUses && building.kind==='residential' && (composition?.shutters ?? seed%3!==0) && !['modern','japanese','maghreb','makkah'].includes(building.profile)
+      swingShutters: !showUses && !highRise && building.kind==='residential' && (composition?.shutters ?? seed%3!==0) && !['modern','japanese','maghreb','makkah'].includes(building.profile)
         ? fadedColor([0x74867a,0x688090,0x80584c,0xb3ac97][(seed>>>4)%4]) : null,
     };
     if (useModules && usesUrbanModules(building)) Object.assign(palette, {
@@ -1093,10 +1113,12 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     const facadeEdges = perimeterEdges(building.outer, true, building.entryEdge, building.entryFraction, building.shopFrontEdges);
     const front = facadeEdges.find(edge=>edge.isEntrance);
     const partyWalls = new Set(building.partyWallEdges);
+    const partyHeights = building.partyWallHeights ? new Map(building.partyWallHeights) : null;
     for(const edge of facadeEdges){
       const alignment=front ? edge.dx*front.dx+edge.dz*front.dz : 1;
       edge.face=edge.shopFront||edge.isEntrance||alignment>.72 ? 'front' : alignment<-.72 ? 'rear' : 'side';
       edge.partyWall=partyWalls.has(edge.index);
+      if (edge.partyWall) edge.partyWallHeight=partyHeights?.get(edge.index);
       if (raised) edge.isEntrance=edge.shopFront=false;
       if(!edge.partyWall&&building.garageAccess?.edge===edge.index){
         const {fraction}=building.garageAccess;
@@ -1220,7 +1242,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v16/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v17/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
@@ -1244,6 +1266,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       vBuildingMetricUv = buildingMetricUv;
       vBuildingFinish = buildingFinish;
       vBuildingGrid = buildingGrid / 256.;
+      if (buildingGrid.z >= 0.) vBuildingGrid.y = buildingGrid.y / ${WINDOW_ROW_SCALE}.;
       vBuildingWindowBand = buildingWindowBand;
       vBuildingGroundHeights = buildingGroundHeights;
     `);

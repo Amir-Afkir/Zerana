@@ -8,7 +8,7 @@ import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { DISTRICT_SCENERY_LEVEL } from '../../src/generation/buildings/synthetic.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
-import { BAY_SCALE, GROUND_SCALE, STYLE_SCALE } from '../../demo/buildings/scenery-grid.mjs';
+import { BAY_SCALE, GROUND_SCALE, ROW_ORIGIN, ROW_SCALE, STYLE_SCALE, sceneryWindowGrid } from '../../demo/buildings/scenery-grid.mjs';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 import { CANOPY_STRIDE, SECTOR_CANOPY_LIMIT } from '../../demo/hydro/canopy-preview.mjs';
@@ -270,7 +270,7 @@ test('district horizon continues the ground, roads and settled vegetation betwee
     }
     const walls=sector.layers.find(layer=>layer.kind==='buildings');
     assert.equal(walls.facades.length,walls.positions.length);
-    assert.ok(walls.facades instanceof Int16Array);
+    assert.ok(walls.facades instanceof Uint16Array);
     assert.ok(walls.facades.some((enabled,i)=>i%3===2&&Math.floor(enabled/STYLE_SCALE)===1));
     assert.ok(sceneryTransfer([sector]).reduce((total,buffer)=>total+buffer.byteLength,0)<700*1024);
   }
@@ -315,7 +315,7 @@ test('distant houses inherit the resolved storeys on the wall facing a mapped st
     const first=(walls.facades[i+2]%STYLE_SCALE)/GROUND_SCALE*house.heightMeters/levels.rows;
     assert.ok(Math.abs(first-levels.first)<.001);
   }
-  assert.ok(walls.facades.some((value,i)=>i%3===1&&value<0),'foundations stay below the window grid');
+  assert.ok(painted.some(i=>walls.facades[i+1]<ROW_ORIGIN),'foundations stay below the window grid');
   const restricted=roadTile([{attributes:{...ground,access:'restricted'},lines:[line]}],[house]);
   const [plain]=buildSceneryPreview({tiles:[restricted],relief,revision:'fixture'});
   assert.equal(plain.layers.find(layer=>layer.kind==='buildings').facades,undefined);
@@ -333,4 +333,18 @@ test('distant raised volumes retain both mapped elevations and a downward-facing
   assert.ok(Math.abs(Math.min(...elevations(raised))-(top-7))<.0001);
   assert.equal(raised.elevatedBuildings,1);
   assert.ok(raised.normals.some((v,i)=>i%3===1&&v<-.99));
+});
+
+test('a skyline tower retains its rows on every open side without increasing the vertex stride',()=>{
+  const tower={id:'tower',sourceKey:'fixture',outer:rectangle(.44,.44,.49,.5).map(ll),holes:[],
+    heightMeters:420,levels:120,kind:'commercial',typology:'office'};
+  const [sector]=buildSceneryPreview({tiles:[roadTile([],[tower])],relief,revision:'fixture'});
+  const layer=sector.layers.find(item=>item.kind==='buildings');
+  const walls=Array.from(layer.facades.keys()).filter(i=>i%3===0&&layer.facades[i+2]>0);
+  assert.equal(walls.length,16);
+  assert.equal(layer.facades.byteLength,layer.positions.length/3*6);
+  assert.ok(walls.every(i=>Math.floor(layer.facades[i]/BAY_SCALE)===120));
+  assert.ok(walls.some(i=>(layer.facades[i+1]-ROW_ORIGIN)/ROW_SCALE===120));
+  const full=sceneryWindowGrid(102,-13,4,{rows:480,first:2.4},1024).flat();
+  assert.deepEqual(Array.from(Uint16Array.from(full)),full);
 });
