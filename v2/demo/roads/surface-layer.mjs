@@ -4,7 +4,7 @@ import { RoadSurfaceView } from '../render/road-surface-view.mjs';
 import { ROAD_SURFACE_LIMITS, validateRoadSurface, roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { packetBytes } from '../streaming/packet.mjs';
 import { buildingPacketBytes, validateBuildingPacket } from '../../src/generation/buildings/model.ts';
-import { TriangleIndex } from '../../src/physics/geometry.ts';
+import { colliderArrays, TriangleIndex } from '../../src/physics/geometry.ts';
 
 /** A secondary layer of the EXISTING stream selection, not another world
  * streamer. Cell selection and the floating origin belong to the terrain stream.
@@ -77,7 +77,7 @@ export class RoadSurfaceLayer {
       if(Boolean(packet.walkableIndices.length)!==Boolean(streetCollider))throw new Error('ROAD_STREET_COLLIDER_INVALID');
       let buildings=result.buildings;
       try{if(buildings)validateBuildingPacket(buildings,bundle.packet);}catch{buildings=null;}
-      const streetBytes=streetCollider?[streetCollider.boxes,streetCollider.links,streetCollider.triangles,streetCollider.sourceIds]
+      const streetBytes=streetCollider?colliderArrays(streetCollider)
         .reduce((n,array)=>n+array.byteLength,0):0;
       this.pending={...flight,packet,buildings,
         bytes:roadSurfaceBytes(packet)+streetBytes+(buildings?buildingPacketBytes(buildings):0),

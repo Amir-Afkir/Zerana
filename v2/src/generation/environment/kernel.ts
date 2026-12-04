@@ -11,12 +11,15 @@ export interface EnvironmentShape {
   /** Each polygon consists of one exterior followed by its holes. */
   readonly polygons:readonly (readonly (readonly RoadPoint[])[])[];
   readonly bounds:ExactBox;
+  /** A surveyed open reach can look enclosed after regional clipping. */
+  readonly openWater?:true;
 }
 export interface CanonicalEnvironmentTile {
   readonly providerId:string; readonly version:string; readonly digest:string;
   readonly z:number; readonly x:number; readonly y:number; readonly core:ExactBox;
   readonly features:readonly EnvironmentShape[]; readonly sourceKey:string;
   readonly absentLayers:readonly string[]; readonly pointCount:number;
+  readonly surveyedWaterBounds?:readonly ExactBox[];
 }
 export interface EnvironmentFragment {
   readonly shape:EnvironmentShape; readonly mask:ExactBox;

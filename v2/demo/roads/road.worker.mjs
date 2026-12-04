@@ -9,7 +9,7 @@ import { buildRoadSurface } from '../../src/generation/roads/surface.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { catalogLandCover } from '../regional/assembly.mjs';
 import { syntheticBuildingFootprints, syntheticDistrictCrossings } from '../../src/generation/buildings/synthetic.ts';
-import { TriangleIndex } from '../../src/physics/geometry.ts';
+import { colliderArrays, TriangleIndex } from '../../src/physics/geometry.ts';
 import { COLLISION } from '../../src/physics/terrain-physics.ts';
 
 let current=null;const source=new RoadSource(),waterSource=new WaterSource();
@@ -64,7 +64,7 @@ self.onmessage=async({data})=>{
       self.postMessage({kind:'result',ticket,surface,streetCollider,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,
         summary:{decodedSnapshots:result.decodedSnapshots||0,cacheBytes:result.cacheBytes,cacheHits:result.cacheHits,generationMs:performance.now()-started}},
         [...(surface?[surface.positions.buffer,surface.normals.buffer,surface.colors.buffer,surface.uvs.buffer,surface.paintCoordinates.buffer,surface.indices.buffer,surface.walkableIndices.buffer]:[]),
-          ...(streetCollider?[streetCollider.boxes.buffer,streetCollider.links.buffer,streetCollider.triangles.buffer,streetCollider.sourceIds.buffer]:[]),
+          ...(streetCollider?colliderArrays(streetCollider).map(a=>a.buffer):[]),
           ...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,
             water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer,water.flowAxis.buffer,
             ...(water.flowCurrent?[water.flowCurrent.buffer]:[])]:[])]);

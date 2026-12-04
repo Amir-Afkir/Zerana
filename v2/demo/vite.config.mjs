@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_BUILD_SHA': JSON.stringify(process.env.VITE_BUILD_SHA || 'local'),
     },
     server: { host: '127.0.0.1', port: 5174, strictPort: true },
+    worker: { format: 'es' },
     build: {
       outDir: fileURLToPath(new URL('../demo-dist/', import.meta.url)),
       emptyOutDir: true,

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
+import { canonicalizeEnvironmentTile, pointInRing } from '../../src/generation/environment/kernel.ts';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { WaterSource } from '../../demo/water/source.mjs';
-import { prepareWaterGeometry } from '../../demo/water/prepare.mjs';
+import { prepareHydroWaterGeometries, prepareWaterGeometry } from '../../demo/water/prepare.mjs';
+import { applyCombleuxWater } from '../../demo/hydro/combleux-water-survey.mjs';
+import { regionalMercator } from '../../demo/regional/contract.mjs';
 import { buildHydroRegion } from '../../src/generation/water/hydro.ts';
 import { buildWaterSurface } from '../../src/generation/water/surface.ts';
 import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
@@ -12,7 +14,7 @@ import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts'
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
 import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { area2 } from '../../src/generation/water/geometry.ts';
-import { value } from '../../src/generation/roads/exact.ts';
+import { fraction, value } from '../../src/generation/roads/exact.ts';
 import { WaterReflections, waterReflectionPlanes } from '../../demo/render/water-reflections.mjs';
 import { createWaterRippleTexture } from '../../demo/render/water-ripples.mjs';
 const ring=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
@@ -29,6 +31,37 @@ const sig=()=>new AbortController().signal;
 function input(extra={}){return {tiles:context(),terrain,source:'mapbox',profile:'flat',token:'pk.fixture',signal:sig(),...extra};}
 const heights={id:'fixture/dem',verticalReference:'UNRESOLVED_DATUM_PREVIEW',provenance:'estimated',heightAt:()=>11};
 const preview={...terrain,verticalReference:'UNRESOLVED_DATUM_PREVIEW',altitudeAuthority:'preview-only',sourceId:'mapbox.terrain-rgb/fixture/unresolved-preview-v1'};
+
+test('the surveyed canal keeps the lock bank dry and meets the same open channel on either tile',async()=>{
+ const y=22808,west=33129,east=33130;
+ const line=coordinate=>regionalMercator(coordinate).map((v,i)=>Math.round((v*2**16-[west,y][i])*4096));
+ const atlas=(x,axes=[])=>canonicalizeEnvironmentTile({z:16,x,y,providerId:'fixture',version:'1',digest:'b'.repeat(64),layers:[
+  {name:'water',extent:4096,state:'present',features:[{sourceIndex:0,attributes:normalizeMapboxEnvironment('water',{}),
+    geometry:'polygon',paths:[ring(0,0,4096,4096)]}]},
+  {name:'waterway',extent:4096,state:'present',features:axes},
+ ]});
+ const guess={sourceIndex:0,attributes:normalizeMapboxEnvironment('waterway',{class:'canal'}),geometry:'line',
+  paths:[[[1.98569,47.898921],[1.98592,47.898921]].map(line)]};
+ const raw=atlas(west,[guess]);
+ const [a,b]=await Promise.all([applyCombleuxWater(raw),applyCombleuxWater(atlas(east))]);
+ assert.equal(await applyCombleuxWater(raw),a);
+ const far=atlas(west-2);
+ assert.equal(await applyCombleuxWater(far),far);
+ const [left,right]=prepareHydroWaterGeometries([a,b]);
+ const hit=(geometry,coordinate)=>{
+  const [u,v]=regionalMercator(coordinate),scale=2**47;
+  const p={u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
+  return geometry.primitives.some(face=>pointInRing(p,face.polygon)!=='outside');
+ };
+ assert.equal(hit(left,[1.9858,47.898921]),false);
+ assert.equal(hit(left,[1.9858,47.898953]),true);
+ const boundary=east/2**16*360-180;
+ for(const [latitude,wet] of [[47.89865,true],[47.89900,false]]){
+  assert.equal(hit(left,[boundary-1e-8,latitude]),wet);
+  assert.equal(hit(right,[boundary+1e-8,latitude]),wet);
+ }
+ assert.equal(left.basins.length+right.basins.length,0);
+});
 
 test('water slope texture has no directional bias or hard wrap across either axis',()=>{
  const texture=createWaterRippleTexture(8);

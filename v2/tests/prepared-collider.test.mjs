@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TriangleIndex } from '../dist/physics/geometry.js';
+import { colliderArrays, TriangleIndex } from '../dist/physics/geometry.js';
 import { TerrainPhysics } from '../dist/physics/terrain-physics.js';
 import { RecyclingIndex } from '../dist/streaming/recycling.js';
 import { CellScheduler } from '../dist/streaming/scheduler.js';
@@ -37,8 +37,9 @@ for(const [lon,lat] of [[2.35,48.86],[0,0],[-5.81,35.76],[179.999,35],[0,85]]){
 const corruptions={
   'format':s=>{s.version='unknown';},
   'shape':s=>{s.boxes=new Float32Array(5);},
-  'NaN triangle':s=>{s.triangles[0]=NaN;},
-  'changed position':s=>{s.triangles[0]+=1;},
+  'NaN position':(_s,p)=>{p.positions[0]=NaN;},
+  'changed position':(_s,p)=>{p.positions[1]+=1e-8;},
+  'changed signature':s=>{s.signature='0/0';},
   'duplicate triangle':s=>{s.sourceIds[1]=s.sourceIds[0];},
   'out-of-range triangle':s=>{s.sourceIds[0]=999999;},
   'cycle':s=>{s.links[0]=0;},
@@ -47,8 +48,20 @@ const corruptions={
   'missing triangles':s=>{const leaf=s.links.findIndex((_,i)=>i%4===0&&s.links[i]===-1);s.links[leaf+3]=0;},
 };
 for(const [name,mutate] of Object.entries(corruptions))test(`prepared collider rejects ${name}`,()=>{
-  const p=packet(),snapshot=new TriangleIndex(p.positions,p.indices).snapshot();mutate(snapshot);
+  const p=packet(),snapshot=new TriangleIndex(p.positions,p.indices).snapshot();mutate(snapshot,p);
   assert.throws(()=>adopt(snapshot,p),/INVALID_PREPARED_COLLIDER/);
+});
+test('legacy colliders retain their buffer order and match the compact transfer',()=>{
+  const p=packet(),snapshot=new TriangleIndex(p.positions,p.indices).snapshot();
+  assert.equal(colliderArrays(snapshot).length,3);
+  const triangles=Float32Array.from([...snapshot.sourceIds].flatMap(face=>Array.from(p.indices.subarray(3*face,3*face+3))
+    .flatMap(vertex=>Array.from(p.positions.subarray(3*vertex,3*vertex+3)))));
+  const legacy={...snapshot,version:'cell-bvh-v1',triangles};
+  assert.equal(colliderArrays(legacy)[2],triangles);
+  const box={min:[-20,-10,-20],max:[20,10,20]};
+  assert.deepEqual(clean(adopt(legacy,p).index.query(box)),clean(adopt(snapshot,p).index.query(box)));
+  triangles[0]=NaN;
+  assert.throws(()=>adopt(legacy,p),/INVALID_PREPARED_COLLIDER/);
 });
 test('validation yields at bounded batches and retains Float32 source coordinates',()=>{
   const p=packet(2.35,48.86,32),snapshot=new TriangleIndex(p.positions,p.indices).snapshot();

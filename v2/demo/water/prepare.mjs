@@ -1,6 +1,6 @@
 import earcut from 'earcut';
 import { WATER_LIMITS as L } from '../../src/generation/water/model.ts';
-import { bounds,area2,intersect,rectangle,overlaps,cross } from '../../src/generation/water/geometry.ts';
+import { bounds,area2,intersect,rectangle,overlaps,cross,partition } from '../../src/generation/water/geometry.ts';
 import { ZERO,ONE,fraction,value,sub,mul,add,div,compare,interpolate,key as fractionKey } from '../../src/generation/roads/exact.ts';
 import { pointInRing } from '../../src/generation/environment/kernel.ts';
 import { canonicalBasinRings } from '../../src/generation/hydro/profiles.ts';
@@ -17,6 +17,7 @@ function waterVisualContext(tiles){
   const visualAxes=[],visualBanks=[];
   for(const tile of tiles){
     const [west,north,east,south]=['west','north','east','south'].map(key=>value(tile.core[key]));
+    const masks=(tile.surveyedWaterBounds??[]).map(box=>['west','north','east','south'].map(key=>value(box[key])));
     const epsilon=2**(-tile.z-15);
     const coordinates=p=>[value(p.u),value(p.v)];
     for(const shape of tile.features){
@@ -31,6 +32,8 @@ function waterVisualContext(tiles){
         const [u,v]=coordinates(ring[i]),[x,y]=coordinates(ring[(i+1)%ring.length]);
         // A cap at the source tile or its buffer is not an actual shoreline.
         if(u===x&&(u<=west+epsilon||u>=east-epsilon)||v===y&&(v<=north+epsilon||v>=south-epsilon))continue;
+        if(masks.some(([w,n,e,s])=>u===x&&(u===w||u===e)&&Math.min(v,y)>=n&&Math.max(v,y)<=s||
+          v===y&&(v===n||v===s)&&Math.min(u,x)>=w&&Math.max(u,x)<=e))continue;
         visualBanks.push([u,v,x,y]);
       }
     }
@@ -107,7 +110,7 @@ export function prepareHydroWaterGeometries(tiles) {
   for(const tile of tiles) {
     const bodies=[];
     byTile.set(`${tile.x}/${tile.y}`,bodies);
-    for(const shape of tile.features)if(shape.attributes.layer==='water')for(const [i,rings] of shape.polygons.entries()) {
+    for(const shape of tile.features)if(shape.attributes.layer==='water'&&!shape.openWater)for(const [i,rings] of shape.polygons.entries()) {
       const b=bounds(rings[0]);
       if(!overlaps(b,tile.core))continue;
       const body={tile,rings,b,key:`${shape.key}/polygon/${i}`};
@@ -149,11 +152,17 @@ export function prepareWaterGeometry(tile){
 }
 function prepare(tile,standing,visual,roadContourSources){
   const primitives=[],basins=[],byOutline=new Map(),core=rectangle(tile.core);let count=0,deferredWaterways=0;
-  const append=(polygon,key,kind,basinKey=null)=>{
+  const surveyCuts=(tile.surveyedWaterBounds??[]).map(box=>({box,polygon:rectangle(box)}));
+  const append=(polygon,key,kind,basinKey=null,cutSurvey=false)=>{
     const ccw=area2(polygon).n<0n?[...polygon].reverse():polygon;
     const cut=intersect(ccw,core);if(!cut.length)return;
-    if(primitives.length>=L.maxSourceTriangles)throw new Error('WATER_SOURCE_TRIANGLE_BUDGET');
-    primitives.push({polygon:cut,bounds:bounds(cut),key,kind,basinKey});
+    let pieces=[cut];
+    if(cutSurvey)for(const mask of surveyCuts)if(overlaps(mask.box,bounds(cut)))
+      pieces=pieces.flatMap(piece=>partition(piece,mask.polygon).outside);
+    for(const [index,piece] of pieces.entries()){
+      if(primitives.length>=L.maxSourceTriangles)throw new Error('WATER_SOURCE_TRIANGLE_BUDGET');
+      primitives.push({polygon:piece,bounds:bounds(piece),key:pieces.length===1?key:`${key}/survey/${index}`,kind,basinKey});
+    }
   };
   const lines=tile.features.filter(f=>f.attributes.layer==='waterway');
   for(const shape of tile.features.filter(f=>f.attributes.layer==='water')){
@@ -174,7 +183,7 @@ function prepare(tile,standing,visual,roadContourSources){
       const b=bounds(rings[0]);
       // A complete enclosed footprint is a LEVEL preview, not a certified lake.
       // Open bodies and bodies with mapped flowing axes retain regional profiles.
-      const enclosed=standing?!!corrected:contained(b,tile.core)&&!lines.some(l=>overlaps(l.bounds,b));
+      const enclosed=!shape.openWater&&(standing?!!corrected:contained(b,tile.core)&&!lines.some(l=>overlaps(l.bounds,b)));
       const basinKey=enclosed?key:null,samples=[];
       for(let i=0;i<indices.length;i+=3){
         const triangle=indices.slice(i,i+3).map(j=>points[j]),weight=Math.abs(value(area2(triangle)));
@@ -194,7 +203,7 @@ function prepare(tile,standing,visual,roadContourSources){
   // Polygonal areas win during the later union. Waterways never double-fill a
   // river polygon. Widths are horizontal metres estimated by explicit policy.
   for(const shape of lines){
-    const width=WIDTH[shape.attributes.water];
+    const kind=shape.attributes.water,width=WIDTH[kind],cutSurvey=surveyCuts.length>0&&(kind==='RIVER'||kind==='CANAL');
     if(!width||shape.attributes.intermittent){deferredWaterways++;continue;}
     for(const path of shape.paths)for(let i=1;i<path.length;i++){
       const a=path[i-1],b=path[i],u=(value(a.u)+value(b.u))/2,v=(value(a.v)+value(b.v))/2;
@@ -203,11 +212,11 @@ function prepare(tile,standing,visual,roadContourSources){
       const dx=value(sub(b.u,a.u))*east,dy=value(sub(b.v,a.v))*south,len=Math.hypot(dx,dy);if(len<1e-8)continue;
       const du=-dy/len*width/2/east,dv=dx/len*width/2/south,scale=2**40;
       const offset=(p,ox,oy)=>({u:add(p.u,fraction(Math.round(ox*scale),scale)),v:add(p.v,fraction(Math.round(oy*scale),scale))});
-      append([offset(a,du,dv),offset(a,-du,-dv),offset(b,-du,-dv),offset(b,du,dv)],`${shape.key}/${i}`,'waterway');
+      append([offset(a,du,dv),offset(a,-du,-dv),offset(b,-du,-dv),offset(b,du,dv)],`${shape.key}/${i}`,'waterway',null,cutSurvey);
       // Bounded round joins. Coordinate quantisation <= 0.04 mm at the equator.
       for(const [j,p] of [[0,a],[1,b]]){
         const ring=Array.from({length:12},(_,k)=>offset(p,Math.cos(k*Math.PI/6)*width/2/east,Math.sin(k*Math.PI/6)*width/2/south));
-        append(ring,`${shape.key}/${i}/cap/${j}`,'waterway');
+        append(ring,`${shape.key}/${i}/cap/${j}`,'waterway',null,cutSurvey);
       }
     }
   }

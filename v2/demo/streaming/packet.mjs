@@ -11,6 +11,7 @@ import { REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engine
 import { streamCellKey, STREAM_LIMITS } from '../../src/streaming/selection.ts';
 import { buildingPacketBytes, validateBuildingPacket } from '../../src/generation/buildings/model.ts';
 import { streetDressingPacketBytes,validateStreetDressingPacket } from '../../src/generation/dressing/street-greenery.ts';
+import { colliderArrays } from '../../src/physics/geometry.ts';
 
 const MAX_LAND_SURFACE_ID=Math.max(...Object.values(LAND_SURFACE_IDS));
 
@@ -34,8 +35,8 @@ export function packetBytes(bundle) {
     (p.waterPhotograph ? 128+p.waterPhotograph.segments.length*96 : 0) +
     (bundle.hydro ? JSON.stringify(bundle.hydro).length*2+4096 : 0) +
     (bundle.engineering ? JSON.stringify(bundle.engineering).length*2+4096 : 0) +
-    (bundle.collider ? [bundle.collider.boxes,bundle.collider.links,bundle.collider.triangles,bundle.collider.sourceIds].reduce((n,a)=>n+a.byteLength,0) : 0) +
-    (bundle.streetCollider ? [bundle.streetCollider.boxes,bundle.streetCollider.links,bundle.streetCollider.triangles,bundle.streetCollider.sourceIds].reduce((n,a)=>n+a.byteLength,0) : 0) +
+    (bundle.collider ? colliderArrays(bundle.collider).reduce((n,a)=>n+a.byteLength,0) : 0) +
+    (bundle.streetCollider ? colliderArrays(bundle.streetCollider).reduce((n,a)=>n+a.byteLength,0) : 0) +
     p.sampleKeys.reduce((n,k) => n + 48 + k.length * 2, 0) + 8192;
 }
 export function validatePacket(bundle, job) {
@@ -137,8 +138,8 @@ export function transferBuffers(bundle) {
       bundle.water.shoreInfluence.buffer,bundle.water.flowAxis.buffer,...(bundle.water.flowCurrent?[bundle.water.flowCurrent.buffer]:[])] : []),
     ...(bundle.environment ? [bundle.environment.positions.buffer,bundle.environment.colors.buffer] : []),
     ...(bundle.rawHeightsMeters ? [bundle.rawHeightsMeters.buffer] : []),
-    ...(bundle.collider ? [bundle.collider.boxes.buffer,bundle.collider.links.buffer,bundle.collider.triangles.buffer,bundle.collider.sourceIds.buffer] : []),
-    ...(bundle.streetCollider ? [bundle.streetCollider.boxes.buffer,bundle.streetCollider.links.buffer,bundle.streetCollider.triangles.buffer,bundle.streetCollider.sourceIds.buffer] : [])];
+    ...(bundle.collider ? colliderArrays(bundle.collider).map(a=>a.buffer) : []),
+    ...(bundle.streetCollider ? colliderArrays(bundle.streetCollider).map(a=>a.buffer) : [])];
 }
 export async function packetDigest(bundle) {
   const p = bundle.packet;
