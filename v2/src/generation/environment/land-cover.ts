@@ -9,9 +9,11 @@ import type { WaterPrimitive } from '../water/model.js';
 import type { EnvironmentCell } from './kernel.js';
 import type { SurfaceCover } from './model.js';
 import type { StreetGroundArea } from './street-frontages.js';
+import { parkingRowsForCell } from './parking-layout.js';
+import type { ParkingRow } from './parking-layout.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v12';
+export const LAND_COVER_VERSION = 'land-cover-materials-v13';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,
@@ -48,6 +50,7 @@ export interface LandCoverTexture {
   /** Semantic cover used for exclusion, placement and water occupancy. */
   readonly materialIds: Uint8Array;
   readonly sportCourts?: { readonly mask: Uint8Array; readonly layouts: Float32Array };
+  readonly parkingPaint?: Float32Array;
 }
 export interface LandCoverArea {
   readonly cover: SurfaceCover | 'STONE_BANK';
@@ -138,7 +141,7 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   water: readonly HydroFootprint[] = [],
   effectiveWater?: readonly Pick<WaterPrimitive, 'polygon' | 'bounds'>[],
   survey?: (u: number, v: number) => number,
-  streetGround: readonly StreetGroundArea[] = []): LandCoverTexture | null {
+  streetGround: readonly StreetGroundArea[] = [], parkingRows:readonly ParkingRow[] = []): LandCoverTexture | null {
   const size=LAND_COVER_SIZE, scale=2**id.level, priorities=new Uint8Array(size*size);
   const classes=new Uint8Array(size*size);
   const courts: { rings:Polygon; bounds:readonly [number,number,number,number]; priority:number; layout:readonly number[] }[]=[];
@@ -307,6 +310,9 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
     rgba[offset+3]=level||surface!==classes[i]
       ? surface|(level<<LAND_COVER_TEXEL.moistureShift) : LAND_COVER_TEXEL.opaque;
   }
+  const parkingPaint=parkingRowsForCell(parkingRows,id);
+  const paintOnPaving=parkingPaint&&classes.some(s=>s===LAND_SURFACE_IDS.ASPHALT||s===LAND_SURFACE_IDS.CONCRETE||s===LAND_SURFACE_IDS.PAVERS);
+  const texture:LandCoverTexture={cellKey:cell.cellKey,size,rgba,materialIds:classes,...(paintOnPaving?{parkingPaint}:{})};
   if (courts.length) {
     priorities.fill(0);
     const mask=new Uint8Array(size*size);
@@ -314,8 +320,8 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
     for (let i=0; i<mask.length; i++) {
       if (classes[i]===LAND_SURFACE_IDS.WATER || classes[i]===LAND_SURFACE_IDS.WETLAND) mask[i]=0;
     }
-    if (mask.some(Boolean)) return {cellKey:cell.cellKey,size,rgba,materialIds:classes,
+    if (mask.some(Boolean)) return {...texture,
       sportCourts:{mask,layouts:Float32Array.from(courts.flatMap(court=>court.layout))}};
   }
-  return {cellKey:cell.cellKey,size,rgba,materialIds:classes};
+  return texture;
 }

@@ -118,6 +118,16 @@ Au décodage, le calcul des bandes a pris 1,80 ms par tuile en médiane et 14,72
 
 Les deux mesures appariées en marche sur le parking parisien gardent 25 cellules visibles et donnent un p95 de 66,7 et 66,6 ms. Les résultats à l’arrêt varient entre les prises. Les budgets de surface et de cache de tuiles restent bornés, et les inférences urbaines passent après la couverture cartographiée et l’eau.
 
+## Marquage des parkings
+
+Les couches examinées donnent des emprises de parking et des voies de circulation internes. Les tuiles étudiées ne contiennent aucun emplacement individuel exploitable. Le moteur déduit des rangées de places de 2,5 × 4,8 m lorsqu’une voie au sol passe dans un parking de surface et laisse le dégagement nécessaire. Les croisements, cheminements, empreintes de bâtiments, îlots et ouvertures d’accès interrompent les rangées. Un parking souterrain ou en gravier reste sans marquage déduit. La déduction s’appuie sur la tuile source, puis les cellules de rendu adjacentes reprennent les mêmes coordonnées métriques.
+
+Le matériau du sol calcule l’usure et la couverture de chaque ligne à partir des données de surface déjà présentes. Il n’y a ni géométrie, ni texture, ni téléchargement supplémentaire. Le transfert s’élève à 32 octets par rangée et au maximum à 192 octets par cellule. Les marquages s’estompent entre 48 et 85 m. Le worker retire le marquage avant les données de terrain existantes lorsque le budget du paquet est atteint. L’inférence écarte les bords qui ne peuvent pas couper une place avant de calculer les intersections exactes.
+
+Les mêmes rangées sont produites avec et sans ce filtrage sur les 156 tuiles archivées. Sur les 40 tuiles qui produisent des rangées, le calcul isolé passe de 1,11 à 0,95 ms en médiane et de 4,31 à 3,88 ms au 95e centile. Ces mesures concernent le calcul du marquage dans le worker.
+
+À Paris, Orléans et Lyon sud, les vues appariées affichent respectivement 108, 119 et 86 appels de dessin dans les deux versions. Chacune garde 25 cellules visibles, 16 réponses de tuiles vectorielles et un temps de trame au 95e centile de 33,4 ms à l’arrêt sur la machine de test. Les cellules comparables gardent les mêmes matériaux du sol. Les captures vérifient la lecture du marquage à hauteur du joueur sur l’asphalte. Le décompte des appels mesure ces scènes et le temps de trame reflète leur cadence sur cette machine.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

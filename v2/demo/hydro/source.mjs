@@ -285,15 +285,19 @@ export class HydroSource {
     const keepWaterVisuals=requiredBytes+visualBytes<=WATER_LIMITS.regionBytes;
     const streetGroundBytes=footprintTile?.streetGroundBytes??0;
     const keepStreetGround=streetGroundBytes>0&&requiredBytes+(keepWaterVisuals?visualBytes:0)+streetGroundBytes<=WATER_LIMITS.regionBytes;
+    const retainedBytes=requiredBytes+(keepWaterVisuals?visualBytes:0)+(keepStreetGround?streetGroundBytes:0);
+    const parkingBytes=footprintTile?.parkingRowsBytes??0;
+    const keepParking=parkingBytes>0&&(!streetGroundBytes||keepStreetGround)&&retainedBytes+parkingBytes<=WATER_LIMITS.regionBytes;
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
     const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       streetGround:keepStreetGround?footprintTile.streetGround:[],
+      parkingRows:keepParking?footprintTile.parkingRows:[],
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
         ...(loireCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),...(surveyUsed?[BASIN_SURVEY_CREDIT]:[]),
         ...(combleuxWater?[LOIRE_QUAYS_CREDIT]:[]),...(bionneStreams?[BIONNE_STREAM_CREDIT]:[])])],
-      estimatedBytes:requiredBytes+(keepWaterVisuals?visualBytes:0)+(keepStreetGround?streetGroundBytes:0)};
+      estimatedBytes:retainedBytes+(keepParking?parkingBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
   }
@@ -565,7 +569,7 @@ export class HydroSource {
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
     const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[])];
     const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,
-      r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'),landscape?.surfaces,r.streetGround);
+      r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'),landscape?.surfaces,r.streetGround,r.parkingRows);
     const landscapeFeatures=landscape?.featuresAt(job.id)??[];
     const buildDressing=roads=>{
       if(job.visuals)try{

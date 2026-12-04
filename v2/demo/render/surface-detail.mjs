@@ -5,6 +5,7 @@ import { ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts'
 import { skySampling } from './day-sky.mjs';
 import { roadRepair,roadWear,roadWetness } from './road-weathering.mjs';
 import { sportPaint, sportPaintFunctions } from './sport-paint.mjs';
+import { parkingPaint, parkingPaintFunctions } from './parking-paint.mjs';
 import { randomSample, seamlessNoise } from './tile-noise.mjs';
 import { COVER_EDGE_BIT, COVER_ID_MASK } from './ground-cover.mjs';
 import { bankWeathering } from './bank-weathering.mjs';
@@ -395,7 +396,7 @@ const DISTRICT_GROUND = paths => /* glsl */`
 /** Project in ECEF for stable depth and phase at boundaries and floating-origin
  * rebases. The anchor translation is reduced modulo the texture repeat before
  * conversion to Float32. No Earth-size position enters the shader. */
-export function addSurfaceDetail(material, detail, anchor, kind, district = null, cover = null, scans = null, courts = null, sky = null) {
+export function addSurfaceDetail(material, detail, anchor, kind, district = null, cover = null, scans = null, courts = null, sky = null, parking = null) {
   const sport = cover && courts;
   const road = kind === 'road' || kind === 'district-road';
   const earthBank = kind === 'shore-earth';
@@ -442,7 +443,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const roadOffset=road ? new THREE.Vector3(
     wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v18/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v19/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}/${!!parking}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);
@@ -452,6 +453,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     shader.uniforms.zeranaOffset = { value: offset };
     if (cover) shader.uniforms.zeranaCover = { value: cover };
     if (sport) Object.assign(shader.uniforms, sport);
+    if (parking) Object.assign(shader.uniforms, parking);
     if (district) {
       shader.uniforms.zeranaGridOrigin = { value: district.origin };
       shader.uniforms.zeranaGridScale = { value: district.gridScale };
@@ -497,6 +499,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       ${cover ? COVER_FUNCTIONS : ''}
       ${cover && scanned ? COVER_SCAN : ''}
       ${sport ? sportPaintFunctions : ''}
+      ${parking ? parkingPaintFunctions : ''}
       ${district ? `
         uniform vec2 zeranaGridOrigin, zeranaMetricNorth, zeranaMetricSouth, zeranaHalfWidths;
         uniform float zeranaGridScale, zeranaArterialEvery, zeranaSidewalkWidth;
@@ -520,6 +523,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       ${appearance}
       ${district ? scanColor : ''}
       ${sport ? sportPaint : ''}
+      ${parking ? parkingPaint : ''}
       ${road ? roadWear : ''}
       ${wetRoad ? roadWetness : ''}
     `);

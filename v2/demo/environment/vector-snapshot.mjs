@@ -8,6 +8,7 @@ import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-e
 import { decodeBuildingLayer } from '../buildings/mapbox-buildings.mjs';
 import { withBuildingNeighborhoods } from '../buildings/neighborhood.mjs';
 import { inferParkingSurfaces, inferStreetFrontages } from '../../src/generation/environment/street-frontages.ts';
+import { inferParkingRows } from '../../src/generation/environment/parking-layout.ts';
 
 // Buffered point labels can represent a neighbouring cell. Use global coordinates for identity.
 function mappedSigns(tile, id) {
@@ -153,14 +154,18 @@ export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
     if(buildings?.buildings?.length)try{
       neighborhoodBuildings={...buildings,buildings:withBuildingNeighborhoods(buildings.buildings,road,layers)};
     }catch{ /* Optional architecture cannot invalidate the shared environment. */ }
-    let streetGround=[];
+    let streetGround=[], parkingRows=[];
     if(includeBuildings)try{
       streetGround=[...inferStreetFrontages(neighborhoodBuildings?.buildings??[],road),...inferParkingSurfaces(road,layers)];
     }catch{ /* The cartographic surfaces still render when inference is unavailable. */ }
+    if(includeBuildings)try{
+      parkingRows=inferParkingRows(road,layers,neighborhoodBuildings?.buildings??[]);
+    }catch{ /* Optional paint leaves valid surfaces intact. */ }
     const streetGroundBytes=streetGround.reduce((sum,area)=>sum+128+area.rings.reduce((bytes,ring)=>bytes+ring.length*48,0),0);
+    const parkingRowsBytes=parkingRows.length*320;
     return {...road,...neighborhoodBuildings,...structure,roadDecodedBytes:road.decodedBytes,environment,environmentError:null,ignoredEnvironmentGeometries:ignored,
-      ...(streetGroundBytes?{streetGround,streetGroundBytes}:{}),
-      decodedBytes:decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0)+streetGroundBytes};
+      ...(streetGroundBytes?{streetGround,streetGroundBytes}:{}),...(parkingRowsBytes?{parkingRows,parkingRowsBytes}:{}),
+      decodedBytes:decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0)+streetGroundBytes+parkingRowsBytes};
   }catch(error){
     return {...road,...buildings,...structure,decodedBytes:road.decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0),roadDecodedBytes:road.decodedBytes,environment:null,environmentError:/^ENV_[A-Z_]+$/.test(error.message)?error.message:'ENV_DECODE_FAILED'};
   }

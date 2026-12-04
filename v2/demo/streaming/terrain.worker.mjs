@@ -37,7 +37,15 @@ function prepareColliders(bundle) {
 }
 function fitHydroBundle(bundle){
   prepareColliders(bundle);
-  if(bundle.landCover&&packetBytes(bundle)>STREAM_LIMITS.reservedCellBytes)bundle.landCover=null;
+  if(bundle.landCover){
+    let excess=packetBytes(bundle)-STREAM_LIMITS.reservedCellBytes;
+    if(excess>0&&bundle.landCover.parkingPaint){
+      const {parkingPaint,...landCover}=bundle.landCover;
+      bundle.landCover=landCover;
+      excess-=parkingPaint.byteLength;
+    }
+    if(excess>0)bundle.landCover=null;
+  }
   if(bundle.dressing&&packetBytes(bundle)>STREAM_LIMITS.reservedCellBytes)bundle.dressing=null;
   if(bundle.buildings){
     const remaining=STREAM_LIMITS.reservedCellBytes-packetBytes(bundle);

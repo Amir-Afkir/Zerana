@@ -5,6 +5,7 @@ import { WATER_VERSION } from '../../src/generation/water/model.ts';
 import { environmentPacketBytes } from '../../src/generation/environment/debug-packet.ts';
 import { LAND_COVER_SIZE, LAND_COVER_TEXEL, LAND_COVER_VERSION, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { SPORT_COURTS } from '../../src/generation/environment/sport-court.ts';
+import { PARKING_PAINT } from '../../src/generation/environment/parking-layout.ts';
 import { validateRoadSurface, roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
@@ -25,6 +26,7 @@ export function packetBytes(bundle) {
   return p.positions.byteLength + p.normals.byteLength + p.uvs.byteLength + p.indices.byteLength +
     p.heightsMeters.byteLength + (bundle.texture?.rgba.byteLength || 0) + (bundle.landCover?.rgba.byteLength || 0) +
     (bundle.landCover?.materialIds?.byteLength || 0) +
+    (bundle.landCover?.parkingPaint?.byteLength || 0) +
     (bundle.landCover?.sportCourts ? bundle.landCover.sportCourts.mask.byteLength+bundle.landCover.sportCourts.layouts.byteLength : 0) +
     (bundle.roadSurface ? roadSurfaceBytes(bundle.roadSurface) : 0) +
     (bundle.water ? waterPacketBytes(bundle.water) : 0) +
@@ -113,6 +115,17 @@ export function validatePacket(bundle, job) {
           layouts[i+3]<=0||layouts[i+7]<=0)throw new Error('INVALID_STREAM_SPORT_COURT');
       }
     }
+    if (cover.parkingPaint!==undefined) {
+      const paint=cover.parkingPaint, stride=PARKING_PAINT.valuesPerRow;
+      if(!cover.materialIds||!(paint instanceof Float32Array)||!paint.length||paint.length%stride||
+        paint.length>stride*PARKING_PAINT.maxRowsPerCell||paint.some(value=>!Number.isFinite(value)))
+        throw new Error('INVALID_STREAM_PARKING_PAINT');
+      for(let i=0;i<paint.length;i+=stride){
+        const bays=paint[i+3]/PARKING_PAINT.bayWidth;
+        if(!Number.isInteger(bays)||bays<PARKING_PAINT.minBays||bays>PARKING_PAINT.maxBaysPerRow||
+          Math.abs(paint[i+7]-PARKING_PAINT.bayDepth)>.001)throw new Error('INVALID_STREAM_PARKING_PAINT');
+      }
+    }
   }
   if(bundle.buildings){
     if(!job.visuals||(!job.hydro&&!job.engineering))throw new Error('UNEXPECTED_BUILDING_PACKET');
@@ -133,6 +146,7 @@ export function transferBuffers(bundle) {
     ...(bundle.texture ? [bundle.texture.rgba.buffer] : []),
     ...(bundle.landCover ? [bundle.landCover.rgba.buffer] : []),
     ...(bundle.landCover?.materialIds ? [bundle.landCover.materialIds.buffer] : []),
+    ...(bundle.landCover?.parkingPaint ? [bundle.landCover.parkingPaint.buffer] : []),
     ...(bundle.landCover?.sportCourts ? [bundle.landCover.sportCourts.mask.buffer,bundle.landCover.sportCourts.layouts.buffer] : []),
     ...(bundle.roadSurface ? [bundle.roadSurface.positions.buffer,bundle.roadSurface.normals.buffer,bundle.roadSurface.colors.buffer,bundle.roadSurface.uvs.buffer,bundle.roadSurface.paintCoordinates.buffer,bundle.roadSurface.indices.buffer] : []),
     ...(bundle.roadSurface?.walkableIndices?[bundle.roadSurface.walkableIndices.buffer]:[]),

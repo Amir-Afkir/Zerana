@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inferUrbanGround } from '../dist/generation/environment/urban-ground.js';
 import { inferParkingSurfaces, inferStreetFrontages } from '../dist/generation/environment/street-frontages.js';
+import { inferParkingRows, parkingRowsForCell, PARKING_PAINT } from '../dist/generation/environment/parking-layout.js';
 import { inRing } from '../dist/generation/hydro/conditioned-elevation.js';
 import { fraction } from '../dist/generation/roads/exact.js';
 import { metricAt } from '../dist/generation/roads/footprint.js';
@@ -103,4 +104,44 @@ test('a surface parking estimate needs a ground aisle inside the mapped lot',()=
   assert.deepEqual(inferParkingSurfaces(road(aisle,{surface:'unpaved'}),parking('parking')),[]);
   assert.deepEqual(inferParkingSurfaces(road([[120,85],[375,85]]),parking('parking')),[]);
   assert.deepEqual(inferParkingSurfaces(road(aisle),parking('rooftop')),[]);
+});
+
+test('painted parking bays stay beside a mapped surface aisle and preserve pedestrian crossings',()=>{
+  const tile={z:16,x:2**15,y:2**15,extent:4096,features:[]};
+  const ring=[[100,100],[500,100],[500,330],[100,330]];
+  const lot=(tags={},holes=[])=>[{name:'landuse',extent:4096,state:'present',features:[{
+    sourceIndex:0,geometry:'polygon',paths:[ring,...holes],
+    attributes:normalizeMapboxEnvironment('landuse',{class:'parking',type:'surface',...tags}),
+  }]}];
+  const line=(points,tags={})=>({lines:[points],attributes:normalizeMapboxRoad({
+    class:'service',type:'service:parking_aisle',structure:'none',surface:'asphalt',...tags,
+  })});
+  const aisle=[[130,210],[470,210]];
+  const rows=inferParkingRows({...tile,features:[line(aisle)]},lot(),[]);
+  assert.equal(rows.length,2);
+  assert.ok(rows.every(row=>row.length===45&&row.bounds[1]>tile.y/2**tile.z));
+  const crossing=line([[300,95],[300,335]],{class:'path',type:'sidewalk',surface:'paved'});
+  const withCrossing=inferParkingRows({...tile,features:[line(aisle),crossing]},lot(),[]);
+  assert.equal(withCrossing.length,4);
+  const crossU=(tile.x+300/tile.extent)/2**tile.z;
+  assert.ok(withCrossing.every(row=>crossU<row.bounds[0]||crossU>row.bounds[2]));
+  const island=[[250,135],[250,195],[340,195],[340,135]];
+  const withIsland=inferParkingRows({...tile,features:[line(aisle)]},lot({},[island]),[]);
+  assert.ok(withIsland.length>2);
+  assert.ok(withIsland.filter(row=>row.across[1]<0).every(row=>crossU<row.bounds[0]||crossU>row.bounds[2]));
+  for(const [road,properties] of [[line(aisle,{structure:'tunnel'}),{}],[line(aisle),{type:'underground'}],
+    [line(aisle),{surface:'gravel'}],[line([[130,85],[470,85]]),{}]]){
+    assert.deepEqual(inferParkingRows({...tile,features:[road]},lot(properties),[]),[]);
+  }
+});
+
+test('parking paint has identical metre coordinates at a shared cell boundary',()=>{
+  const level=18,n=2**level,x=n/2,y=n/2;
+  const row={origin:[(x+.95)/n,(y+.5)/n],along:[east,0],across:[0,south],length:30,
+    bounds:[(x+.95)/n,(y+.5)/n,(x+1.15)/n,(y+.54)/n]};
+  const west=parkingRowsForCell([row],{level,x,y}),eastCell=parkingRowsForCell([row],{level,x:x+1,y});
+  assert.equal(west.length,PARKING_PAINT.valuesPerRow);
+  assert.equal(eastCell.length,PARKING_PAINT.valuesPerRow);
+  for(const i of [0,4])assert.ok(Math.abs(west[i]+west[i+1]+.5*west[i+2]-(eastCell[i]+.5*eastCell[i+2]))<.00002);
+  assert.equal(parkingRowsForCell([row],{level,x:x+2,y}),undefined);
 });

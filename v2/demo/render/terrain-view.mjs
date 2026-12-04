@@ -13,6 +13,7 @@ import { groundCover, groundCoverTexture, stitchGroundCover } from './ground-cov
 import { WoodlandCanopyAtlases } from './woodland-canopy.mjs';
 import { districtPaving, updateDistrictApproaches } from './district-paving.mjs';
 import { sportPaintUniforms } from './sport-paint.mjs';
+import { parkingPaintUniforms } from './parking-paint.mjs';
 import { WaterReflections } from './water-reflections.mjs';
 import { createWaterRippleTexture } from './water-ripples.mjs';
 import { updateGroundPlants } from './ground-plants.mjs';
@@ -197,7 +198,8 @@ export class TerrainView{
     if(samples)material[groundCover]=samples;
     const courts=cover?.sportCourts ? sportPaintUniforms(cover.sportCourts,cover.size,own) : null;
     if(courts)material[courtMask]=courts.zeranaCourtMask.value;
-    return own(addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,samples?.texture,this.scans,courts));
+    const parking=samples && cover.parkingPaint ? parkingPaintUniforms(cover.parkingPaint) : null;
+    return own(addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,samples?.texture,this.scans,courts,null,parking));
   }
   makePhotoMaterial(texture){return new THREE.MeshBasicMaterial({map:texture,fog:false,toneMapped:false});}
   paintDistrictFrontage(cell,building,trees){
