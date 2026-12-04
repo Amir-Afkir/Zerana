@@ -43,6 +43,8 @@ export interface BuildingSemantics {
 interface RoofAxis {
   readonly roofOrientation?: RoofOrientation;
   readonly roofDirectionDegrees?: number;
+  /** Across-slope ridge location and far eave height, as fractions of span and rise. */
+  readonly roofSection?: readonly [ridge: number, farEave: number];
 }
 
 export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
@@ -108,7 +110,7 @@ export function buildingSeed(value: string): number {
 
 function buildingBytes(b: GeneratedBuilding): number {
   return 512 + (b.constructionYear===undefined?0:8) + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
-    (b.garageAccess ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
+    (b.garageAccess ? 32 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -170,6 +172,9 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       (b.roofAuthority!==undefined&&!['tagged','estimated','surveyed','simplified'].includes(b.roofAuthority))||
       (b.roofOrientation!==undefined&&!['along','across'].includes(b.roofOrientation))||
       (b.roofDirectionDegrees!==undefined&&(!Number.isFinite(b.roofDirectionDegrees)||b.roofDirectionDegrees<0||b.roofDirectionDegrees>=360))||
+      (b.roofSection!==undefined&&(!Array.isArray(b.roofSection)||b.roofSection.length!==2||
+        b.roofAuthority!=='surveyed'||b.roofStyle!=='gable'||b.roofDirectionDegrees===undefined||
+        !b.roofSection.every(Number.isFinite)||b.roofSection[0]<.19||b.roofSection[0]>.81||b.roofSection[1]<0||b.roofSection[1]>=1))||
       (b.use!==undefined&&!Object.hasOwn(BUILDING_USE_COLORS,b.use))||
       (b.typology!==undefined&&!['house','terraced','apartment','shop','office','hotel','warehouse','workshop','institutional','place-of-worship','station','recreation-hall','farm-building','garage','shed','unknown'].includes(b.typology))||
       (b.groundFloorUse!==undefined&&!['residential','retail','office','lobby','loading','public','service','unknown'].includes(b.groundFloorUse))||

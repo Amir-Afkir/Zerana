@@ -18,8 +18,7 @@ from shapely import contains_xy, transform
 from shapely.geometry import box, shape
 
 
-def plane_fit(base, heights):
-    design = np.column_stack((np.ones(base.size), base))
+def robust_fit(design, heights):
     coefficients, *_ = np.linalg.lstsq(design, heights, rcond=None)
     for _ in range(3):
         residual = design @ coefficients - heights
@@ -29,7 +28,36 @@ def plane_fit(base, heights):
     return coefficients, float(np.quantile(error, .8))
 
 
-def roof_fit(polygon, terrain, coords, heights, to_lon_lat):
+def plane_fit(base, heights):
+    return robust_fit(np.column_stack((np.ones(base.size), base)), heights)
+
+
+def gable_sections(across, heights, width, datum, downhill):
+    # The ridge and the two eaves may be asymmetric. Keep both slopes well
+    # observed so an extension or a single visible roof plane cannot invent a ridge.
+    for ridge in np.linspace(.20, .80, 21):
+        left, right = across[across<ridge-.04], across[across>ridge+.04]
+        if min(left.size,right.size)<max(8,.135*across.size) or min(np.ptp(left),np.ptp(right))<.10:
+            continue
+        foot_a = np.maximum(0, 1-across/ridge)
+        foot_b = np.maximum(0, (across-ridge)/(1-ridge))
+        design = np.column_stack((foot_a, 1-foot_a-foot_b, foot_b))
+        (a, top, b), error = robust_fit(design, heights)
+        eave = min(a,b)
+        rise = top-eave
+        if not (1.8<=eave-datum<=65 and .47<=rise<=9 and min(top-a,top-b)>=.46 and
+                .08<=(top-a)/(ridge*width)<=1.35 and .08<=(top-b)/((1-ridge)*width)<=1.35):
+            continue
+        if b<a:
+            ridge, direction = 1-ridge, -downhill
+        else:
+            direction = downhill
+        section = (round(float(ridge),3), round(float(abs(b-a)/rise),3))
+        penalty = .040+.062*abs(ridge-.5)+.011*abs(b-a)
+        yield (error+penalty,'gable',eave,rise,direction,section)
+
+
+def roof_fit(polygon, terrain, coords, heights, to_lon_lat, asymmetric_gables=False):
     rectangle = polygon.minimum_rotated_rectangle
     if rectangle.area == 0:
         return None
@@ -38,7 +66,7 @@ def roof_fit(polygon, terrain, coords, heights, to_lon_lat):
     flat_error = np.quantile(np.abs(heights - flat), .8)
     variation = np.quantile(heights, .9) - np.quantile(heights, .1)
     if flat_error < .26 and variation < .48 and 1.8 <= flat - datum <= 65:
-        return ('flat', flat - datum, 0, None)
+        return ('flat', flat - datum, 0, None, None)
     if polygon.area < .84 * rectangle.area:
         return None
     corners = np.asarray(rectangle.exterior.coords[:4])
@@ -61,20 +89,22 @@ def roof_fit(polygon, terrain, coords, heights, to_lon_lat):
             (eave, rise), error = plane_fit(profile, heights)
             pitch = rise / lengths[i] * (1 if kind == 'shed' else 2)
             if .47 <= rise <= 9 and .08 <= pitch <= 1.35 and 1.8 <= eave-datum <= 65:
-                candidates.append((error + (.028 if kind != 'gable' else 0), kind, eave, rise, downhill))
+                candidates.append((error + (.028 if kind != 'gable' else 0), kind, eave, rise, downhill, None))
+        if asymmetric_gables:
+            candidates.extend(gable_sections(across,heights,lengths[i],datum,perpendicular))
     if not candidates:
         return None
-    error, kind, eave, rise, downhill = min(candidates, key=lambda fit: fit[0])
+    error, kind, eave, rise, downhill, section = min(candidates, key=lambda fit: fit[0])
     if error > .52 or error > flat_error * .76 or error > rise * .29:
         return None
     x, y = polygon.centroid.coords[0]
     lon, lat = to_lon_lat(x,y)
     end_lon, end_lat = to_lon_lat(x+100*downhill[0], y+100*downhill[1])
     bearing = math.degrees(math.atan2((end_lon-lon)*math.cos(math.radians(lat)), end_lat-lat)) % 360
-    return (kind, eave - datum, rise, round(bearing, 1) % 360)
+    return (kind, eave - datum, rise, round(bearing, 1) % 360, section)
 
 
-def observed_roof(planar, surface, terrain, to_lon_lat, classes=None):
+def observed_roof(planar, surface, terrain, to_lon_lat, classes=None, asymmetric_gables=False):
     if not box(*surface.bounds).covers(planar):
         return None, None
     window = from_bounds(*planar.bounds, transform=surface.transform).round_offsets().round_lengths()
@@ -97,10 +127,10 @@ def observed_roof(planar, surface, terrain, to_lon_lat, classes=None):
         if valid.sum() < 24 or valid.sum() < .54 * inside.sum():
             return None, None
     measured = np.quantile(top[valid],.93)-np.quantile(ground[valid],.12)
-    return roof_fit(planar, ground[valid], np.column_stack((xx[valid],yy[valid])), top[valid], to_lon_lat), measured
+    return roof_fit(planar, ground[valid], np.column_stack((xx[valid],yy[valid])), top[valid], to_lon_lat, asymmetric_gables), measured
 
 
-def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=None, total_heights=False):
+def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=None, total_heights=False, asymmetric_gables=False):
     # Only a single supported material can serve as a structural hint. The
     # digits in dmatgm describe two components without identifying the finish.
     forms = {'1': 'stone', '2': 'stone', '3': 'concrete', '4': 'brick', '5': 'concrete', '6': 'wood'}
@@ -119,7 +149,7 @@ def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=Non
             prepared = planar.simplify(.23, preserve_topology=True)
             if len(prepared.exterior.coords) > 40 or len(prepared.interiors) > 3:
                 continue
-            roof, measured = observed_roof(planar, surface, terrain, to_lon_lat, classes)
+            roof, measured = observed_roof(planar, surface, terrain, to_lon_lat, classes, asymmetric_gables)
             roof_material = properties.get('materiaux_de_la_toiture') or None
             height = None
             lidar_height = classes is not None and measured is not None and 1.8<=measured<=90
@@ -132,7 +162,7 @@ def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=Non
                     height = round(float(measured),2)
             if roof is None and not (structure or year or height or total_heights and roof_material):
                 continue
-            kind, eave, rise, bearing = roof if roof else (None, None, None, None)
+            kind, eave, rise, bearing, section = roof if roof else (None, None, None, None, None)
             rings = []
             for ring in [prepared.exterior,*prepared.interiors]:
                 ring_lon, ring_lat = to_lon_lat(*np.asarray(ring.coords[:-1]).T)
@@ -141,7 +171,10 @@ def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=Non
             row = [identifier, rings, kind, round(float(eave),2) if roof else None,
                    round(float(rise),2) if roof else None, bearing, properties.get('nombre_d_etages'),
                    roof_material if roof or total_heights else None, structure, year]
-            yield [*row,height,int(lidar_height)] if height is not None else row
+            if section is not None:
+                yield [*row,height,int(lidar_height),section]
+            else:
+                yield [*row,height,int(lidar_height)] if height is not None else row
 
 
 def main():
@@ -150,6 +183,7 @@ def main():
         parser.add_argument(name, type=Path)
     parser.add_argument('--classes',type=Path,help='LiDAR classification RGBA GeoTIFF on the same grid')
     parser.add_argument('--total-heights',action='store_true',help='Keep supported total heights when a roof form cannot be fitted')
+    parser.add_argument('--asymmetric-gables',action='store_true',help='Fit off-centre ridges and independently observed eaves')
     args = parser.parse_args()
     features = json.loads(args.buildings.read_text())['features']
     to_lambert = Transformer.from_crs('EPSG:4326','EPSG:2154',always_xy=True).transform
@@ -161,10 +195,11 @@ def main():
         grid = (surface.crs,surface.transform,surface.shape)
         if any((raster.crs,raster.transform,raster.shape) != grid for raster in [terrain,classes] if raster):
             raise ValueError('LiDAR rasters must share the same Lambert-93 grid')
-        roofs = list(observations(features, surface, terrain, to_lambert, to_lon_lat, classes, args.total_heights))
+        roofs = list(observations(features, surface, terrain, to_lambert, to_lon_lat, classes, args.total_heights, args.asymmetric_gables))
     args.out.write_text(json.dumps(roofs,ensure_ascii=False,separators=(',',':'))+'\n')
     print(len(roofs), dict(Counter(roof[2] for roof in roofs)), 'walls', sum(bool(row[8]) for row in roofs),
-          'dates', sum(bool(row[9]) for row in roofs), 'total heights',sum(len(row)==11 for row in roofs))
+          'dates', sum(bool(row[9]) for row in roofs), 'total heights',sum(len(row)>=12 and row[10] is not None for row in roofs),
+          'asymmetric roofs',sum(len(row)==13 for row in roofs))
 
 
 if __name__ == '__main__':

@@ -21,6 +21,7 @@ import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts
 import { normalizeBuildingProperties } from '../../demo/buildings/mapbox-buildings.mjs';
 import { applyRoofSurvey,compileRoofSurvey,loadRoofSurvey } from '../../demo/regional/roof-survey.mjs';
 import loireRoofs from '../../demo/regional/catalog/loire-roofs.json';
+import combleuxRoofs from '../../demo/regional/catalog/combleux-roofs.json';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
 import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
@@ -28,7 +29,7 @@ import { BuildingView } from '../../demo/render/building-view.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT } from '../../demo/render/facade-glazing.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
-import { facadeLevels, planInterior } from '../../demo/buildings/portal-plan.mjs';
+import { facadeLevels, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
 import { chooseStairs } from '../../demo/buildings/interior-stairs.mjs';
 import { districtPaving, updateDistrictApproaches } from '../../demo/render/district-paving.mjs';
 import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
@@ -177,6 +178,45 @@ test('both Loire banks borrow one catalog and keep only their local roof observa
   const laser={...observation,lidarHeight:true};
   assert.equal(applyRoofSurvey({buildings:[generic]},[laser]).buildings[0].heightMeters,observation.totalHeight);
   assert.equal(applyRoofSurvey({buildings:[{...generic,roofHint:'hip'}]},[laser]).buildings[0].heightMeters,15);
+});
+
+test('Combleux streams one retried roof survey and keeps the measured asymmetric cross-section',async t=>{
+  const fetch=t.mock.method(globalThis,'fetch',async url=>{
+    assert.ok(url.pathname.endsWith('/combleux-roofs.json'));
+    return fetch.mock.callCount()===0?new Response(null,{status:503}):Response.json(combleuxRoofs);
+  });
+  const [west,east]=await Promise.all([
+    loadRoofSurvey({z:16,x:33129,y:22808}),loadRoofSurvey({z:16,x:33130,y:22808}),
+  ]);
+  assert.equal(fetch.mock.callCount(),2);
+  assert.equal(west.revision,east.revision);
+  assert.equal(west.revision,'ign-combleux-roofs-v1');
+  const fitted=west.observations.find(row=>row.id==='BATIMENT0000000208781980');
+  assert.equal(fitted.roofHint,'gable');
+  assert.ok(fitted.roofSection[0]>.7&&fitted.roofSection[1]>.6);
+  assert.ok(east.observations.some(observation=>observation.totalHeight>1.8));
+  const outline=fitted.rings[0];
+  const footprint={id:'mapped-house',sourceKey:'mapbox/test',outer:outline,holes:fitted.rings.slice(1),kind:'residential',
+    use:'residential',heightMeters:null,levels:null};
+  const result=applyRoofSurvey({buildings:[footprint]},west.observations,west.revision);
+  assert.equal(result.buildings[0].roofSection,fitted.roofSection);
+  assert.equal(result.buildings[0].id,footprint.id);
+  const slope=[[0,0,0],[8,0,0],[8,0,6],[0,0,6]];
+  const style=buildingVisualStyle(result.buildings[0],outline[0],[slope],0,0,6);
+  const levels=facadeLevels(style,style.height,'residential');
+  assert.ok(portalDimensions(0,levels.roomHeight,1.3,.93,'residential',false));
+  assert.ok(Math.abs((style.height+style.roofHeight)-(fitted.eave+fitted.roofHeightMeters))<1e-8);
+  assert.ok(Math.abs((style.height+style.roofSection[1]*style.roofHeight)-
+    (fitted.eave+fitted.roofSection[1]*fitted.roofHeightMeters))<1e-8);
+});
+
+test('fitted asymmetric gable panels reach the measured ridge and the higher eave',()=>{
+  const roof=fittedRoofFaces({outer:[[0,0,0],[8,0,0],[8,0,6],[0,0,6]],roofStyle:'gable',
+    roofAuthority:'surveyed',roofHeight:2,roofDirectionDegrees:180,roofSection:[.32,.42]},5);
+  const points=roof.surface.flat();
+  assert.ok(points.some(([,y,z])=>Math.abs(y-7)<1e-8&&Math.abs(z-1.92)<1e-8));
+  assert.ok(points.some(([,y,z])=>Math.abs(y-5.84)<1e-8&&Math.abs(z-6)<1e-8));
+  assert.ok(roof.walls.some(face=>face.every(([,y,z])=>y>=5-1e-8&&Math.abs(z-6)<1e-8)));
 });
 
 test('fitted roof panels cover a notched outline and leave its courtyard open',()=>{

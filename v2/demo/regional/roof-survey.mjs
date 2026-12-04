@@ -1,12 +1,15 @@
 import { regionalMercator } from './contract.mjs';
 import { normalizeBuildingProperties } from '../buildings/properties.mjs';
+import { fetchSurveyAsset } from './survey-download.mjs';
 
 export const ROOF_SURVEY_CREDIT='<a href="https://geoservices.ign.fr/lidarhd">© IGN · LiDAR HD et BD TOPO</a>';
 const semoyBounds=surveyBounds([1.943,47.937],[1.959,47.928]);
 const loireBounds=surveyBounds([1.8915,47.9019],[1.9288,47.8918]);
+const combleuxBounds=surveyBounds([1.98301,47.90439],[1.99376,47.89716]);
 const surveys=[
   {bounds:semoyBounds,revision:'ign-semoy-roofs-v1',asset:new URL('./catalog/semoy-roofs.json',import.meta.url)},
   {bounds:loireBounds,revision:'ign-orleans-loire-roofs-v1',asset:new URL('./catalog/loire-roofs.json',import.meta.url)},
+  {bounds:combleuxBounds,revision:'ign-combleux-roofs-v1',asset:new URL('./catalog/combleux-roofs.json',import.meta.url)},
 ];
 const loads=new Map();
 
@@ -65,10 +68,12 @@ function agreement(rings,bounds,observation) {
 }
 
 export function compileRoofSurvey(rows) {
-  return rows.map(([id,outline,roofHint,eave,roofHeightMeters,bearing,levels,roofMaterial,wallStructure,constructionYear,totalHeight,lidarHeight])=>{
+  return rows.map(([id,outline,roofHint,eave,roofHeightMeters,bearing,levels,roofMaterial,wallStructure,constructionYear,totalHeight,lidarHeight,section])=>{
     const rings=outline.map(ring=>ring.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])));
     const source=normalizeBuildingProperties({levels,roof_material:roofMaterial,facade_material:wallStructure});
-    return {id,rings,bounds:box(rings[0]),source,roofHint,eave,roofHeightMeters,bearing,constructionYear,totalHeight,lidarHeight:lidarHeight===1};
+    const roofSection=roofHint==='gable'&&Number.isFinite(bearing)&&Array.isArray(section)&&section.length===2&&
+      section.every(Number.isFinite)&&section[0]>=.19&&section[0]<=.81&&section[1]>=0&&section[1]<1 ? section : undefined;
+    return {id,rings,bounds:box(rings[0]),source,roofHint,eave,roofHeightMeters,bearing,constructionYear,totalHeight,lidarHeight:lidarHeight===1,roofSection};
   });
 }
 
@@ -117,6 +122,7 @@ export function applyRoofSurvey(tile,observations,revision) {
       ...(fitted?{
         heightMeters:roof.eave,heightReference:'eave',roofHint:roof.roofHint,roofHeightMeters:roof.roofHeightMeters,
         roofSurveyed:true,roofDirectionDegrees:roof.bearing??undefined,levels:building.levels??source.levels,
+        ...(roof.roofSection?{roofSection:roof.roofSection}:{}),
       }:height!==undefined?{heightMeters:height,heightReference:'total',levels:building.levels??source.levels}:{}),
     };
   });
@@ -143,12 +149,12 @@ export function loadRoofSurvey(tile) {
   const bounds=tileBounds(tile), survey=surveys.find(entry=>overlaps(bounds,entry.bounds));
   if(!survey)return null;
   if(!loads.has(survey.revision)){
-    const request=fetch(survey.asset,{signal:AbortSignal.timeout(2400)})
-      .then(response=>response.ok?response.json():[]).then(compileRoofSurvey).catch(()=>[]).then(indexRoofSurvey);
+    const request=fetchSurveyAsset(survey.asset,document=>indexRoofSurvey(
+      compileRoofSurvey(Array.isArray(document)?document:document.observations)));
     loads.set(survey.revision,request);
   }
-  return loads.get(survey.revision).then(({cells,observations})=>({
+  return loads.get(survey.revision).then(index=>({
     revision:survey.revision,
-    observations:tile.z===16 ? cells.get(`${tile.x}/${tile.y}`)??[] : observations.filter(row=>overlaps(bounds,row.bounds)),
+    observations:!index ? [] : tile.z===16 ? index.cells.get(`${tile.x}/${tile.y}`)??[] : index.observations.filter(row=>overlaps(bounds,row.bounds)),
   }));
 }

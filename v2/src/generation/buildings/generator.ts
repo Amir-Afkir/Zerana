@@ -46,6 +46,9 @@ interface Bounds {
   readonly south: number;
 }
 
+// Finished floor, 2.40 m of headroom and the minimum ceiling slab.
+const MIN_OCCUPIED_EAVE_METERS = 2.46;
+
 const palette = {
   loire: { walls:[0xe2d5bd,0xe9dcc8,0xd5c0a4,0xd9c6ac], roofs:[0x535663,0x60606a,0x9a6051], trim:0xefe5d5 },
   maghreb: { walls:[0xf0e7d4,0xf1eadf,0xe2cead,0xe6c8ac], roofs:[0xd5c2ac,0xcfb081,0xba977f], trim:0xe5ece7 },
@@ -515,7 +518,7 @@ function makeBuilding(
     ...(hasDepression ? {foundationFloors:floorsByEdge} : {}),
     ...chooseEntry(rings[0]!,roads,m,neighbours,style.groundFloorUse,pedestrianAreas,footprint,
       style.kind==='residential'&&style.groundFloorUse==='residential'&&
-      ['house','terraced'].includes(style.typology)&&style.height>=2.46&&!footprint.holes.length),
+      ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length),
   };
 }
 
@@ -529,8 +532,15 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const height=footprint.heightMeters??(footprint.kind==='industrial'?Math.max(5,floors*3.3):floors*3.05+.5);
   // BD TOPO measures its eave height from the lowest foot of a sloped building.
   const localHeight=footprint.heightReference==='eave'&&footprint.heightMeters!==null?Math.max(1.8,height-(high-low)):height;
-  const baselineRoof=roof(footprint,local,shortSpan,profile,seed,localHeight);
+  const originalRoof=roof(footprint,local,shortSpan,profile,seed,localHeight);
+  // Keep the ground floor usable where a measured pitch leaves room under the ridge.
+  const lift=originalRoof.roofAuthority==='surveyed'&&originalRoof.height+originalRoof.roofHeight>=MIN_OCCUPIED_EAVE_METERS+.12
+    ? Math.max(0,MIN_OCCUPIED_EAVE_METERS-originalRoof.height) : 0;
+  const baselineRoof=lift ? {...originalRoof,height:MIN_OCCUPIED_EAVE_METERS,roofHeight:originalRoof.roofHeight-lift} : originalRoof;
   const buildingRoof=districtRoof(footprint,local,profile,seed,floors,baselineRoof);
+  const section=buildingRoof.roofStyle==='gable'&&buildingRoof.roofAuthority==='surveyed'?footprint.roofSection:undefined;
+  const roofSection=section&&lift
+    ? [section[0],Math.max(0,section[1]*originalRoof.roofHeight-lift)/buildingRoof.roofHeight] as const : section;
   const use=footprint.use??footprint.kind;
   const typology=footprint.typology??(use==='residential'?(floors>=3?'apartment':'house'):'unknown');
   const groundFloorUse=groundUse(footprint,use,typology);
@@ -561,6 +571,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     ...(constructionYear===undefined?{}:{constructionYear}),
     ...(footprint.roofOrientation===undefined?{}:{roofOrientation:footprint.roofOrientation}),
     ...(footprint.roofDirectionDegrees===undefined?{}:{roofDirectionDegrees:footprint.roofDirectionDegrees}),
+    ...(roofSection?{roofSection}:{}),
     wallColor:wallColors[seed%wallColors.length]!, roofColor:roofColors[(seed>>>8)%roofColors.length]!, trimColor:colors.trim,
     ...(footprint.venue ? {venue:footprint.venue} : {}),
   } as const;

@@ -25,7 +25,7 @@ const ringArea=ring=>ring.reduce((sum,[x,y],i)=>{
 
 /** Clip the roof planes to the real outline. Both scene levels use the
  * same planes and the same gable margins, even on a footprint with extra nodes. */
-export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,roofStyle,roofHeight,roofDirectionDegrees}, top) {
+export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,roofStyle,roofHeight,roofDirectionDegrees,roofSection}, top) {
   if(!Number.isFinite(roofDirectionDegrees)||roofHeight<.12||!['gable','hip','shed'].includes(roofStyle))return null;
   if(roofAuthority!=='surveyed'&&(roofStyle==='shed'||pitchedRoofFrame(outer,roofOrientation,roofDirectionDegrees)))return null;
   const [dx,dz]=roofDownhill(roofDirectionDegrees), axis=[-dz,0,dx];
@@ -40,7 +40,9 @@ export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,ro
   let start=rings[0].length;
   for(const ring of rings.slice(1)){holeIndices.push(start);start+=ring.length;}
   const indices=earcut(points.flat(),holeIndices,2);
-  const planes=roofStyle==='shed' ? [[0,-1,1]] : [[0,2,0],[0,-2,2]];
+  const [ridge,farEave]=roofStyle==='gable'&&roofSection ? roofSection : [.5,0];
+  const fall=(farEave-1)/(1-ridge);
+  const planes=roofStyle==='shed' ? [[0,-1,1]] : [[0,1/ridge,0],[0,fall,1-fall*ridge]];
   if(roofStyle==='hip'){
     const slope=1/Math.min(.34,width/(2.4*length));
     planes.push([slope,0,0],[-slope,0,slope]);
