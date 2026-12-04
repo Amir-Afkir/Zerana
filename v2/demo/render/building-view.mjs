@@ -10,6 +10,7 @@ import { doorKey, entryRamp, facadeDoorBand, facadeLevels, facadeWindowBand, pla
 import { districtGarden } from './district-frontage.mjs';
 import { facadeWeathering } from './facade-weathering.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT, houseWindowFunctions, houseWindowSurface, houseWindowShadow } from './facade-glazing.mjs';
+import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, PLAIN_WINDOW_SLOT, windowCondition, windowConditionPhase, windowConditionFunctions } from './window-condition.mjs';
 
 const MAX_DETAILED_BAYS = 120;
 const MAX_SOFFIT_LEVEL_BAYS = 24;
@@ -167,7 +168,7 @@ function meshData() {
         windowGrid.push(grid ? (grid.first + (i >= 2 ? grid.columns : 0)) * 256 : 0,
           grid && (i === 1 || i === 2) ? grid.rows * WINDOW_ROW_SCALE : 0,
           grid ? Math.round((grid.width + WINDOW_RHYTHM_GRID_STRIDE * grid.rhythm + WINDOW_PARITY_GRID_STRIDE * grid.parity
-            + (grid.urban ? URBAN_WINDOW_GRID_OFFSET : 0)) * 256) : 0);
+            + (grid.urban ? URBAN_WINDOW_GRID_OFFSET : 0) + (grid.damage ? DAMAGE_GRID_FLAG : 0)) * 256) : 0);
       }
       windowBands.push(grid ? grid.bottom : 0,grid ? grid.top : 0);
       if(facadeEdge&&!isRoof&&Math.abs(normalY)<.18){
@@ -304,7 +305,7 @@ function glazingBar(data,edge,left,right,low,high,face,back,color,finish,horizon
   }
 }
 
-function houseWindow(data,edge,left,right,low,high,palette,variant){
+function houseWindow(data,edge,left,right,low,high,palette,variant,damage){
   const {color,traditional}=palette.windowJoinery;
   const depth=traditional ? .19 : .146;
   const finish=traditional ? FINISH.paintedBoards : FINISH.aluminium;
@@ -328,7 +329,7 @@ function houseWindow(data,edge,left,right,low,high,palette,variant){
   const glassTint=palette.glass.clone().multiplyScalar(.89+.22*variant);
   const slot=HOUSE_WINDOW_SLOT+(variant<.26 ? 0 : variant<.54 ? 1 : variant<.86 ? 2 : 3);
   wall(data,edge,x0-.012,x1+.012,y0-.012,y1+.012,glassTint,-depth,HOUSE_GLASS,
-    {edge,left:x0,low:y0,width:x1-x0,height:y1-y0,slot});
+    {edge,left:x0,low:y0,width:x1-x0,height:y1-y0,slot:slot+damage});
   if(x1-x0>.47){
     const centre=x0+(x1-x0)*(traditional || variant<.64 ? .5 : .64);
     const half=traditional ? .023 : .025;
@@ -346,7 +347,7 @@ function houseWindow(data,edge,left,right,low,high,palette,variant){
   data.houseWindows=(data.houseWindows??0)+1;
 }
 
-function opening(data, edge, left, right, low, high, palette, type, variant) {
+function opening(data, edge, left, right, low, high, palette, type, variant, damage) {
   const glazedEntry = type === 'shop' || type === 'public';
   const depth = glazedEntry ? 0.075 : 0.13;
   openingReveal(data, edge, left, right, low, high, palette, depth);
@@ -363,9 +364,11 @@ function opening(data, edge, left, right, low, high, palette, type, variant) {
   const divider = low + glazing * (type === 'door' ? 0.50 : 0.62);
   const frameColor = type === 'door' ? palette.door : palette.frame;
   wall(data, edge, left, right, low, high, frameColor, -depth);
+  const wearUv=damage ? {edge,left:left+frame,low:low+frame,width:right-left-2*frame,
+    height:high-low-2*frame,slot:PLAIN_WINDOW_SLOT+damage} : undefined;
   const pane=(bottom,top,color)=>{
     const x0=left+frame,x1=right-frame, inset=-depth+.008;
-    wall(data,edge,x0,x1,bottom,top,color,inset,FINISH.glass);
+    wall(data,edge,x0,x1,bottom,top,color,inset,FINISH.glass,wearUv);
   };
   if (type === 'door') {
     wall(data,edge,left+frame,right-frame,low+frame,divider,palette.door,-depth+.008,FINISH.wood);
@@ -488,7 +491,7 @@ function swingShutter(data,edge,left,right,bottom,top,paint,hingeOnRight) {
   }
 }
 
-function urbanOpening(data, edge, left, right, bottom, top, palette, entrance, shop, variant) {
+function urbanOpening(data, edge, left, right, bottom, top, palette, entrance, shop, variant, damage) {
   const depth = shop ? 0.08 : 0.15;
   const frame = Math.min(0.064, (right-left)*0.12, (top-bottom)*0.12);
   const frameTint = variant < 0.34 ? palette.aluminiumLight : palette.aluminiumDark;
@@ -496,6 +499,9 @@ function urbanOpening(data, edge, left, right, bottom, top, palette, entrance, s
   const glassTop = top - frame, glassLeft = left + frame, glassRight = right - frame;
   const moduleUv = shop && !entrance ? undefined : { edge, left, low: bottom, width: right-left,
     height: top-bottom, slot: entrance ? ATLAS_SLOT.door : ATLAS_SLOT.window };
+  const glassUv=damage ? moduleUv ? {...moduleUv,slot:moduleUv.slot+damage} : {
+    edge,left:glassLeft,low:lowerRail,width:glassRight-glassLeft,height:glassTop-lowerRail,slot:PLAIN_WINDOW_SLOT+damage,
+  } : moduleUv;
   openingReveal(data, edge, left, right, bottom, top, palette, depth);
   wall(data, edge, left, right, bottom, top, frameTint, -depth, FINISH.aluminium, moduleUv);
   if (entrance) {
@@ -505,8 +511,8 @@ function urbanOpening(data, edge, left, right, bottom, top, palette, entrance, s
       palette.aluminiumLight, -depth + 0.052, FINISH.aluminium);
   } else {
     const mullion = glassLeft + (glassRight - glassLeft) * (variant < 0.5 ? 0.5 : 0.69);
-    wall(data, edge, glassLeft, mullion - 0.023, lowerRail, glassTop, palette.urbanGlass, -depth + 0.012, FINISH.glass, moduleUv);
-    wall(data, edge, mullion + 0.023, glassRight, lowerRail, glassTop, palette.urbanGlassLight, -depth + 0.012, FINISH.glass, moduleUv);
+    wall(data, edge, glassLeft, mullion - 0.023, lowerRail, glassTop, palette.urbanGlass, -depth + 0.012, FINISH.glass, glassUv);
+    wall(data, edge, mullion + 0.023, glassRight, lowerRail, glassTop, palette.urbanGlassLight, -depth + 0.012, FINISH.glass, glassUv);
   }
   data.facadeModules++;
 }
@@ -640,6 +646,7 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
       data.approaches.push({center:wallPoint(edge,(left+right)*.5,bottom),outward:[edge.dz,-edge.dx],width:openingWidth,garage,edge});
     }
     const variant = ((seed + bay * 7 + floor * 11 + Math.floor(edge.length * 13)) % 17) / 17;
+    const damage=floor===0&&!portalBay ? windowCondition(edge.conditionPhase,bay) : 0;
 
     wall(data, edge, start, left, low, high, wallTint, 0, finish);
     wall(data, edge, right, end, low, high, wallTint, 0, finish);
@@ -648,13 +655,13 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     const portal = dimensions && addPortal(data,building,edge,left,right,dimensions,palette,groundFloor,loading,garage);
     const opticalWindow=!modularRow&&!portalBay&&!shop&&palette.domestic;
     if (modularRow) {
-      if (!portal) urbanOpening(data, edge, left, right, bottom, top, palette, entrance, shop, variant);
+      if (!portal) urbanOpening(data, edge, left, right, bottom, top, palette, entrance, shop, variant,damage);
       if (!shop || entrance) urbanSurround(data, edge, start, end, left, right, bottom, top, high, palette, entrance);
     } else if (opticalWindow) {
-      houseWindow(data,edge,left,right,bottom,top,palette,variant);
+      houseWindow(data,edge,left,right,bottom,top,palette,variant,damage);
     } else if (!portal) {
       opening(data, edge, left, right, bottom, top, palette,
-        loading ? 'loading' : publicDoor ? 'public' : entrance ? 'door' : shop ? 'shop' : 'window', variant);
+        loading ? 'loading' : publicDoor ? 'public' : entrance ? 'door' : shop ? 'shop' : 'window', variant,damage);
     }
     if (data.doors && floor===0 && !portalBay && !opticalWindow) {
       wall(data,edge,left,right,bottom,top,palette.trim,-.161);
@@ -771,9 +778,11 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     if (count <= 0 || first >= last) return;
     const {width,windows,color,finish,rhythm}=layout;
     const storey = (ceiling-bottom)/count;
+    const phase=layout===groundLayout ? edge.conditionPhase : undefined;
     const grid = windows && (edge.exterior || palette.urbanModules) && width > 1.08
       ? { first, columns:last-first, rows:count, width:windows.width/width, urban:palette.urbanModules, rhythm, parity:windows.parity,
-        bottom:Math.round(65535*windows.bottom/storey), top:Math.round(65535*windows.top/storey) } : undefined;
+        damage:phase!==undefined,bottom:phase===undefined ? Math.round(65535*windows.bottom/storey) : Math.round(4095*windows.bottom/storey)*16+phase,
+        top:Math.round(65535*windows.top/storey) } : undefined;
     const start = first * width, end = last * width;
     data.polygon([wallPoint(edge,start,bottom),wallPoint(edge,start,ceiling),wallPoint(edge,end,ceiling),
       wallPoint(edge,end,bottom)],color,finish,false,grid);
@@ -1126,6 +1135,11 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
       edge.face=edge.shopFront||edge.isEntrance||alignment>.72 ? 'front' : alignment<-.72 ? 'rear' : 'side';
       edge.partyWall=partyWalls.has(edge.index);
       if (edge.partyWall) edge.partyWallHeight=partyHeights?.get(edge.index);
+      if(!showUses&&!raised&&!edge.partyWall&&front&&edge.face==='front'&&
+        (building.kind==='residential'||building.kind==='commercial'||building.kind==='industrial')){
+        const shop=(edge.isEntrance||edge.shopFront)&&groundFloorUse(building)==='retail';
+        edge.conditionPhase=windowConditionPhase(seed,edge.index,shop||building.kind==='industrial');
+      }
       if (raised) edge.isEntrance=edge.shopFront=false;
       if(!edge.partyWall&&building.garageAccess?.edge===edge.index){
         const {fraction}=building.garageAccess;
@@ -1249,7 +1263,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v18/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v19/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
@@ -1295,6 +1309,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       }
       ` : ''}
       uniform sampler2D zeranaBuildingGrain;
+      ${windowConditionFunctions}
       varying vec2 vBuildingMetricUv;
       varying float vBuildingFinish;
       varying vec3 vBuildingGrid;
@@ -1307,7 +1322,10 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       bool cutStone = finish==${FINISH.cutStone}.;
       vec2 meters = vBuildingMetricUv;
       vec2 pixelWidth = max(fwidth(meters), vec2(.001));
-      float closeDetail = 1.0 - smoothstep(18.0, 75.0, length(vViewPosition));
+      float viewDistance=length(vViewPosition);
+      float closeDetail = 1.0 - smoothstep(18.0, 75.0, viewDistance);
+      float encodedSlot=vBuildingGrid.z<0.?floor(-256.*vBuildingGrid.z+.5)/256.:0.;
+      float facadeSlot=floor(mod(encodedSlot,${DAMAGE_SLOT_STRIDE}.));
       ${interiors ? `
       bool interiorWall = !gl_FrontFacing && vBuildingGroundHeights.y<99. && vBuildingGroundHeights.y>.015 &&
         (finish==0. || finish==1. || finish==2. || finish==6. || finish==10. || cutStone);
@@ -1412,11 +1430,16 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         diffuseColor.rgb *= 1.0 + closeDetail * contrast ${scans ? '* (1. - scanWeight)' : ''};
       }
       vec2 gridAA=clamp(fwidth(vBuildingGrid.xy),vec2(.001),vec2(.25));
+      float damage=encodedSlot>=${DAMAGE_SLOT_STRIDE}. ? encodedSlot-facadeSlot : 0.;
+      float damageCoverage=glazing;
+      vec2 damageUv=vBuildingGrid.xy, damageAA=gridAA;
       if(vBuildingGrid.z>0.){
-        float gridStyle = mod(vBuildingGrid.z, ${WINDOW_PARITY_GRID_STRIDE}.);
+        bool exposed=vBuildingGrid.z>=${DAMAGE_GRID_FLAG}.;
+        float gridType=exposed?vBuildingGrid.z-${DAMAGE_GRID_FLAG}.:vBuildingGrid.z;
+        float gridStyle = mod(gridType, ${WINDOW_PARITY_GRID_STRIDE}.);
         float profile = mod(gridStyle, ${WINDOW_RHYTHM_GRID_STRIDE}.);
         float rhythm = floor(gridStyle / ${WINDOW_RHYTHM_GRID_STRIDE}.);
-        float windowParity = floor(vBuildingGrid.z / ${WINDOW_PARITY_GRID_STRIDE}.);
+        float windowParity = floor(gridType / ${WINDOW_PARITY_GRID_STRIDE}.);
         bool urban = profile > ${URBAN_WINDOW_GRID_OFFSET}.;
         float width = profile - (urban ? ${URBAN_WINDOW_GRID_OFFSET}. : 0.);
         float bay = floor(vBuildingGrid.x);
@@ -1424,6 +1447,8 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         float shift = rhythm < .5 ? 0. : rhythm < 1.5 ? .10*parity
           : rhythm < 2.5 ? -.08*parity : .08*(1.-mod(bay,3.));
         float bottom = vBuildingWindowBand.x, top = vBuildingWindowBand.y;
+        float band=exposed?floor(bottom*65535.+.5):0.;
+        if(exposed)bottom=floor(band/16.)/4095.;
         vec2 p=fract(vBuildingGrid.xy)-vec2(.5+shift,(top+bottom)*.5);
         vec2 halfWindow = vec2(width*.5,(top-bottom)*.5);
         vec2 edge=halfWindow-abs(p);
@@ -1449,16 +1474,33 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         ` : ''}
         diffuseColor.rgb=mix(diffuseColor.rgb,windowColor,mask);
         materialRoughness=mix(materialRoughness,.29,mask*glass);
+        if(exposed&&viewDistance<48.&&mask*glass>.002&&gl_FrontFacing){
+          damage=zeranaWindowCondition(mod(band,16.),bay);
+          damageCoverage=mask*glass;
+          damageUv=p/(2.*halfWindow)+.5;
+          damageAA=gridAA/(2.*halfWindow);
+        }
         ${scans ? 'scanWeight *= 1.-mask;' : ''}
       }
       ${facadeAtlas ? `
-      if (vBuildingGrid.z < -0.5 && vBuildingGrid.z > -4.5 && zeranaFacadeReady > .5 && closeDetail > .001) {
-        vec4 surface = sampleFacade(-vBuildingGrid.z, vBuildingGrid.xy);
+      if (facadeSlot > .5 && facadeSlot < 4.5 && zeranaFacadeReady > .5 && closeDetail > .001) {
+        vec4 surface = sampleFacade(facadeSlot, vBuildingGrid.xy);
         float coverage = .9 * surface.a * closeDetail;
         diffuseColor.rgb = mix(diffuseColor.rgb, surface.rgb, coverage);
         ${scans ? 'scanWeight *= 1. - coverage;' : ''}
       }
       ` : ''}
+      float fractureEdge=0.;
+      if(damage>0.&&damageCoverage>.002&&gl_FrontFacing&&viewDistance<48.){
+        bool boarded=damage>=${DAMAGE_SLOT_STRIDE*3}.;
+        float reach=1.-smoothstep(boarded?22.:13.,boarded?48.:34.,viewDistance);
+        vec3 timber;
+        vec2 wear=zeranaWindowDamage(damageUv,damageAA,damage,meters,pixelWidth,timber)*reach*damageCoverage;
+        fractureEdge=wear.x*(1.-.55*curtain);
+        if(boarded||!houseWindow)diffuseColor.rgb=mix(diffuseColor.rgb,boarded?timber:vec3(.034,.030,.025),wear.y*.96);
+        glazing*=1.-wear.y*.97;
+        materialRoughness=mix(materialRoughness,.88,wear.y);
+      }
     `).replace('#include <aomap_fragment>',`
       #include <aomap_fragment>
       reflectedLight.indirectDiffuse *= 1. - .47 * contact;
@@ -1470,9 +1512,9 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
     `);
     if(scans)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
       '#include <normal_fragment_maps>\n'+scanNormal);
-    if(sky||houseGlazing)shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
       ${houseGlazing ? `if(houseWindow&&gl_FrontFacing){
-        vec3 room=houseRoomColor(vBuildingGrid.xy,normalize(vViewPosition),normal,-vBuildingGrid.z);
+        vec3 room=houseRoomColor(vBuildingGrid.xy,normalize(vViewPosition),normal,facadeSlot);
         ${sky ? 'room*=mix(1.,.095,districtSkyNight);' : ''}
         outgoingLight=mix(room,outgoingLight,curtain);
       }` : ''}
@@ -1484,6 +1526,10 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         float amount=houseWindow ? .19+.62*fresnel-.09*curtain : .24+.48*fresnel;
         outgoingLight=mix(outgoingLight,reflection,glazing*amount);
       }` : ''}
+      if(fractureEdge>.001){
+        vec3 sharpEdge=max(outgoingLight*1.19,vec3(.36,.43,.42)${sky?'*mix(1.,.18,districtSkyNight)':''});
+        outgoingLight=mix(outgoingLight,sharpEdge,fractureEdge*.68);
+      }
       #include <opaque_fragment>`);
   };
   return material;

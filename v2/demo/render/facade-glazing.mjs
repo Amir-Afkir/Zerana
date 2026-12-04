@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DAMAGE_SLOT_STRIDE } from './window-condition.mjs';
 
 export const HOUSE_GLASS = 17;
 export const HOUSE_WINDOW_SLOT = 5;
@@ -45,7 +46,7 @@ export const houseWindowSurface = /* glsl */`
   bool houseWindow=finish==${HOUSE_GLASS}.;
   float curtain=0.;
   if(houseWindow){
-    vec2 sides=houseCurtainWidth(-vBuildingGrid.z);
+    vec2 sides=houseCurtainWidth(facadeSlot);
     float distanceToCloth=max(sides.x-vBuildingGrid.x,vBuildingGrid.x-(1.-sides.y));
     float pixel=clamp(fwidth(vBuildingGrid.x),.002,.08);
     curtain=float(sides.x+sides.y>0.)*smoothstep(-pixel,pixel,distanceToCloth);
@@ -69,7 +70,8 @@ export function houseWindowShadow() {
       ${curtainWidth}
       ${shader.fragmentShader}`.replace('#include <alphatest_fragment>',`#include <alphatest_fragment>
       if(vHouseShadow.z==${HOUSE_GLASS}.){
-        vec2 sides=houseCurtainWidth(-vHouseShadow.y);
+        float slot=floor(-vHouseShadow.y*256.+.5)/256.;
+        vec2 sides=houseCurtainWidth(floor(mod(slot,${DAMAGE_SLOT_STRIDE}.)));
         if(vHouseShadow.x>sides.x&&vHouseShadow.x<1.-sides.y)discard;
       }`);
   };

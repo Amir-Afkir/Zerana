@@ -136,6 +136,14 @@ Quand le joueur a déjà un appui et que le streaming du même monde peut se pou
 
 En libérant les textures retardées après 35 s sur la version corrigée, le jeu passe automatiquement à la marche. L’écran de jeu est resté masqué jusqu’au contrôle final. La révision du monde, le cycle de streaming et les douze géométries préparées sont conservés.
 
+## Vitrages et devantures abandonnées
+
+Le relevé des 152 tuiles archivées représente 47 806 entités bâties, marges de tuiles comprises. Aucun attribut des bâtiments ne décrit l’état d’un vitrage. Le jeu applique une dégradation fictive, déterministe par bâtiment, façade et travée. Elle forme des groupes au rez-de-chaussée des façades tournées vers la rue. Une partie des fenêtres reste intacte au sein de chaque groupe. Les planches concernent les commerces et les bâtiments industriels. Les accès restent praticables.
+
+Les vitres détaillées et les fenêtres peintes sur le mur partagent la sélection procédurale. Les anciennes coordonnées de vitrage encodent aussi les fissures, les éclats et les planches. La mise à jour conserve les sommets, les matériaux mutualisés, les ombres des rideaux, les collisions et les budgets de téléchargement. Les éclats atténuent le reflet du vitrage à l’endroit où le verre manque. Les motifs s’estompent avec la distance avant la transition vers les façades lointaines.
+
+Les prises à hauteur de joueur montrent une devanture condamnée à Orléans, des éclats à Semoy et Tétouan, et une fissure à Paris. Les quatre marches appariées gardent 25 cellules visibles et les mêmes effectifs de bâtiments et d’entrées. Le 95e centile du temps entre images reste entre 16,7 et 16,8 ms dans ces parcours sur la machine de test. L’indicateur de rendu donne 144 appels à Tétouan et 132 à Orléans dans les vues appariées. Ces observations portent sur les trajets instrumentés.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

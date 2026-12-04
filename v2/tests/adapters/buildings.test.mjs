@@ -8,6 +8,7 @@ import { projectMercator } from '../../src/geo/mercator.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { buildBuildingPacket, buildingVisualStyle, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { buildingSeed } from '../../src/generation/buildings/model.ts';
 import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
@@ -27,6 +28,7 @@ import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
 import { BuildingView } from '../../demo/render/building-view.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT } from '../../demo/render/facade-glazing.mjs';
+import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, windowCondition, windowConditionPhase } from '../../demo/render/window-condition.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
@@ -35,6 +37,36 @@ import { districtPaving, updateDistrictApproaches } from '../../demo/render/dist
 import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
 
 const metadata={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
+
+test('street-facing damage is deterministic and uses existing glazing or ground window grid',()=>{
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const store={sourceKey:'fixture',outer:[[0,0,0],[34,0,0],[34,0,8],[0,0,8]],holes:[],
+    baseY:.03,height:7.6,roofHeight:0,floors:2,kind:'commercial',groundFloorUse:'retail',
+    wallMaterial:'plaster',roofStyle:'flat',profile:'loire',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0};
+  const id=Array.from({length:128},(_,i)=>`store-${i}`).find(id=>{
+    const phase=windowConditionPhase(buildingSeed(id),0,true);
+    return Array.from({length:8},(_,bay)=>windowCondition(phase,bay)).some(code=>code>=3*DAMAGE_SLOT_STRIDE);
+  });
+  assert.ok(id);
+  const stage=buildings=>view.stage(cell,{terrainSourceId:'fixture',buildings});
+  const first=stage([{...store,id}]), second=stage([{...store,id}]);
+  const grid=first.geometry.getAttribute('buildingGrid'), pos=first.geometry.getAttribute('position');
+  assert.deepEqual(grid.array,second.geometry.getAttribute('buildingGrid').array);
+  assert.deepEqual(first.doors[0].collision,second.doors[0].collision);
+  const damage=Array.from({length:grid.count},(_,i)=>i).filter(i=>grid.getZ(i)<=-DAMAGE_SLOT_STRIDE*256);
+  assert.ok(damage.some(i=>grid.getZ(i)<=-3*DAMAGE_SLOT_STRIDE*256));
+  assert.ok(damage.every(i=>Math.abs(pos.getZ(i))<.2 && pos.getY(i)<4.4));
+
+  const dense=stage([{...store,id},...Array.from({length:28},(_,i)=>({
+    ...store,id:`rear-${i}`,entryEdge:undefined,outer:store.outer.map(([x,y,z])=>[x,y,z+12+10*i]),
+  }))]);
+  const compactGrid=dense.geometry.getAttribute('buildingGrid'), compactPos=dense.geometry.getAttribute('position');
+  const eligible=Array.from({length:compactGrid.count},(_,i)=>i).filter(i=>compactGrid.getZ(i)>=DAMAGE_GRID_FLAG*256);
+  assert.ok(eligible.length);
+  assert.ok(eligible.every(i=>Math.abs(compactPos.getZ(i))<.001 && compactPos.getY(i)<4.4));
+  for(const handle of [first,second,dense])view.remove(handle);
+});
 
 test('only estimated hedge sections that span an exterior entrance are cleared',()=>{
   const hedge=(x,z,origin='inferred',id='mapped/hedge/parcel-hedge/test')=>
