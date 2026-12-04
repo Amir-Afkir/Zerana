@@ -3,6 +3,7 @@ import type { BuildingPacket, BuildingVertex, GeneratedBuilding } from '../gener
 import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
 import type { Vec3 } from '../geo/linear.js';
 import { TriangleIndex } from './geometry.js';
+import { PARKED_VEHICLES } from './parking-vehicles.js';
 
 const CAPSULE_CLEARANCE_METERS = .35;
 const CAPSULE_HEIGHT_METERS = 1.8;
@@ -46,11 +47,13 @@ function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
  * can add visual detail without changing the movement surface. */
 export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: BuildingPacket, avoidFoot?: Vec3,
   spawnFoot?: Vec3, entries?: ReadonlyMap<string, BuildingEntry | readonly BuildingEntry[]>,
-  gardenWalls: readonly Vec3[] = [], soffits?: ReadonlyMap<string, readonly Vec3[]>): TriangleIndex | null {
+  gardenWalls: readonly Vec3[] = [], soffits?: ReadonlyMap<string, readonly Vec3[]>, vehicles:readonly Vec3[] = []): TriangleIndex | null {
   if (packet.schema!==BUILDING_VERSION || packet.terrainSourceId!==terrain.sourceId ||
       packet.buildings.length>BUILDING_LIMITS.maxBuildingsPerCell || [avoidFoot,spawnFoot].some(foot => foot && !foot.every(Number.isFinite)) ||
       gardenWalls.length%3 || gardenWalls.length>3*packet.buildings.length*BUILDING_LIMITS.maxGardenWallTrianglesPerBuilding ||
-      gardenWalls.some(point=>point.length!==3||!point.every(Number.isFinite)))
+      gardenWalls.some(point=>point.length!==3||!point.every(Number.isFinite)) ||
+      vehicles.length%3 || vehicles.length>3*PARKED_VEHICLES.maxPerCell*PARKED_VEHICLES.trianglesPerVehicle ||
+      vehicles.some(point=>point.length!==3||!point.every(Number.isFinite)))
     throw new Error('INVALID_BUILDING_WALLS');
   const positions: number[] = [], indices: number[] = [];
   let points = 0;
@@ -122,6 +125,10 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
     }
   }
   for (const point of gardenWalls) {
+    indices.push(positions.length/3);
+    positions.push(...point);
+  }
+  for (const point of vehicles) {
     indices.push(positions.length/3);
     positions.push(...point);
   }

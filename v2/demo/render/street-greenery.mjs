@@ -2,6 +2,8 @@ import { loadStreetFoliage, loadStreetFurniture, disposeStreetModel, STREET_FURN
 import { woodlandTreeGeometry } from './woodland-tree.mjs';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { parkedVehicles } from '../../src/physics/parking-vehicles.ts';
+import { vehicleBatch, vehicleGeometry, vehicleMaterial } from './vehicle-models.mjs';
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 import { treeInstanceAppearance } from './woodland-canopy.mjs';
 import { clearHedgeEntrances } from './district-frontage.mjs';
@@ -336,6 +338,10 @@ export class StreetGreeneryView {
     const { trees=[], lamps=[], furnishings: streetFurniture=[], ferns=[] } = dressing??{};
     const qualified=clearHedgeEntrances(streetFurniture,building?.doors??[]);
     const furnishings=gardenPlants.length ? [...qualified,...gardenPlants] : qualified;
+    const vehicles=bundle.landCover?.parkingPaint ? parkedVehicles(cell.packet,bundle.landCover,{
+      ground:bundle.colliderIndex, buildings:bundle.buildings?.buildings, entrances:building?.doors,
+      obstacles:[...lamps,...trees,...furnishings].map(item=>item.position),
+    }) : [];
     const group = new THREE.Group();
     const meshes = [], resources = [], loadLevels = [];
     const plants = [];
@@ -422,6 +428,25 @@ export class StreetGreeneryView {
         }
       }
       append('procedural-street-lamps', lampGeometry, lamps, 'lamp');
+      if (vehicles.length) {
+        const material=this.materials.get('parked-vehicles')??vehicleMaterial();
+        this.materials.set('parked-vehicles',material);
+        for(const body of ['hatchback','estate']){
+          const batch=vehicles.filter(vehicle=>vehicle.body===body);
+          if(!batch.length)continue;
+          const near=vehicleBatch(geometryFor(body,()=>vehicleGeometry(body)),material,batch);
+          const distant=new THREE.InstancedMesh(geometryFor(body+'-distance',()=>vehicleGeometry(body,true)),material,near.count);
+          distant.name=near.name+'-distance';
+          distant.instanceMatrix=near.instanceMatrix;
+          distant.instanceColor=near.instanceColor;
+          distant.castShadow=distant.receiveShadow=true;
+          distant.computeBoundingSphere();
+          distant.visible=false;
+          attach(near);
+          attach(distant);
+          loadLevels.push({near,distant});
+        }
+      }
       for (const kind of ['hedge','bench','bin','bollard','bus_shelter','bus_stop','memorial','fence','wood_fence','stump','boulder','vine','soccer_goal','basket','swing']) {
         append('procedural-furniture-' + kind, () => furnitureGeometry(kind),
           furnishings.filter(item => item.kind === kind), kind, kind !== 'hedge');
@@ -441,7 +466,7 @@ export class StreetGreeneryView {
       const groundGeometry=groundPlants?.geometry;
       const groundBytes=groundGeometry ? [groundGeometry.index,...Object.values(groundGeometry.attributes)]
         .reduce((sum,attribute)=>sum+attribute.array.byteLength,groundPlants.userData.selection.plots.byteLength) : 0;
-      return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, loadLevels, plants, groundPlants,
+      return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, vehicles, loadLevels, plants, groundPlants,
         lastLodUpdate: -Infinity, stats: { bytes: bytes + plantBytes + groundBytes }, disposed: false };
     } catch (error) {
       group.removeFromParent();

@@ -6,6 +6,17 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeStreetModel, loadStreetFoliage, prepareStreetFurniture, STREET_FURNITURE_MODELS } from '../../demo/render/street-models.mjs';
 import { StreetGreeneryView } from '../../demo/render/street-greenery.mjs';
 import {WoodlandCanopyAtlases} from '../../demo/render/woodland-canopy.mjs';
+import { vehicleGeometry } from '../../demo/render/vehicle-models.mjs';
+import { MercatorCellScheme } from '../../src/geo/mercator-cell-scheme.ts';
+import { geodeticDegrees } from '../../src/geo/geodetic.ts';
+import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
+import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
+import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
+import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { BUILDING_VERSION } from '../../src/generation/buildings/model.ts';
+import { PARKED_VEHICLES, parkedVehicles, VEHICLE_BODY, vehicleArrival, vehiclePoint, vehicleSolids } from '../../src/physics/parking-vehicles.ts';
+import { buildBuildingWallIndex } from '../../src/physics/building-walls.ts';
+import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
 
 test('the furniture pack imports each PBR model and shares it between metric street instances', async () => {
   const file=await readFile(new URL('../demo/assets/streets/street-furniture.glb',import.meta.url));
@@ -87,4 +98,47 @@ test('the distant and street canopies borrow one atlas with a shared lifetime',a
   assert.equal(disposed,0);
   canopies.dispose();
   assert.equal(disposed,1);
+});
+
+test('parked vehicles claim complete paved bays and use the same poses for rendering and collisions',()=>{
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(2,48,0),19);
+  const sampler=new TerrainSampler(syntheticElevation('flat'));
+  const terrain=buildTerrainCell(id,sampler,8);
+  const cover={size:64,materialIds:new Uint8Array(64**2).fill(LAND_SURFACE_IDS.ASPHALT),
+    parkingPaint:new Float32Array([-8,51,0,45,-8,0,51,4.8])};
+  const vehicles=parkedVehicles(terrain,cover);
+  assert.ok(vehicles.length>0&&vehicles.length<=PARKED_VEHICLES.maxPerCell);
+  assert.deepEqual(parkedVehicles(terrain,cover),vehicles);
+  assert.equal(parkedVehicles(terrain,{...cover,materialIds:new Uint8Array(64**2).fill(LAND_SURFACE_IDS.WATER)}).length,0);
+  assert.equal(parkedVehicles(terrain,{...cover,parkingPaint:new Float32Array([-8,51,0,45,.8,0,51,4.8])}).length,0);
+  const near=vehicles[0], {width,length}=VEHICLE_BODY[near.body];
+  const doorway={hinge:vehiclePoint(near,[-.5,0,.4]),dx:1,dz:0,width:1.55};
+  const qualified=parkedVehicles(terrain,cover,{entrances:[doorway]});
+  assert.ok(qualified.every(car=>car.seed!==near.seed));
+  assert.equal(vehicleSolids(vehicles).length,vehicles.length*PARKED_VEHICLES.trianglesPerVehicle*3);
+
+  const walls=buildBuildingWallIndex(terrain,{schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings:[]},
+    undefined,undefined,undefined,[],undefined,vehicleSolids([near]));
+  const world=new TerrainPhysics([terrain],terrain.anchor);
+  assert.equal(world.setBuildingWalls(terrain,walls),true);
+  const cross=(z)=>world.move({foot:vehiclePoint(near,[width*.5+1,0,z]),up:[0,1,0],height:1.8,radius:.3},
+    near.right.map(v=>-v*4));
+  const sideDistance=result=>result.position.reduce((sum,value,i)=>sum+(value-near.position[i])*near.right[i],0);
+  assert.ok(sideDistance(cross(0))>width*.5,'the side of the car stops a walking player');
+  assert.ok(sideDistance(cross(length*.5+.65))<-width*.5,'the lane ahead of the car stays clear');
+  assert.equal(vehicleArrival([near],near.position).length,4);
+  world.dispose();
+
+  for(const body of ['hatchback','estate']){
+    const close=vehicleGeometry(body), far=vehicleGeometry(body,true);
+    for (const model of [close,far]) {
+      model.computeBoundingBox();
+      assert.ok(model.boundingBox.min.y>=-.002&&model.boundingBox.max.y>=VEHICLE_BODY[body].roof-.001);
+      assert.ok(model.attributes.position.array.every(Number.isFinite));
+    }
+    assert.ok(far.attributes.position.count<close.attributes.position.count*.55);
+    assert.ok(close.boundingBox.min.distanceTo(far.boundingBox.min)<.035);
+    close.dispose();
+    far.dispose();
+  }
 });

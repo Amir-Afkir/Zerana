@@ -3,6 +3,7 @@ import type { GeoAnchor } from '../geo/enu.js';
 import { createGeoAnchor } from '../geo/enu.js';
 import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
 import { BUILDING_LIMITS } from '../generation/buildings/model.js';
+import { PARKED_VEHICLES } from './parking-vehicles.js';
 import { frameTransform, transformPoint, transformDirection } from '../geo/floating-origin.js';
 import type { LocalFrameTransform } from '../geo/floating-origin.js';
 import { vector } from '../geo/linear.js';
@@ -16,7 +17,7 @@ export const COLLISION = Object.freeze({skinMeters:.015, toleranceMeters:1e-6, m
   maxStreamCellTriangles:Math.floor(22000/3),
   maxBuildingWallTrianglesPerCell:4*BUILDING_LIMITS.maxCellPoints+
     (48+4*BUILDING_LIMITS.maxEntryRisers+BUILDING_LIMITS.maxGardenWallTrianglesPerBuilding)*BUILDING_LIMITS.maxBuildingsPerCell+
-    BUILDING_LIMITS.maxStairCollisionTrianglesPerCell,
+    BUILDING_LIMITS.maxStairCollisionTrianglesPerCell+PARKED_VEHICLES.maxPerCell*PARKED_VEHICLES.trianglesPerVehicle,
   maxBuildingFloorTrianglesPerCell:2*BUILDING_LIMITS.maxCellPoints+8*BUILDING_LIMITS.maxBuildingsPerCell+BUILDING_LIMITS.maxStairCollisionTrianglesPerCell,
   maxBuildingDoorTrianglesPerCell:2*BUILDING_LIMITS.maxBuildingsPerCell, maxWalkableTrianglesPerCell:8192});
 const RAY_EDGE_TOLERANCE_METERS = 2e-5;

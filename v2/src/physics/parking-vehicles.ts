@@ -1,0 +1,175 @@
+import { buildingSeed } from '../generation/buildings/model.js';
+import type { BuildingPacket } from '../generation/buildings/model.js';
+import { PARKING_PAINT } from '../generation/environment/parking-layout.js';
+import { LAND_SURFACE_IDS } from '../generation/environment/land-cover.js';
+import type { LandCoverTexture } from '../generation/environment/land-cover.js';
+import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
+import { sampleTerrainGrid } from '../generation/terrain/surface-query.js';
+import { buildingOccupies } from '../generation/dressing/street-greenery.js';
+import { add, cross, dot, rayTriangle, scale, sub, unit } from './geometry.js';
+import type { TriangleIndex } from './geometry.js';
+import type { Vec3 } from '../geo/linear.js';
+
+const PAVING = new Set<number>([LAND_SURFACE_IDS.ASPHALT, LAND_SURFACE_IDS.CONCRETE, LAND_SURFACE_IDS.PAVERS]);
+export const TYRE_RADIUS = .305;
+export const PARKED_VEHICLES = Object.freeze({ maxPerCell: 6, trianglesPerVehicle: 32 });
+
+export const VEHICLE_BODY = {
+  hatchback: { width: 1.76, length: 4.12, roof: 1.47, wheelbase: 2.53, rearGlass: -1.53 },
+  estate: { width: 1.82, length: 4.46, roof: 1.55, wheelbase: 2.72, rearGlass: -1.89 },
+} as const;
+export type VehicleBody = keyof typeof VEHICLE_BODY;
+
+type Coord = readonly [number, number];
+type Entrance = { readonly hinge: Vec3; readonly dx: number; readonly dz: number; readonly width: number };
+type Options = {
+  readonly ground?: TriangleIndex;
+  readonly buildings?: BuildingPacket['buildings'];
+  readonly entrances?: readonly Entrance[];
+  readonly obstacles?: readonly Vec3[];
+};
+export interface ParkedVehicle {
+  readonly seed: number;
+  readonly body: VehicleBody;
+  readonly position: Vec3;
+  readonly right: Vec3;
+  readonly up: Vec3;
+  readonly forward: Vec3;
+}
+
+function bayCoordinates(row: Float32Array): ((s:number,t:number)=>Coord) | undefined {
+  const [offsetS, a, b,, offsetT, c, d]=row;
+  const determinant=a!*d!-b!*c!;
+  if(Math.abs(determinant)<1)return undefined;
+  return (s,t)=>[((s-offsetS!)*d!-(t-offsetT!)*b!)/determinant,
+    ((t-offsetT!)*a!-(s-offsetS!)*c!)/determinant];
+}
+
+function surfacePoint(terrain:TerrainCellPacket, [u,v]:Coord, ground?: TriangleIndex): Vec3 | undefined {
+  const n=terrain.subdivisions;
+  const at=sampleTerrainGrid(u*n,(1-v)*n,terrain);
+  if(terrain.wallStart===undefined)return at;
+  if(!ground)return undefined;
+  const [x,y,z]=at, top=y+.6;
+  const triangles=ground.query({min:[x-.001,y-.6,z-.001],max:[x+.001,top,z+.001]});
+  let distance=Infinity;
+  for(const triangle of triangles){
+    const [nx,ny,nz]=cross(sub(triangle.b,triangle.a),sub(triangle.c,triangle.a));
+    if(ny<=Math.hypot(nx,nz))continue;
+    const height=rayTriangle([x,top,z],[0,-1,0],triangle,1e-5);
+    if(height!==null)distance=Math.min(distance,height);
+  }
+  return distance<=1.2 ? [x,top-distance,z] : undefined;
+}
+
+function groundFrame(points:readonly Vec3[], body:VehicleBody): Omit<ParkedVehicle,'body'|'seed'> | undefined {
+  const [rearLeft,rearRight,frontLeft,frontRight]=points as readonly [Vec3,Vec3,Vec3,Vec3];
+  const front=scale(add(frontLeft,frontRight),.5), rear=scale(add(rearLeft,rearRight),.5);
+  const along=sub(front,rear), lateral=add(sub(frontRight,frontLeft),sub(rearRight,rearLeft));
+  const uneven=Math.abs((frontRight[1]-frontLeft[1])-(rearRight[1]-rearLeft[1]));
+  const {wheelbase,width}=VEHICLE_BODY[body];
+  if(uneven>.15||Math.abs(along[1])>wheelbase*.17||Math.abs(lateral[1])>.47||
+    Math.hypot(...along)<wheelbase*.75||Math.hypot(...lateral)<width)return undefined;
+  const forward=unit(along), normal=cross(forward,lateral);
+  const up=unit(scale(normal,Math.sign(normal[1])));
+  const right=cross(up,forward);
+  // Fit the chassis to both axles and seat it on the higher contacts.
+  // The earlier unevenness limit keeps the other tyres close to the ground.
+  const position=add(scale(add(front,rear),.5),scale(up,uneven*.25));
+  return {position,right,up,forward};
+}
+
+/** Reuse the exact rows drawn on the terrain, with one owner for each
+ * complete footprint. The central axes are stable through origin rebases. */
+export function parkedVehicles(terrain:TerrainCellPacket, cover:LandCoverTexture | undefined, options:Options = {}): ParkedVehicle[] {
+  const paint=cover?.parkingPaint;
+  if(!paint?.length || !cover)return [];
+  const {id}=terrain, {size}=cover;
+  const worldScale=2**id.level, pitch=PARKING_PAINT.bayWidth;
+  const pad=.55;
+  const output:ParkedVehicle[]=[];
+  const paved=([u,v]:Coord)=>u>0&&u<1&&v>0&&v<1&&
+    PAVING.has(cover.materialIds[Math.floor((1-v)*size)*size+Math.floor(u*size)]!);
+  for(let i=0;i<paint.length;i+=PARKING_PAINT.valuesPerRow){
+    const row=paint.subarray(i,i+PARKING_PAINT.valuesPerRow), at=bayCoordinates(row);
+    if(!at)continue;
+    for(let s=pitch*.5;s<row[3]!;s+=pitch){
+      const t=row[7]!*.5, [u,v]=at(s,t);
+      if(u<=0||u>=1||v<=0||v>=1)continue;
+      const seed=buildingSeed(`${Math.round((id.x+u)/worldScale*2**31)}/${Math.round((id.y+1-v)/worldScale*2**31)}`);
+      if(seed%100>=38)continue;
+      const body=(seed>>>9)%4===0 ? 'estate' : 'hatchback';
+      const {width,length,wheelbase}=VEHICLE_BODY[body], halfWidth=width*.5, halfLength=length*.5;
+      const inside=([x,y]:Coord)=>x>0&&x<1&&y>0&&y<1;
+      // Leave space to recover an older checkpoint alongside a solid prop.
+      if(![-1,1].every(side=>[-1,1].every(end=>inside(at(s+side*(halfWidth+pad),t+end*(halfLength+pad))))))continue;
+      const corners=[at(s-halfWidth,t-halfLength),at(s-halfWidth,t+halfLength),
+        at(s+halfWidth,t+halfLength),at(s+halfWidth,t-halfLength)];
+      if(!paved([u,v])||!corners.every(paved))continue;
+      const sign=(seed>>>18)&1 ? 1 : -1;
+      const axle=wheelbase*.5*sign, track=halfWidth-.14;
+      const wheels=[at(s-track,t-axle),at(s+track,t-axle),at(s-track,t+axle),at(s+track,t+axle)]
+        .map(p=>surfacePoint(terrain,p,options.ground));
+      if(!wheels.every((point):point is Vec3=>point!==undefined))continue;
+      const frame=groundFrame(wheels,body);
+      if(!frame)continue;
+      const entry:ParkedVehicle={body,seed,...frame};
+      const samples=[frame.position,...[-1,0,1].flatMap(a=>[-1,1].map(b=>vehiclePoint(entry,[a*halfWidth,0,b*halfLength])))];
+      if(options.buildings?.some(b=>b.minHeightMeters===undefined&&samples.some(p=>buildingOccupies(p,.43,b))))continue;
+      if(options.entrances?.some(({hinge,dx,dz,width})=>samples.some(p=>{
+        const x=p[0]-hinge[0],z=p[2]-hinge[2];
+        const forward=x*dz-z*dx, across=x*dx+z*dz;
+        return Math.abs(p[1]-hinge[1])<2 && forward>-.3&&forward<3.6&&across>-.52&&across<width+.52;
+      })))continue;
+      if(options.obstacles?.some(p=>vehicleContains(entry,p,.25)))continue;
+      output.push(entry);
+      if(output.length===PARKED_VEHICLES.maxPerCell)return output;
+    }
+  }
+  return output;
+}
+
+export function vehiclePoint(vehicle:ParkedVehicle,[x,y,z]:Vec3):Vec3 {
+  return add(vehicle.position,add(scale(vehicle.right,x),add(scale(vehicle.up,y),scale(vehicle.forward,z))));
+}
+
+function vehicleContains(vehicle:ParkedVehicle, point:Vec3, clearance:number):boolean {
+  const local=sub(point,vehicle.position), {width,length,roof}=VEHICLE_BODY[vehicle.body];
+  const height=dot(local,vehicle.up);
+  return height>-.75 && height<roof+.12 && Math.abs(dot(local,vehicle.right))<width*.5+clearance &&
+    Math.abs(dot(local,vehicle.forward))<length*.5+clearance;
+}
+
+export function vehicleArrival(vehicles:readonly ParkedVehicle[], foot:Vec3):Vec3[] | undefined {
+  const vehicle=vehicles.find(entry=>vehicleContains(entry,foot,.35));
+  if(!vehicle)return undefined;
+  const {width,length}=VEHICLE_BODY[vehicle.body], delta=sub(foot,vehicle.position);
+  const x=dot(delta,vehicle.right),z=dot(delta,vehicle.forward);
+  const side=Math.sign(x)||1, end=Math.sign(z)||1;
+  const exits:Vec3[]=[[side*(width*.5+.48),0,z],[-side*(width*.5+.48),0,z],
+    [x,0,end*(length*.5+.48)],[x,0,-end*(length*.5+.48)]];
+  return exits.map(point=>vehiclePoint(vehicle,point));
+}
+
+export function vehicleSolids(vehicles:readonly ParkedVehicle[]):Vec3[] {
+  const solids:Vec3[]=[];
+  const shell=(low:Vec3[],top:Vec3[])=>{
+    for(let i=0;i<low.length;i++){
+      const next=(i+1)%low.length;
+      solids.push(low[i]!,low[next]!,top[next]!,low[i]!,top[next]!,top[i]!);
+    }
+    for(let i=2;i<top.length;i++)solids.push(top[0]!,top[i-1]!,top[i]!);
+  };
+  for(const vehicle of vehicles) {
+    const {width,length,roof,rearGlass}=VEHICLE_BODY[vehicle.body], w=width*.5, l=length*.5;
+    const ring:Coord[]=[[-w+.23,l],[w-.23,l],[w,l-.27],[w,-l+.27],
+      [w-.23,-l],[-w+.23,-l],[-w,-l+.27],[-w,l-.27]];
+    const low=ring.map(([x,z])=>vehiclePoint(vehicle,[x,TYRE_RADIUS*.54,z]));
+    const top=ring.map(([x,z])=>vehiclePoint(vehicle,[x*.87,.81,z*.95]));
+    shell(low,top);
+    const corners=(x:number,y:number,front:number,rear:number)=>
+      ([[-x,y,front],[x,y,front],[x,y,rear],[-x,y,rear]] satisfies Vec3[]).map(p=>vehiclePoint(vehicle,p));
+    shell(corners(w*.79,.79,1.10,rearGlass),corners(w*.62,roof-.045,.52,rearGlass+.30));
+  }
+  return solids;
+}

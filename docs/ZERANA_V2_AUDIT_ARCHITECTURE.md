@@ -128,6 +128,14 @@ Les mêmes rangées sont produites avec et sans ce filtrage sur les 156 tuiles a
 
 À Paris, Orléans et Lyon sud, les vues appariées affichent respectivement 108, 119 et 86 appels de dessin dans les deux versions. Chacune garde 25 cellules visibles, 16 réponses de tuiles vectorielles et un temps de trame au 95e centile de 33,4 ms à l’arrêt sur la machine de test. Les cellules comparables gardent les mêmes matériaux du sol. Les captures vérifient la lecture du marquage à hauteur du joueur sur l’asphalte. Le décompte des appels mesure ces scènes et le temps de trame reflète leur cadence sur cette machine.
 
+## Véhicules abandonnés en stationnement
+
+Les vecteurs fournissent des emprises et des allées, sans inventaire des véhicules stationnés. L’occupation est fictive, déterministe et clairsemée. Elle utilise les rangées déjà validées pour le marquage. Chaque véhicule doit tenir dans une seule cellule avec une marge de dégagement. La carrosserie reste sur un revêtement dur. Le plan de pose s’appuie sur les quatre roues et écarte les supports trop irréguliers ainsi que les emprises bâties, les seuils et le mobilier.
+
+Deux silhouettes originales partagent un matériau avec des teintes d’instance. Les roues, les vitrages, les optiques et les traces d’usure sont fabriqués localement. Les groupes de véhicules utilisent une version allégée des roues à distance en conservant la carrosserie. Le budget est de six véhicules par cellule. Le rendu et les volumes de collision sont préparés avec les détails existants de la cellule, sans requête ou fichier de modèle supplémentaire. Une ancienne sauvegarde située à l’intérieur d’un véhicule peut être replacée à côté.
+
+Les scènes de contrôle comptent 12 véhicules dans les cellules visibles à Orléans et 30 dans la zone industrielle lyonnaise. Le petit parking parisien retenu conserve ses places libres dans cette configuration. Le 95e centile du temps de trame est resté à 33,4 ms dans les prises comparées sur la machine de test. L’essai a franchi 28 m dans l’allée lyonnaise avec 25 cellules visibles. À Orléans, le personnage s’arrête devant le véhicule et la reprise depuis son emplacement le replace à côté. Les comptages dépendent du point de vue et des cellules chargées.
+
 ## Reprise avec des détails en cours de chargement
 
 Un essai contrôlé sur `1aba7b0` a retardé une texture de porte. Le personnage avait un appui et les neuf cellules du quartier d’essai étaient déjà montées. Le contrôle a expiré après 30 s avec les détails encore en préparation. Le bouton de reprise a relancé le monde, changé sa révision de 1 à 2 et remplacé les douze géométries préparées, y compris les trois cellules préchargées.

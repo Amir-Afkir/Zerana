@@ -465,7 +465,7 @@ function groundQuery(terrain: TerrainCellPacket): (point: MapPoint) => Point | u
   };
 }
 
-function buildingOccupies([x,,z]: Point, radius: number, building: Pick<BuildingPacket['buildings'][number], 'outer' | 'holes'>): boolean {
+export function buildingOccupies([x,,z]: Point, radius: number, building: Pick<BuildingPacket['buildings'][number], 'outer' | 'holes'>): boolean {
   return touchesRing(x,z,radius,building.outer)
     && !building.holes?.some(hole => touchesRing(x,z,0,hole) && !hole.some((p,i) => {
       const q=hole[(i+1)%hole.length]!;
