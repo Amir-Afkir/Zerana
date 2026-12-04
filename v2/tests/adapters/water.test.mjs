@@ -17,6 +17,8 @@ import { area2 } from '../../src/generation/water/geometry.ts';
 import { fraction, value } from '../../src/generation/roads/exact.ts';
 import { WaterReflections, waterReflectionPlanes } from '../../demo/render/water-reflections.mjs';
 import { createWaterRippleTexture } from '../../demo/render/water-ripples.mjs';
+import { groundCover, groundCoverTexture } from '../../demo/render/ground-cover.mjs';
+import { updateWaterMaterial, waterMaterial } from '../../demo/render/water-surface-view.mjs';
 const ring=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 function tile(x=32768,y=32768,{empty=false,line=false,intermittent=false}={}){
  return canonicalizeEnvironmentTile({z:16,x,y,providerId:'fixture',version:'1',digest:'a'.repeat(64),layers:[
@@ -99,6 +101,24 @@ test('water reflections retain both basin heights and discard steep triangles',(
  const planes=waterReflectionPlanes(geometry);
  assert.deepEqual(planes.map(plane=>Number(plane.center.y.toFixed(2))),[0,.15]);
  assert.deepEqual(planes.map(plane=>plane.area),[8,8]);
+});
+
+test('shallow water borrows the current terrain texture and keeps the distant surface independent',()=>{
+ const side=64;
+ const cover=groundCoverTexture({size:side,rgba:new Uint8Array(side*side*4),materialIds:new Uint8Array(side*side)});
+ const cell={packet:{id:cellId(19,265043,182471)},groundMaterial:{[groundCover]:cover}};
+ const near=waterMaterial(cell),far=waterMaterial(cell,{value:cover.texture});
+ try{
+  assert.equal(near.uniforms.waterBedCover.value,cover.texture);
+  assert.equal(near.uniforms.waterBedCoverSide.value,side);
+  assert.equal(near.depthWrite,true);
+  assert.equal(near.transparent,false);
+  assert.equal(far.uniforms.waterBedCover,undefined);
+  cell.groundMaterial={};
+  updateWaterMaterial(near,cell,1);
+  assert.equal(near.uniforms.waterBedCover.value,null);
+  assert.equal(near.uniforms.waterBedCoverSide.value,0);
+ }finally{near.dispose();far.dispose();cover.texture.dispose();}
 });
 test('water reflections hide water and sky only during the mirrored draw and restore render state',()=>{
  const scene=new THREE.Scene();

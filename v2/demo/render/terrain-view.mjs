@@ -9,7 +9,7 @@ import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { addSurfaceDetail, createSurfaceDetailTexture } from './surface-detail.mjs';
-import { groundCoverTexture, stitchGroundCover } from './ground-cover.mjs';
+import { groundCover, groundCoverTexture, stitchGroundCover } from './ground-cover.mjs';
 import { WoodlandCanopyAtlases } from './woodland-canopy.mjs';
 import { districtPaving, updateDistrictApproaches } from './district-paving.mjs';
 import { sportPaintUniforms } from './sport-paint.mjs';
@@ -51,7 +51,6 @@ function imageryTexture(image) {
   return texture;
 }
 
-const groundCover = Symbol('ground cover samples');
 const courtMask = Symbol('ground sport ownership mask');
 const frontageMask = Symbol('district frontage mask');
 /** All Three.js ownership stays inside this render adapter. No providers or scheduling. */

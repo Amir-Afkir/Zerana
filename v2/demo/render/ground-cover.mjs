@@ -4,6 +4,7 @@ import { LAND_COVER_TEXEL, LAND_SURFACE_IDS } from '../../src/generation/environ
 // The top bit identifies where the material or its moisture needs interpolation.
 export const COVER_ID_MASK=LAND_COVER_TEXEL.surfaceMask;
 export const COVER_EDGE_BIT=128;
+export const groundCover=Symbol('ground cover samples');
 const SAMPLE_MASK=LAND_COVER_TEXEL.sampleMask;
 
 function coverSample(source,index) {

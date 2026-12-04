@@ -1,6 +1,9 @@
 import * as THREE from 'three';
+import { metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
+import { WATER_BANK_REACH_METERS } from '../../src/generation/water/model.ts';
 import { DAYLIGHT } from './district-atmosphere.mjs';
 import { skySampling } from './day-sky.mjs';
+import { groundCover } from './ground-cover.mjs';
 import { reflectionFragment, reflectionVertex } from './water-reflections.mjs';
 
 export function waterLightingUniforms(sky){
@@ -19,24 +22,68 @@ export function waterOptics(sky){
     float waterFresnel(vec3 n,vec3 eye){
       return .02+.98*pow(1.-clamp(dot(n,eye),0.,1.),5.);
     }
-    vec3 reflectedWater(vec3 n,vec3 eye,float fresnel,float bank,float flow,vec4 localReflection){
+    vec3 waterColumn(float flow){
+      return mix(vec3(.022,.048,.041),vec3(.032,.050,.043),flow);
+    }
+    vec3 waterBodyColor(float bank,float flow){
+      vec3 shallows=mix(vec3(.065,.092,.053),vec3(.113,.097,.063),flow);
+      return mix(waterColumn(flow),shallows,.73*bank);
+    }
+    vec3 reflectedWater(vec3 n,vec3 eye,float fresnel,vec3 body,vec4 localReflection){
       vec3 reflection=(vec4(reflect(-eye,n),0.)*viewMatrix).xyz;
       vec3 reflectedSky=mix(horizonColor,zenithColor,pow(clamp(reflection.y,0.,1.),.53));
       ${sky?'if(districtSkyEnabled>.5)reflectedSky=sampleStreetSky(reflection);':''}
       reflectedSky=mix(reflectedSky,localReflection.rgb,localReflection.a);
       float glint=max(dot(reflection,sunDirection),0.);
       vec3 specular=mix(vec3(1.,.87,.65),vec3(.39,.55,.80),nightWater)*(.045*pow(glint,24.)+.30*pow(glint,220.));
-      vec3 deep=mix(vec3(.022,.048,.041),vec3(.032,.050,.043),flow);
-      vec3 shallows=mix(vec3(.065,.092,.053),vec3(.113,.097,.063),flow);
-      return mix(mix(deep,shallows,.73*bank),reflectedSky*.73,.92*fresnel)+specular;
+      return mix(body,reflectedSky*.73,.92*fresnel)+specular;
     }
     vec3 reflectedWater(vec3 n,vec3 eye,float fresnel,float bank,float flow){
-      return reflectedWater(n,eye,fresnel,bank,flow,vec4(0.0));
+      return reflectedWater(n,eye,fresnel,waterBodyColor(bank,flow),vec4(0.0));
     }
     vec3 waterNightTint(){
       return mix(vec3(1.),vec3(.48,.60,.79),nightWater);
     }`;
 }
+
+const shallowWater = rippleField => /* glsl */`
+  uniform highp sampler2D waterBedCover;
+  uniform float waterBedCoverSide;
+  uniform vec2 waterBedCellMeters;
+
+  vec3 waterNearShore(vec3 body,float approach,float throughFlow,float incidence,float distanceFade,
+    vec2 eyePlane,vec2 ripples){
+    float bankDistance=${WATER_BANK_REACH_METERS}.0*(1.-clamp(approach,0.,1.));
+    float visibleBed=(1.-smoothstep(.55,4.7,bankDistance))*(1.-distanceFade);
+    ${rippleField ? 'vec2 bedDx=dFdx(waterUv)*5., bedDy=dFdy(waterUv)*5.;' : ''}
+    if(visibleBed<=0.)return body;
+
+    // Bank distance supplies a visual depth ramp. The mapped outline gives
+    // no bathymetry. Use an approximate refracted ray and spectral absorption.
+    float depth=(.10+.43*bankDistance)*mix(.86,1.19,throughFlow);
+    float rayCosine=sqrt(.44+.56*incidence*incidence);
+    vec3 extinction=mix(vec3(2.44,1.50,1.26),vec3(3.35,2.38,1.98),throughFlow);
+    vec3 transmission=exp(-extinction*(depth/rayCosine));
+    vec2 opticalOffset=-eyePlane*(.40*depth/rayCosine)+ripples*1.6;
+    vec3 bed=mix(vec3(.132,.137,.080),vec3(.215,.169,.103),throughFlow);
+    if(waterBedCoverSide>0.){
+      vec2 cellUv=vec2(waterUv.x,-waterUv.y)*waterCellUv.x+waterCellUv.yz;
+      // The texture has an existing one-texel halo shared with neighbours.
+      // Keep optical distortion within that halo even at a cell edge.
+      vec2 offset=clamp(opticalOffset/waterBedCellMeters,vec2(-.47/waterBedCoverSide),vec2(.47/waterBedCoverSide));
+      vec2 sampleUv=((cellUv+offset)*waterBedCoverSide+1.)/(waterBedCoverSide+2.);
+      vec3 substrate=texture2D(waterBedCover,sampleUv).rgb;
+      float lightness=dot(substrate,vec3(.2126,.7152,.0722));
+      bed*=mix(.76,1.33,smoothstep(.04,.40,lightness));
+    }
+    ${rippleField ? /* glsl */`
+      vec2 bedUv=(waterUv+opticalOffset*vec2(1.,-1.)/(waterBedCellMeters*waterCellUv.x))*5.;
+      vec2 grain=textureGrad(waterRipples,bedUv,bedDx,bedDy).rg-vec2(128./255.);
+      bed*=.88+.34*smoothstep(.025,.35,length(grain));
+    ` : ''}
+    return mix(body,mix(waterColumn(throughFlow),bed,transmission),visibleBed);
+  }
+`;
 
 export function waterMaterial(cell,distantCoverage=null,view){
   const {x,y,level}=cell.packet.id;
@@ -46,6 +93,8 @@ export function waterMaterial(cell,distantCoverage=null,view){
   const crossings=cell.packet.waterPhotograph;
   const segments=Array.from({length:12},(_,i)=>new THREE.Vector4(...(crossings?.segments[i]?.slice(0,4)??[0,0,0,0])));
   const widths=Array.from({length:12},(_,i)=>crossings?.segments[i]?.[4]??0);
+  const cellsAtLevel=2**level;
+  const cellMeters=metricFactors((y+.5)/cellsAtLevel).map(value=>value/cellsAtLevel);
   const uniforms=THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{
     waterTime:{value:0}, waterPhoto:{value:null}, waterPhotoMix:{value:0},
     waterCellUv:{value:new THREE.Vector3(1/span,-(x*span%256)/span,1+(y*span%256)/span)},
@@ -54,6 +103,8 @@ export function waterMaterial(cell,distantCoverage=null,view){
     photoCellMeters:{value:new THREE.Vector2(...(crossings?.meters??[1,1]))},
   }]);
   if(distantCoverage)uniforms.waterCoverage=distantCoverage;
+  else Object.assign(uniforms,{waterBedCover:{value:null},waterBedCoverSide:{value:0},
+    waterBedCellMeters:{value:new THREE.Vector2(...cellMeters)}});
   const sky=view?.daySky, rippleField=!distantCoverage&&view?.waterRipples;
   const reflections=!distantCoverage&&view?.waterReflections;
   Object.assign(uniforms,waterLightingUniforms(sky));
@@ -127,6 +178,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         // Both passes travel with the flow. Each wraps at minimum influence.
         return (mix(a,b,smoothstep(0.,1.,abs(2.*phase-1.)))-128./255.)*2.;
       }`:''}
+      ${distantCoverage ? '' : shallowWater(rippleField)}
       #include <fog_pars_fragment>
 
       float photographWeight(vec2 cellUv){
@@ -178,7 +230,13 @@ export function waterMaterial(cell,distantCoverage=null,view){
           localReflection=waterSceneReflection(vec2(ripples.x,-ripples.y)*mix(.34,.52,flow),flow);
           localReflection.a*=mix(1.0,.73,flow)*(1.0-distant);
         }`:''}
-        vec3 water=reflectedWater(n,eye,fresnel,bank,flow,localReflection);
+        vec3 body=waterBodyColor(bank,flow);
+        #ifndef DISTANT_WATER
+        vec2 eyePlane=vec2(dot(eye,east),-dot(eye,south));
+        float throughFlow=clamp(length(waterFlow),0.,1.);
+        body=waterNearShore(body,waterBank,throughFlow,clamp(dot(normal,eye),0.,1.),distant,eyePlane,vec2(ripples.x,-ripples.y));
+        #endif
+        vec3 water=reflectedWater(n,eye,fresnel,body,localReflection);
         #ifndef DISTANT_WATER
         // Narrow contact band. Colour variations follow the mapped bank and disappear with distance.
         float contact=smoothstep(.84,.99,waterBank)*(1.-distant);
@@ -227,6 +285,13 @@ export function updateWaterMaterial(material,cell,time,lighting){
     if(map){
       uniforms.waterPhotoUv.value.set(map.repeat.x,map.repeat.y,map.offset.x,map.offset.y);
       material.userData.waterPhotoArrival=time;
+    }
+  }
+  if(uniforms.waterBedCover){
+    const cover=cell.groundMaterial?.[groundCover]?.texture??null;
+    if(uniforms.waterBedCover.value!==cover){
+      uniforms.waterBedCover.value=cover;
+      uniforms.waterBedCoverSide.value=cover?cover.image.width-2:0;
     }
   }
   uniforms.waterTime.value=time;

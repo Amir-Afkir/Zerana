@@ -11,7 +11,7 @@ import type { Polygon } from './geometry.js';
 import { pointInRing } from '../environment/kernel.js';
 import { metricFactors } from '../hydro/conditioned-elevation.js';
 import { hydroLevel,hydroGridPoint } from './hydro.js';
-import { WATER_LIMITS as L,WATER_VERSION } from './model.js';
+import { WATER_BANK_REACH_METERS,WATER_LIMITS as L,WATER_VERSION } from './model.js';
 import type { HydroRegion,WaterAxisSegment,WaterBankSegment,WaterRead } from './model.js';
 
 export interface WaterPacket {
@@ -37,7 +37,6 @@ export function waterPacketBytes(p:WaterPacket):number {
     p.readSet.length*256+p.sourceTiles.length*256+2048;
 }
 
-const SHORE_REACH_METERS=8;
 const MAX_SHORE_QUERY_TESTS=256;
 const MAX_VISUAL_AXES=256;
 type BankSegment=WaterBankSegment;
@@ -73,7 +72,7 @@ function shoreIndex(rings:readonly Polygon[]):BankIndex|null {
 
 function bankInfluence(index:BankIndex,u:number,v:number):number {
   const [east,south]=metricFactors(v);
-  let nearestSquared=SHORE_REACH_METERS**2,tests=0;
+  let nearestSquared=WATER_BANK_REACH_METERS**2,tests=0;
   const visit=(node:BankIndex):void=>{
     if (nearestSquared===0||++tests>MAX_SHORE_QUERY_TESTS) return;
     const dx=Math.max(node.west-u,u-node.east,0)*east;
@@ -94,7 +93,7 @@ function bankInfluence(index:BankIndex,u:number,v:number):number {
   };
   visit(index);
   if (tests>MAX_SHORE_QUERY_TESTS) return 0;
-  return Math.round(255*(1-Math.sqrt(nearestSquared)/SHORE_REACH_METERS));
+  return Math.round(255*(1-Math.sqrt(nearestSquared)/WATER_BANK_REACH_METERS));
 }
 
 type WaterFlow=readonly [axisX:number,axisY:number,currentX:number,currentY:number];
@@ -172,7 +171,7 @@ export function buildWaterSurface(r:HydroRegion,t:TerrainCellPacket,readSet:read
   const [mx,my]=metricFactors(Math.abs(north-.5)>Math.abs(south-.5)?north:south);
   const close=([u,v,x,y]:BankSegment|WaterAxisSegment,reach:number)=>Math.max(u,x)>=west-reach/mx && Math.min(u,x)<=east+reach/mx &&
     Math.max(v,y)>=north-reach/my && Math.min(v,y)<=south+reach/my;
-  const shore=r.geometry.visualBanks?.filter(bank=>close(bank,SHORE_REACH_METERS))??[];
+  const shore=r.geometry.visualBanks?.filter(bank=>close(bank,WATER_BANK_REACH_METERS))??[];
   const openBanks=shore.length?indexBanks(shore):null;
   const axes=r.geometry.visualAxes?.filter(axis=>close(axis,axis[4]))??[];
   if(axes.length>MAX_VISUAL_AXES){
