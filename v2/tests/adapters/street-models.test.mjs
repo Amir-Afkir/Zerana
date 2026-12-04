@@ -7,6 +7,7 @@ import { disposeStreetModel, loadStreetFoliage, prepareStreetFurniture, STREET_F
 import { StreetGreeneryView } from '../../demo/render/street-greenery.mjs';
 import {WoodlandCanopyAtlases} from '../../demo/render/woodland-canopy.mjs';
 import { vehicleGeometry } from '../../demo/render/vehicle-models.mjs';
+import { refitTraffic, trafficModelParts, trafficSolids } from '../../demo/render/traffic-fixtures.mjs';
 import { MercatorCellScheme } from '../../src/geo/mercator-cell-scheme.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
@@ -14,6 +15,7 @@ import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts'
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { BUILDING_VERSION } from '../../src/generation/buildings/model.ts';
+import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { PARKED_VEHICLES, parkedVehicles, VEHICLE_BODY, vehicleArrival, vehiclePoint, vehicleSolids } from '../../src/physics/parking-vehicles.ts';
 import { buildBuildingWallIndex } from '../../src/physics/building-walls.ts';
 import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
@@ -98,6 +100,32 @@ test('the distant and street canopies borrow one atlas with a shared lifetime',a
   assert.equal(disposed,0);
   canopies.dispose();
   assert.equal(disposed,1);
+});
+
+test('mapped signposts sit on the curb and the solid pole stays clear of door approaches',()=>{
+  const terrain=buildTerrainCell(new MercatorCellScheme().getCellAt(geodeticDegrees(2,48,0),19),
+    new TerrainSampler(syntheticElevation('flat')),8);
+  const street=new TriangleIndex(new Float32Array([-2,.12,-2,2,.12,-2,2,.12,2,-2,.12,2]),new Uint16Array([0,2,1,0,3,2]));
+  const post={position:[0,0,0],model:'signal',bearingRad:0,id:'control/signal/test',origin:'mapped'};
+  const [fixture]=refitTraffic([post],street,[]);
+  assert.ok(Math.abs(fixture.position[1]-.12)<1e-6);
+  assert.deepEqual(refitTraffic([post],street,[{hinge:[-.45,0,2],floor:0,width:.9,dx:1,dz:0}]),[]);
+  const world=new TerrainPhysics([terrain],terrain.anchor);
+  world.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,
+    {schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings:[]},
+    undefined,undefined,undefined,[],undefined,trafficSolids([fixture])));
+  const walk=z=>world.move({foot:[-1,.16,z],up:[0,1,0],height:1.8,radius:.3},[2,0,0]).position[0];
+  assert.ok(walk(0)<-.37);
+  assert.ok(walk(.62)>.97);
+  world.dispose();
+  for(const kind of ['signal','signal-horizontal','stop','stop-jp']){
+    const parts=trafficModelParts(kind);
+    assert.ok(parts.some(([mesh])=>mesh.attributes.position.count>=8));
+    for(const [mesh] of parts){
+      assert.ok(mesh.attributes.position.array.every(Number.isFinite));
+      mesh.dispose();
+    }
+  }
 });
 
 test('parked vehicles claim complete paved bays and use the same poses for rendering and collisions',()=>{

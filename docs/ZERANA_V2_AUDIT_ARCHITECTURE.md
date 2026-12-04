@@ -136,6 +136,14 @@ Deux silhouettes originales partagent un matériau avec des teintes d’instance
 
 Les scènes de contrôle comptent 12 véhicules dans les cellules visibles à Orléans et 30 dans la zone industrielle lyonnaise. Le petit parking parisien retenu conserve ses places libres dans cette configuration. Le 95e centile du temps de trame est resté à 33,4 ms dans les prises comparées sur la machine de test. L’essai a franchi 28 m dans l’allée lyonnaise avec 25 cellules visibles. À Orléans, le personnage s’arrête devant le véhicule et la reprise depuis son emplacement le replace à côté. Les comptages dépendent du point de vue et des cellules chargées.
 
+## Signalisation des carrefours
+
+Sur 100 tuiles archivées autour de sept secteurs, les cœurs de tuiles contiennent 618 points de feux et 37 points STOP dans la couche routière. Ces points étaient auparavant ignorés par le décodeur des segments. Certains repères désignent le centre d’un carrefour ou une voie. Ils donnent rarement la position exacte du poteau. L’orientation de circulation du segment et le code pays disponible aident à choisir le côté de pose.
+
+Le moteur propose des supports pour les approches documentées et utilise les bords de chaussée du réseau pour les orienter. Les STOP ambigus peuvent être écartés. Les contrôles de placement vérifient la chaussée, l’eau, les bâtiments et les accès. Les feux ont des lentilles teintées et restent éteints dans le décor abandonné. Le Japon reçoit une variante horizontale lorsque son code est fourni. Le modèle et le poteau de collision utilisent le même appui, ajusté au trottoir lorsqu’il existe.
+
+Les repères proviennent des tuiles déjà téléchargées. Le calcul principal est réutilisé à l’échelle de la région source. Les modèles sont produits localement puis regroupés par type, avec un plafond de huit supports par cellule. Le décodage des points est indépendant du graphe routier et du marquage existant des passages piétons.
+
 ## Reprise avec des détails en cours de chargement
 
 Un essai contrôlé sur `1aba7b0` a retardé une texture de porte. Le personnage avait un appui et les neuf cellules du quartier d’essai étaient déjà montées. Le contrôle a expiré après 30 s avec les détails encore en préparation. Le bouton de reprise a relancé le monde, changé sa révision de 1 à 2 et remplacé les douze géométries préparées, y compris les trois cellules préchargées.

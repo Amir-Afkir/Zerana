@@ -28,6 +28,7 @@ import { geodeticRadians } from '../../src/geo/geodetic.ts';
 import { meters } from '../../src/geo/units.ts';
 import { value } from '../../src/generation/roads/exact.ts';
 import { collectRoadCrossings, metricAt } from '../../src/generation/roads/footprint.ts';
+import { placeTrafficControls } from '../../src/generation/roads/traffic-layout.ts';
 import { DEFAULT_ROAD_WIDTHS, MAX_ROAD_WIDTH_METERS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { cutShore, mappedBanks, restoredShoreNormals, shoreFace } from './shore-mesh.mjs';
@@ -288,16 +289,20 @@ export class HydroSource {
     const retainedBytes=requiredBytes+(keepWaterVisuals?visualBytes:0)+(keepStreetGround?streetGroundBytes:0);
     const parkingBytes=footprintTile?.parkingRowsBytes??0;
     const keepParking=parkingBytes>0&&(!streetGroundBytes||keepStreetGround)&&retainedBytes+parkingBytes<=WATER_LIMITS.regionBytes;
+    const traffic=includeBuildings ? placeTrafficControls(graph,regionId,data.tiles.flatMap(t=>t.controls??[])) : [];
+    const trafficBytes=traffic.reduce((sum,item)=>sum+144+item.id.length*2+item.locations.length*40,0);
+    const keepTraffic=retainedBytes+(keepParking?parkingBytes:0)+trafficBytes<=WATER_LIMITS.regionBytes;
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
     const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       streetGround:keepStreetGround?footprintTile.streetGround:[],
       parkingRows:keepParking?footprintTile.parkingRows:[],
+      traffic:keepTraffic?traffic:[],
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
         ...(loireCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),...(surveyUsed?[BASIN_SURVEY_CREDIT]:[]),
         ...(combleuxWater?[LOIRE_QUAYS_CREDIT]:[]),...(bionneStreams?[BIONNE_STREAM_CREDIT]:[])])],
-      estimatedBytes:retainedBytes+(keepParking?parkingBytes:0)};
+      estimatedBytes:retainedBytes+(keepParking?parkingBytes:0)+(keepTraffic?trafficBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
   }
@@ -576,7 +581,7 @@ export class HydroSource {
         return realStreetDressing(ground,buildings,{environment:environmentCell,landCover,coverAreas,
         features:[...r.dressingFeatures,...(regional?.features||[]),...landscapeFeatures],roadGraph:r.graph,
         vegetationObserved:landscape?.vegetationObserved,
-        exclusions:[roads,water]});
+        exclusions:[roads,water],traffic:r.traffic,trafficRoads:roads});
       }catch{/* An optional dressing budget must not replace valid ground. */}
       return null;
     };

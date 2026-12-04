@@ -129,7 +129,7 @@ export function environmentPaths(feature,remaining){
  * Environmental corruption is isolated: a valid road tile remains usable. */
 export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
   if(!(bytes instanceof Uint8Array)||bytes.byteLength>MAX_MVT_BYTES)throw new Error('ROAD_RESPONSE_BUDGET');
-  const tile=new VectorTile(new Pbf(bytes)),road=decodeRoadLayer(tile,id,metadata);
+  const tile=new VectorTile(new Pbf(bytes)),road=decodeRoadLayer(tile,id,metadata,includeBuildings);
   const buildings=includeBuildings?decodeBuildingLayer(tile,id,metadata,environmentPaths):null;
   const structure=includeBuildings?decodeStreetStructure(tile,id):null;
   try{

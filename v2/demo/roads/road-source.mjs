@@ -17,6 +17,8 @@ const MAX_BUILDING_BATCH_BYTES=2*1048576;
 const MAX_VECTOR_BATCH_BYTES=32*1048576;
 const tileKey=({z,x,y})=>`${z}/${x}/${y}`;
 const withoutParkingPaint=t=>({...t,parkingRows:[],parkingRowsBytes:0,decodedBytes:t.decodedBytes-(t.parkingRowsBytes||0)});
+const withoutTraffic=t=>({...t,controls:[],trafficBytes:0,roadDecodedBytes:t.roadDecodedBytes-t.trafficBytes,
+  decodedBytes:t.decodedBytes-t.trafficBytes});
 const withoutStreetGround=t=>({...withoutParkingPaint(t),streetGround:[],streetGroundBytes:0,
   decodedBytes:t.decodedBytes-(t.streetGroundBytes||0)-(t.parkingRowsBytes||0)});
 const withoutBuildings=t=>({...withoutStreetGround(t),buildings:[],buildingBytes:0,roofSurveyRevision:undefined,
@@ -128,6 +130,11 @@ export class RoadSource {
           const bytes=tiles[i].parkingRowsBytes||0;
           if(!bytes)continue;
           tiles[i]=withoutParkingPaint(tiles[i]);payload-=bytes;
+        }
+        for(let i=tiles.length-1;i>=0&&payload>MAX_VECTOR_BATCH_BYTES;i--){
+          const bytes=tiles[i].trafficBytes||0;
+          if(!bytes)continue;
+          tiles[i]=withoutTraffic(tiles[i]);payload-=bytes;
         }
         for(let i=tiles.length-1;i>=0&&payload>MAX_VECTOR_BATCH_BYTES;i--){
           const bytes=tiles[i].streetGroundBytes||0;

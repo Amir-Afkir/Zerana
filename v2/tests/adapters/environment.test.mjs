@@ -10,17 +10,27 @@ import {COVER_EDGE_BIT,COVER_ID_MASK,groundCoverTexture,stitchGroundCover} from 
 const id={z:16,x:32768,y:32768},meta={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
 const cell={scheme:'web-mercator',level:19,x:262147,y:262147};
 const ring=[[100,100],[3900,100],[3900,3900],[100,3900]],hole=[[1000,1000],[1000,2000],[2000,2000],[2000,1000]];
-function encode({bad=null,noEnvironment=false,extra=false}={}){
+function encode({bad=null,noEnvironment=false,extra=false,controls=[]}={}){
  const pbf=new Pbf();
  const layers=[['road',2,[[[0,1024],[4096,1024]]],{class:'street',type:'residential',structure:'none',layer:0,oneway:'false'}]];
  if(!noEnvironment)layers.push(['water',3,[ring,hole],{}],['waterway',2,[[[0,2048],[4096,2048]]],{class:'stream'}],['landuse',3,[ring],{class:'wood'}],['landuse_overlay',3,[ring],{class:'wetland'}]);
  if(extra)layers.push(['poi_label',1,[[[100,100]]],{}]);
  for(const [name,type,paths,props] of layers)pbf.writeMessage(3,(_,p)=>{
   p.writeStringField(1,name);p.writeVarintField(15,2);p.writeVarintField(5,4096);
-  const entries=Object.entries(props);for(const [k,v] of entries){p.writeStringField(3,k);p.writeMessage(4,(_,q)=>typeof v==='number'?q.writeVarintField(5,v):q.writeStringField(1,v),null);}
+  const entries=Object.entries(props);
+  const controlTags=controls.map(entry=>Object.entries(entry.props));
+  let tagIndex=0;
+  for(const [k,v] of [...entries,...(name==='road'?controlTags.flat():[])]){
+    p.writeStringField(3,k);p.writeMessage(4,(_,q)=>typeof v==='number'?q.writeVarintField(5,v):q.writeStringField(1,v),null);
+  }
   const geom=[];let x=0,y=0;
   for(const path of paths){geom.push(9);for(let i=0;i<path.length;i++){if(i===1)geom.push((path.length-1)*8+2);const [xx,yy]=path[i],dx=xx-x,dy=yy-y;geom.push(dx<0?-2*dx-1:2*dx,dy<0?-2*dy-1:2*dy);x=xx;y=yy;}if(type===3)geom.push(15);}
   p.writeMessage(2,(_,q)=>{q.writeVarintField(1,0);q.writePackedVarint(2,entries.flatMap((_,i)=>[i,i]));q.writeVarintField(3,type);q.writePackedVarint(4,name==='water'&&bad?bad:geom);},null);
+  tagIndex=entries.length;
+  if(name==='road')for(const [i,entry] of controls.entries()){
+    const tags=controlTags[i].flatMap(()=>{const index=tagIndex++;return [index,index];});
+    p.writeMessage(2,(_,q)=>{q.writePackedVarint(2,tags);q.writeVarintField(3,1);q.writePackedVarint(4,entry.geometry);},null);
+  }
  },null);return pbf.finish();
 }
 const metadata={scheme:'xyz',maxzoom:16,modified:123,attribution:'© Mapbox · OpenStreetMap',vector_layers:['road','water','waterway','landuse','landuse_overlay'].map(id=>({id}))};
@@ -40,6 +50,19 @@ test('environment MVT: point budgets are enforced before huge command allocation
 });
 test('environment MVT: missing layers are explicit and unrelated layers are ignored',()=>{
  const t=decodeVectorSnapshot(encode({noEnvironment:true,extra:true}),id,meta);assert.equal(t.environment.features.length,0);assert.equal(t.environment.absentLayers.length,4);
+});
+test('road control points keep mapped type and country without changing the route graph',()=>{
+ const bytes=encode({controls:[
+   {props:{class:'traffic_signals',type:'street',iso_3166_1:'JP'},geometry:[9,2000,2048]},
+   {props:{class:'stop_sign',type:'stop_sign',iso_3166_1:'FR'},geometry:[9,4101,2050]},
+   {props:{class:'traffic_signals',structure:'bridge'},geometry:[9,2100,2100]},
+   {props:{class:'traffic_signals'},geometry:[17,2200,2200,15,20]},
+ ]});
+ const enhanced=decodeVectorSnapshot(bytes,id,meta,true), plain=decodeVectorSnapshot(bytes,id,meta);
+ assert.deepEqual(enhanced.controls.map(({kind,country})=>[kind,country]),[['signal','JP'],['stop','FR']]);
+ assert.ok(enhanced.controls[1].point[0]<(id.x+1)/2**id.z);
+ assert.equal(plain.controls,undefined);
+ assert.deepEqual(buildRoadGraph([enhanced]),buildRoadGraph([plain]));
 });
 test('environment shared source: nine tiles are requested and decoded once for both road and environment',async()=>{
  const paths=[];const source=new RoadSource(async url=>{paths.push(url.split('?')[0]);return new Response(url.includes('.json?')?JSON.stringify(metadata):encode());});

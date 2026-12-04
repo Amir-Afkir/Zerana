@@ -2,6 +2,7 @@ import { normalizeMapboxRoad } from '../../src/providers/vectors/mapbox-roads.ts
 import { VectorTile } from '@mapbox/vector-tile';
 import Pbf from 'pbf';
 import { ROAD_LIMITS } from '../../src/generation/roads/model.ts';
+import { TRAFFIC_FIXTURES } from '../../src/generation/roads/traffic-layout.ts';
 
 export const MAX_MVT_BYTES=4*1024*1024;
 /** @mapbox/vector-tile 1.3.1 handles the protobuf tables. Geometry is read with
@@ -34,20 +35,42 @@ export function decodeRoadMvt(bytes,id,metadata){
   if(!(bytes instanceof Uint8Array)||bytes.byteLength>MAX_MVT_BYTES)throw new Error('ROAD_RESPONSE_BUDGET');
   return decodeRoadLayer(new VectorTile(new Pbf(bytes)),id,metadata);
 }
-export function decodeRoadLayer(tile,id,metadata){
+export function decodeRoadLayer(tile,id,metadata,includeTraffic=false){
   const layer=tile.layers.road;
   // Missing road layer is a valid empty tile, but metadata must advertise roads.
   if(!layer)return {...metadata,...id,extent:4096,features:[],ignoredGeometries:0,decodedBytes:128};
   if(![1,2].includes(layer.version)||!Number.isInteger(layer.extent)||layer.extent<1||layer.extent>ROAD_LIMITS.maxExtent||layer.length>ROAD_LIMITS.maxFeatures)throw new Error('ROAD_MVT_LAYER');
-  const features=[];let count=0,ignoredGeometries=0;
+  const features=[], controls=[];
+  let count=0,ignoredGeometries=0;
   for(let i=0;i<layer.length;i++){
     const feature=layer.feature(i);
+    if(feature.type===1&&includeTraffic&&controls.length<TRAFFIC_FIXTURES.maxPerTile) {
+      try{
+        const {class:kind,type,structure,layer:level,iso_3166_1:country}=feature.properties;
+        const control=kind==='traffic_signals'||type==='traffic_signals' ? 'signal'
+          : kind==='stop_sign'||type==='stop_sign' ? 'stop' : null;
+        if(control&&(!structure||structure==='none')&&(level===undefined||Number(level)===0)){
+          const pbf=feature._pbf,p=feature._geometry;
+          pbf.pos=p;
+          const end=pbf.readVarint()+pbf.pos;
+          if(end<=pbf.length&&pbf.readVarint()===9){
+            const x=pbf.readSVarint(),y=pbf.readSVarint(),span=layer.extent,n=2**id.z;
+            if(pbf.pos===end&&x>=-span&&x<2*span&&y>=-span&&y<2*span){
+              const v=(id.y+y/span)/n;
+              if(v>=0&&v<=1)controls.push({point:[((id.x+x/span+n)%n)/n,v],kind:control,
+                ...(/^[A-Z]{2}$/.test(country)?{country}:{})});
+            }
+          }
+        }
+      }catch{ /* A broken point does not invalidate the road graph. */ }
+    }
     if(feature.type!==2){ignoredGeometries++;continue;}
     const attributes=normalizeMapboxRoad(feature.properties);if(!attributes)continue;
     const decoded=boundedLines(feature,ROAD_LIMITS.maxPoints-count);count+=decoded.points;
     features.push({attributes,lines:decoded.lines});
   }
-  return {...metadata,...id,extent:layer.extent,features,ignoredGeometries,
+  const trafficBytes=controls.length*144;
+  return {...metadata,...id,extent:layer.extent,features,ignoredGeometries,...(trafficBytes?{controls,trafficBytes}:{}),
     // Conservative payload accounting, not a measurement of the JS heap.
-    decodedBytes:count*48+features.length*1024+256};
+    decodedBytes:count*48+features.length*1024+trafficBytes+256};
 }

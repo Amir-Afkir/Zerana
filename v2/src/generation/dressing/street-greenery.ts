@@ -16,6 +16,8 @@ import { ROAD_SIDEWALK_WIDTH_METERS } from '../roads/street-layout.js';
 import { DEFAULT_ROAD_WIDTHS, resolveRoadSurfaceStyle } from '../roads/surface-style.js';
 import { sampleTerrainGrid, sampleTerrainPoint } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
+import { STREET_TRAFFIC_MODELS, TRAFFIC_FIXTURES } from '../roads/traffic-layout.js';
+import type { StreetTrafficModel, TrafficPlacement } from '../roads/traffic-layout.js';
 
 type Point = readonly [number, number, number];
 type Surface = { readonly positions: Float32Array; readonly indices: Uint16Array | Uint32Array;
@@ -39,6 +41,7 @@ export interface ForestFern extends DressingItem {
   readonly radiusMeters: number;
 }
 export type StreetLamp = DressingItem;
+export interface StreetTrafficFixture extends DressingItem { readonly model: StreetTrafficModel; }
 const FURNITURE_KINDS = ['hedge', 'bench', 'bin', 'bollard', 'bus_shelter', 'bus_stop', 'memorial', 'fence', 'wood_fence', 'stump', 'boulder', 'vine', 'soccer_goal', 'basket', 'swing'] as const;
 type FurnitureKind = typeof FURNITURE_KINDS[number];
 export interface StreetFurnishing extends DressingItem {
@@ -71,6 +74,8 @@ export interface StreetDressingOptions {
   readonly roadGraph?: RoadGraph;
   readonly exclusions?: readonly Surface[];
   readonly vegetationObserved?: (u:number,v:number) => boolean;
+  readonly traffic?: readonly TrafficPlacement[];
+  readonly trafficRoads?: Surface;
 }
 export interface StreetDressingPacket {
   readonly schema: 'street-dressing-v1';
@@ -80,6 +85,7 @@ export interface StreetDressingPacket {
   readonly ferns?: readonly ForestFern[];
   readonly lamps: readonly StreetLamp[];
   readonly furnishings: readonly StreetFurnishing[];
+  readonly traffic?: readonly StreetTrafficFixture[];
 }
 
 const LATTICE_STEPS = DISTRICT_GRID.extent / DISTRICT_GRID.step * 2 ** DISTRICT_GRID.sourceLevel;
@@ -294,7 +300,7 @@ function packetCellKey(terrain: TerrainCellPacket): string {
 }
 
 export function streetDressingPacketBytes(packet: StreetDressingPacket): number {
-  return 512 + [...packet.trees, ...packet.lamps, ...packet.furnishings, ...(packet.ferns ?? [])]
+  return 512 + [...packet.trees, ...packet.lamps, ...packet.furnishings, ...(packet.ferns ?? []), ...(packet.traffic??[])]
     .reduce((bytes, item) => bytes + 144 + item.id.length * 2 + ((item as StreetFurnishing).label?.length ?? 0)*2, 0);
 }
 
@@ -319,6 +325,8 @@ export function validateStreetDressingPacket(packet: StreetDressingPacket, terra
   for (const plant of packet.ferns ?? []) if (!range(plant.heightMeters,.18,1) || !range(plant.radiusMeters,.2,1.3)) fail();
   items(packet.lamps, STREET_DRESSING_LIMITS.lamps);
   items(packet.furnishings, STREET_DRESSING_LIMITS.furnishings);
+  items(packet.traffic??[],TRAFFIC_FIXTURES.maxPerCell);
+  for(const entry of packet.traffic??[])if(entry.origin!=='mapped'||!STREET_TRAFFIC_MODELS.includes(entry.model))fail();
   for (const tree of packet.trees) if (!range(tree.heightMeters, .8, 45) || !range(tree.radiusMeters, .3, 9)
     || !Number.isInteger(tree.leafTint) || !range(tree.leafTint, 0, 4)
     || !['street', 'woodland', 'scrub', 'orchard','conifer'].includes(tree.variant ?? '')) fail();
@@ -329,13 +337,16 @@ export function validateStreetDressingPacket(packet: StreetDressingPacket, terra
 }
 
 /** Bin prepared road, water and pedestrian triangles once before placing instances. */
-function surfaceExclusion(terrain: TerrainCellPacket, surface: Surface): (point: Point, radius: number) => boolean {
+function surfaceExclusion(terrain: TerrainCellPacket, surface: Surface,
+  active?:readonly number[]): (point: Point, radius: number) => boolean {
   const width = 8;
   const { positions, indices } = surface, { min, max } = terrain.bounds;
   const bin = (coordinate: number, axis: 0 | 2) => Math.max(0, Math.min(width - 1,
     Math.floor((coordinate - min[axis]) / Math.max(1, max[axis] - min[axis]) * width)));
   const buckets: number[][] = Array.from({ length: width * width }, () => []);
-  for (let i = 0; i < indices.length; i += 3) {
+  const count=active?.length??indices.length/3;
+  for (let k=0;k<count;k++) {
+    const i=active?.[k]??k*3;
     const a = indices[i]! * 3, b = indices[i + 1]! * 3, c = indices[i + 2]! * 3;
     const xs = [positions[a]!, positions[b]!, positions[c]!];
     const zs = [positions[a + 2]!, positions[b + 2]!, positions[c + 2]!];
@@ -556,9 +567,9 @@ export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTex
 export function realStreetDressing(terrain: TerrainCellPacket, buildings: BuildingPacket | null,
   options: StreetDressingOptions = {}): StreetDressingPacket {
   const trees: StreetTree[] = [], lamps: StreetLamp[] = [], furnishings: StreetFurnishing[] = [];
-  const ferns: ForestFern[] = [];
+  const ferns: ForestFern[] = [], traffic: StreetTrafficFixture[] = [];
   const packet: StreetDressingPacket = { schema: 'street-dressing-v1', cellKey: packetCellKey(terrain),
-    terrainSourceId: terrain.sourceId, trees, lamps, furnishings, ferns };
+    terrainSourceId: terrain.sourceId, trees, lamps, furnishings, ferns, traffic };
   if (terrain.id.level < 16) return packet;
   const n = 2 ** terrain.id.level;
   const west = terrain.id.x / n, east = (terrain.id.x + 1) / n;
@@ -924,6 +935,28 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
           ferns.push({id,origin:'inferred',position:ground,bearingRad:phase,radiusMeters:size*.52,heightMeters:size*.44});
         }
       }
+    }
+  }
+  const nearbyControls=options.traffic?.filter(({locations})=>locations[0]&&owned([near(locations[0][0]),locations[0][1]]));
+  if(nearbyControls?.length&&options.trafficRoads){
+    const surface=options.trafficRoads;
+    const carriageway=surfaceExclusion(terrain,surface,groundTrafficTriangles(surface));
+    const other=exclusions.filter((_,i)=>options.exclusions?.[i]!==surface);
+    for(const control of nearbyControls){
+      for (const [u,v] of control.locations) {
+        const point:MapPoint=[near(u),v];
+        if(!acceptsDressing(point)||classifications(point).some(a=>a.water==='WATER_AREA'))continue;
+        const ground=sampleGround(point);
+        if(!ground||carriageway(ground,.17)||other.some(exclude=>exclude(ground,.21))||
+          envelopes.some(b=>buildingOccupies(ground,.46,b))||
+          traffic.some(item=>inReach(ground,item.position,1.35))||
+          lamps.some(item=>inReach(ground,item.position,.42))||
+          trees.some(item=>inReach(ground,item.position,.48))||
+          furnishings.some(item=>inReach(ground,item.position,Math.min(.85,item.widthMeters*.5+.20))))continue;
+        traffic.push({id:control.id,model:control.model,position:ground,bearingRad:control.bearingRad,origin:'mapped'});
+        break;
+      }
+      if(traffic.length>=TRAFFIC_FIXTURES.maxPerCell)break;
     }
   }
   validateStreetDressingPacket(packet, terrain);

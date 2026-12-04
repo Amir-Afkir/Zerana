@@ -8,6 +8,7 @@ import { fraction } from '../dist/generation/roads/exact.js';
 import { metricAt } from '../dist/generation/roads/footprint.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
+import { placeTrafficControls } from '../dist/generation/roads/traffic-layout.js';
 
 const [east, south] = metricAt([.5,.5]);
 const point = ([x,y]) => [.5 + x / east, .5 + y / south];
@@ -17,6 +18,51 @@ const rectangle = (west,north,east,south) => [[west,north],[east,north],[east,so
 const includes = (areas, metres) => areas.some(area => inRing(point(metres),area.rings[0]));
 const building = (id, outer, use, entryEdge) => ({id, outer, kind:'residential', use, entryEdge, holes:[],
   sourceKey:'fixture/v1', heightMeters:7, levels:2});
+
+test('mapped controls use the separate incoming approaches even when at-grade lines omit layer',()=>{
+  const junction=[46,46], cell={scheme:'web-mercator',level:19,x:262144,y:262144};
+  const edge=(key,from,to,attrs={})=>{
+    const a=roadPoint(from),b=roadPoint(to);
+    return {key,a,b,context:[a,b],attributes:normalizeMapboxRoad({
+      class:'secondary',type:'secondary',structure:'none',oneway:'false',...attrs
+    }),evidence:[]};
+  };
+  const south=edge('south',[46,67],junction,{class:'street',type:'residential',oneway:'true'});
+  const main=[edge('west',[12,46],junction),edge('east',junction,[67,46])];
+  const graph={edges:[...main,south],nodes:[]};
+  const source={point:point(junction),kind:'signal',country:'FR'};
+  const controls=placeTrafficControls(graph,cell,[source,{...source,point:point([46.15,46.13])}]);
+  assert.equal(controls.length,3);
+  assert.ok(controls.every(e=>e.model==='signal'&&e.locations.length));
+  assert.equal(new Set(controls.map(e=>Math.round(e.bearingRad*4))).size,3);
+  const away=edge('north',junction,[46,12],{class:'street',type:'residential',oneway:'true'});
+  assert.deepEqual(placeTrafficControls({edges:[...graph.edges,away],nodes:[]},cell,[source]).map(e=>e.bearingRad),
+    controls.map(e=>e.bearingRad));
+  const stop=placeTrafficControls(graph,cell,[{...source,kind:'stop'}]);
+  assert.equal(stop.length,1);
+  assert.equal(stop[0].model,'stop');
+  assert.ok((stop[0].locations[0][0]-.5)*east>48);
+  const left=placeTrafficControls(graph,cell,[{...source,country:'JP'}]);
+  assert.ok(left.every(e=>e.model==='signal-horizontal'));
+  const southLight=left.find(e=>e.bearingRad===0);
+  assert.ok(southLight&&(southLight.locations[0][0]-.5)*east<44);
+  assert.deepEqual(placeTrafficControls(graph,cell,[{...source,point:point([13,68])}]),[]);
+});
+
+test('a signal beside a cell seam has one owner per physical post',()=>{
+  const scale=2**19, seam=east/scale;
+  const a=roadPoint([seam-24,42]),b=roadPoint([seam+24,42]);
+  const attributes=normalizeMapboxRoad({class:'street',type:'residential',structure:'none',oneway:'false'});
+  const graph={edges:[{key:'test',a,b,context:[a,b],attributes,evidence:[]}],nodes:[]};
+  const control={point:point([seam,42]),kind:'signal',country:'FR'};
+  const west={scheme:'web-mercator',level:19,x:262144,y:262144}, eastCell={...west,x:west.x+1};
+  const left=placeTrafficControls(graph,west,[control]),right=placeTrafficControls(graph,eastCell,[control]);
+  assert.equal(left.length,1);
+  assert.equal(right.length,1);
+  assert.notEqual(left[0].id,right[0].id);
+  assert.ok(left[0].locations.every(([u])=>u<(eastCell.x/scale)));
+  assert.ok(right[0].locations.every(([u])=>u>=(eastCell.x/scale)));
+});
 
 function footway(from,to, tags={}) {
   const a = roadPoint(from), b = roadPoint(to);

@@ -8,6 +8,7 @@ import { doorKey, insideBuilding } from '../buildings/portal-plan.mjs';
 import { canRenderGroundPlants } from './ground-plants.mjs';
 import { BUILDING_VERSION } from '../../src/generation/buildings/model.ts';
 import { vehicleArrival, vehicleSolids } from '../../src/physics/parking-vehicles.ts';
+import { trafficArrival, trafficSolids } from './traffic-fixtures.mjs';
 
 const MAX_GEOMETRY_BYTES = 12 * 1024 * 1024;
 const MAX_WIDE_GEOMETRY_BYTES = 24 * 1024 * 1024;
@@ -139,7 +140,8 @@ export class DistrictDetails {
     const player = this.stream.player.player;
     const generated = detail.building?.renderedBuildings??[];
     const vehicles=detail.trees?.vehicles??[];
-    if (player && (generated.length||vehicles.length)) {
+    const traffic=detail.trees?.traffic??[];
+    if (player && (generated.length||vehicles.length||traffic.length)) {
       const foot = ecefToThreeLocal(player.state.ecefPosition, terrain.anchor);
       const spawn = ecefToThreeLocal(this.stream.player.origin, terrain.anchor);
       const plans = detail.building?.doors??[];
@@ -154,7 +156,7 @@ export class DistrictDetails {
       const {gardenWalls=[],gardenSolids,soffits}=detail.building??{};
       const packet=detail.road.buildings??{schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId};
       const walls = buildBuildingWallIndex(terrain,{...packet,buildings:generated},
-        foot,spawn,entries,gardenSolids,soffits,vehicleSolids(vehicles));
+        foot,spawn,entries,gardenSolids,soffits,[...vehicleSolids(vehicles),...trafficSolids(traffic)]);
       if (walls) detail.hasWalls = this.stream.player.physics.setBuildingWalls(terrain, walls);
       const interior = detail.portals && plans.find(plan => plan.storeys && doorKey(plan.building) === this.doors.resumeInterior);
       for (const {plan,room,target} of detail.portals?.doors??[]) {
@@ -174,7 +176,7 @@ export class DistrictDetails {
           this.doors.resumeInteriorHeight = undefined;
         }
       } else {
-        const origins=vehicleArrival(vehicles,foot)??gardenArrival(gardenWalls,foot);
+        const origins=vehicleArrival(vehicles,foot)??trafficArrival(traffic,foot)??gardenArrival(gardenWalls,foot);
         if (origins) this.stream.player.reseatArrival(origins.map(point=>threeLocalToEcef(point,terrain.anchor)),true);
       }
     }
@@ -243,7 +245,7 @@ export class DistrictDetails {
         const gardenPlants=detail.building?.gardenWalls.flatMap(wall=>wall.plant?[wall.plant]:[]);
         if (this.stream.config.profile === 'district'||road.bundle.dressing||road.bundle.landCover?.parkingPaint||
           canRenderGroundPlants(road.bundle.packet,road.bundle.landCover)) detail.trees = this.greenery.stage(road.cell,
-          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet },gardenPlants,detail.building);
+          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet, streetIndex:road.streetIndex??road.bundle.streetIndex },gardenPlants,detail.building);
         const bytes = (detail.building?.stats.bytes || 0) + (detail.trees?.stats.bytes || 0);
         for (const [key, record] of this.records) if (this.bytes + bytes > this.geometryBudget && !shown.has(key) &&
           !active?.has(key) && (!wanted?.has(key) || active?.has(detail.key))) {
@@ -311,6 +313,8 @@ export class DistrictDetails {
       forestFerns: detail.trees?.ferns.length || 0,
       streetLamps: detail.trees?.lamps.length || 0, streetFurniture:detail.trees?.furnishings?.length || 0,
       parkedVehicles: detail.trees?.vehicles?.length??0,
+      trafficSignals: (detail.trees?.traffic??[]).filter(item=>item.model.startsWith('signal')).length,
+      stopSigns: (detail.trees?.traffic??[]).filter(item=>item.model.startsWith('stop')).length,
       collidable: detail.hasWalls === true,
     }));
     window.__ZERANA_DISTRICT_DEBUG__ = { cells, residentBytes: this.bytes, maxGeometryBytes: this.geometryBudget,
