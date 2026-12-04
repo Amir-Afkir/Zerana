@@ -16,8 +16,10 @@ const TILESET='mapbox.mapbox-streets-v8';
 const MAX_BUILDING_BATCH_BYTES=2*1048576;
 const MAX_VECTOR_BATCH_BYTES=32*1048576;
 const tileKey=({z,x,y})=>`${z}/${x}/${y}`;
-const withoutBuildings=t=>({...t,buildings:[],buildingBytes:0,roofSurveyRevision:undefined,
-  roofSurveyMatches:0,facadeSurveyMatches:0,heightSurveyMatches:0,roofMaterialMatches:0,decodedBytes:t.decodedBytes-(t.buildingBytes||0)});
+const withoutStreetGround=t=>({...t,streetGround:[],streetGroundBytes:0,decodedBytes:t.decodedBytes-(t.streetGroundBytes||0)});
+const withoutBuildings=t=>({...withoutStreetGround(t),buildings:[],buildingBytes:0,roofSurveyRevision:undefined,
+  roofSurveyMatches:0,facadeSurveyMatches:0,heightSurveyMatches:0,roofMaterialMatches:0,
+  decodedBytes:t.decodedBytes-(t.buildingBytes||0)-(t.streetGroundBytes||0)});
 const withoutEnvironment=t=>({...withoutBuildings(t),environment:null,environmentError:'ENV_BATCH_BUDGET',
   crossings:[],dressingFeatures:[],structureBytes:0,decodedBytes:t.roadDecodedBytes??t.decodedBytes});
 const aborted=signal=>{if(signal.aborted)throw new DOMException('Cancelled','AbortError');};
@@ -120,10 +122,16 @@ export class RoadSource {
         if(buildingBytes+(tile.buildingBytes||0)>MAX_BUILDING_BATCH_BYTES)tile=withoutBuildings(tile);
         buildingBytes+=tile.buildingBytes||0;
         tiles.push(tile);payload+=tile.decodedBytes;
+        for(let i=tiles.length-1;i>=0&&payload>MAX_VECTOR_BATCH_BYTES;i--){
+          const bytes=tiles[i].streetGroundBytes||0;
+          if(!bytes)continue;
+          tiles[i]=withoutStreetGround(tiles[i]);payload-=bytes;
+        }
         for(let i=tiles.length-1;i>=0&&payload>MAX_VECTOR_BATCH_BYTES&&buildingBytes;i--){
           const bytes=tiles[i].buildingBytes||0;
           if(!bytes)continue;
-          tiles[i]=withoutBuildings(tiles[i]);payload-=bytes;buildingBytes-=bytes;
+          payload-=bytes+(tiles[i].streetGroundBytes||0);buildingBytes-=bytes;
+          tiles[i]=withoutBuildings(tiles[i]);
         }
         if(payload>MAX_VECTOR_BATCH_BYTES){
           // Do not turn environmental complexity into a regression for roads.

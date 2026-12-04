@@ -106,6 +106,18 @@ La façade et le décor de fond reprennent le même contexte de la source. Une p
 
 Les 152 tuiles ont gardé les mêmes empreintes, hauteurs, identifiants et autres propriétés de source. Parmi les bâtiments décodés sur ces échantillons, 3 567 à Paris, 1 467 à Tétouan et 5 937 à Tokyo sont classés en tissu compact. Semoy compte 1 303 bâtiments de contexte résidentiel et Lyon sud 298 de contexte industriel. Le calcul du contexte, isolé sur 80 tuiles, atteint une médiane de 0,86 ms par tuile et un p95 de 4,96 ms sur la machine de test. Il intervient au décodage de la tuile dans le worker, sans requête cartographique ni texture supplémentaire.
 
+## Abords de rue et parkings de surface
+
+La scène de référence à Paris comprend un polygone `parking` dépourvu de revêtement et une voie `service:parking_aisle` à niveau du sol qui le traverse. La voie porte une restriction d’accès. Les zones de Tétouan comprennent des polygones de parc dépourvus de classe de revêtement. Ces deux cas nécessitent de distinguer l’usage du terrain, son matériau et l’accès du joueur.
+
+Les bandes d’accès longent la portion de façade qui recouvre une rue de surface suffisamment parallèle. Elles joignent le bord estimé de la voie, avec une portée maximale de 9 m dans les îlots compacts et de 16 m pour une façade commerciale ou industrielle. Un bâtiment interposé écarte la proposition. Les parkings ambigus peuvent recevoir de l’asphalte si une voie de parking de surface parcourt au moins 6 m à l’intérieur de leur polygone. L’accès indiqué par la carte garde sa valeur.
+
+Le revêtement est peint sur les masques de terrain déjà utilisés de près et de loin. Les surfaces renseignées, les réserves vertes, les zones humides et une marge au droit des berges restent prioritaires. Les textures et la géométrie des collisions sont partagées avec le pipeline existant. Les estimations restent dans leur tuile source, puis se raccordent entre les cellules de rendu de cette tuile.
+
+Au décodage, le calcul des bandes a pris 1,80 ms par tuile en médiane et 14,72 ms au 95e centile sur 108 tuiles enregistrées. Les échantillons comprennent des secteurs denses et des secteurs ruraux. Les séries de 32, 40 et 30 cellules comparables à Paris, Lyon sud et Tétouan conservent les mêmes nombres de texels d’herbe, de bois, de zones humides et d’eau. Les nouveaux revêtements sont éligibles dans les espaces dont la surface était indéterminée.
+
+Les deux mesures appariées en marche sur le parking parisien gardent 25 cellules visibles et donnent un p95 de 66,7 et 66,6 ms. Les résultats à l’arrêt varient entre les prises. Les budgets de surface et de cache de tuiles restent bornés, et les inférences urbaines passent après la couverture cartographiée et l’eau.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

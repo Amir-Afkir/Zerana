@@ -8,9 +8,10 @@ import type { ExactBox } from '../roads/exact.js';
 import type { WaterPrimitive } from '../water/model.js';
 import type { EnvironmentCell } from './kernel.js';
 import type { SurfaceCover } from './model.js';
+import type { StreetGroundArea } from './street-frontages.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v11';
+export const LAND_COVER_VERSION = 'land-cover-materials-v12';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,
@@ -19,6 +20,8 @@ export const LAND_SURFACE_IDS = Object.freeze({
 } as const satisfies Record<SurfaceCover | 'WETLAND' | 'WATER' | 'WET_SAND' | 'VINEYARD' | 'ORCHARD' | 'BEACH' | 'DUNE' | 'FOOTBALL' | 'BASKETBALL' | 'FIELD_LINE' | 'HARDSCAPE' | 'STONE_BANK', number>);
 const MAX_INTERSECTIONS = 65536;
 const MAX_SHORE_CHECKS = 65536;
+const MAX_FRONTAGE_INTERSECTIONS = 16384;
+const NATURAL_ZONES = new Set(['PARK','SPORT','CEMETERY','PROTECTED','AGRICULTURE']);
 const DAMP_SAND_METERS = 2;
 const SAND_MOISTURE_REACH_METERS = 4;
 const RIVER_MOISTURE_REACH_METERS = 3.4;
@@ -134,7 +137,8 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   regional: readonly LandCoverArea[] = [], inferred: readonly LandCoverArea[] = [],
   water: readonly HydroFootprint[] = [],
   effectiveWater?: readonly Pick<WaterPrimitive, 'polygon' | 'bounds'>[],
-  survey?: (u: number, v: number) => number): LandCoverTexture | null {
+  survey?: (u: number, v: number) => number,
+  streetGround: readonly StreetGroundArea[] = []): LandCoverTexture | null {
   const size=LAND_COVER_SIZE, scale=2**id.level, priorities=new Uint8Array(size*size);
   const classes=new Uint8Array(size*size);
   const courts: { rings:Polygon; bounds:readonly [number,number,number,number]; priority:number; layout:readonly number[] }[]=[];
@@ -144,10 +148,16 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
     rasterIndex(x(value(bounds.west))),rasterIndex(y(value(bounds.north))),
     rasterIndex(x(value(bounds.east))),rasterIndex(y(value(bounds.south))),
   ];
-  let intersectionCount=0, painted=false;
+  const center=(id.x+.5)/scale;
+  const localFrontages=streetGround.filter(({bounds:[w,n,e,s]})=>{
+    const shift=Math.round(center-(w+e)/2);
+    return x(w+shift)<size&&x(e+shift)>0&&y(n)<size&&y(s)>0;
+  });
+  const reserves: {rings:Polygon; mask:readonly [number,number,number,number]; water:boolean}[]=[];
+  let intersectionCount=0, frontageIntersections=0, painted=false;
 
   const raster=(rings:Polygon, color:number, priority:number, mask:readonly [number,number,number,number],
-    output=classes):boolean=>{
+    output=classes, ranks=priorities, excluded?:Uint8Array):boolean=>{
     const [west,north,east,south]=mask;
     if (north>=south||west>=east) return true;
     const rows:number[][]=Array.from({length:south-north},()=>[]);
@@ -157,7 +167,8 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
       const start=Math.max(north,rasterIndex(Math.min(ay,by)));
       const end=Math.min(south,rasterIndex(Math.max(ay,by)));
       for(let row=start;row<end;row++){
-        if(++intersectionCount>MAX_INTERSECTIONS)return false;
+        if(ranks!==priorities||excluded){if(++frontageIntersections>MAX_FRONTAGE_INTERSECTIONS)return false;}
+        else if(++intersectionCount>MAX_INTERSECTIONS)return false;
         rows[row-north]!.push(ax+(row+.5-ay)*(bx-ax)/(by-ay));
       }
     }
@@ -169,10 +180,10 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
         for(let col=start;col<end;col++){
           // DataTexture UV row zero is south, Mercator row zero is north.
           const at=(size-1-row)*size+col;
-          if(priorities[at]!>=priority)continue;
-          priorities[at]=priority;
+          if(excluded?.[at]||ranks[at]!>=priority)continue;
+          ranks[at]=priority;
           output[at]=color;
-          painted ||= color!==LAND_SURFACE_IDS.UNKNOWN;
+          painted ||= output===classes&&color!==LAND_SURFACE_IDS.UNKNOWN;
         }
       }
     }
@@ -185,6 +196,12 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   for(const {shape,mask} of cell.fragments){
     if(shape.geometry!=='polygon')continue;
     const attributes=shape.attributes;
+    if(localFrontages.length&&(NATURAL_ZONES.has(attributes.use)||attributes.wetland||attributes.water==='WATER_AREA')){
+      const bounds=uvBounds(mask);
+      for(const polygon of shape.polygons)reserves.push({
+        rings:polygon.map(ring=>ring.map(point=>[x(value(point.u)),y(value(point.v))] as const)),
+        mask:bounds,water:attributes.wetland||attributes.water==='WATER_AREA'});
+    }
     if(effectiveWater && attributes.water==='WATER_AREA')continue;
     const sport=sportForPitch(attributes.sourceClass,attributes.sourceType);
     let surface:number=LAND_SURFACE_IDS[attributes.cover];
@@ -216,7 +233,6 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
       if(surface&&hardscape(color)&&!protectHoles(rings,bounds))return null;
     }
   }
-  const center=(id.x+.5)/scale;
   const cover=(area:LandCoverArea,priority:number):boolean=>{
     const color=LAND_SURFACE_IDS[area.cover];
     if(!color)return true;
@@ -242,14 +258,37 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   }
   for(const area of inferred)if(!cover(area,1+LAND_SURFACE_IDS[area.cover]))break;
   const moisture=water.length ? shoreMoisture(classes,id,water) : undefined;
+  const waterMasks=(effectiveWater??[]).flatMap(({polygon,bounds})=>{
+    const mask=uvBounds(bounds);
+    return mask[0]>=mask[2]||mask[1]>=mask[3] ? [] :
+      [{rings:[polygon.map(point=>[x(value(point.u)),y(value(point.v))] as const)],mask,water:true}];
+  });
+  if(localFrontages.length){
+    const full=[0,0,size,size] as const, exclusion=new Uint8Array(size*size), ranks=new Uint8Array(size*size);
+    for(const mask of waterMasks)reserves.push(mask);
+    if(reserves.every(({rings,mask,water})=>raster(rings,water?2:1,water?2:1,mask,exclusion,ranks))){
+      // Respect the mapped reserve and keep one raster sample clear along the
+      // certified bank. Existing surveyed quays keep their higher authority.
+      for(let i=0;i<ranks.length;i++){
+        if(moisture?.[i])exclusion[i]=1;
+        if(ranks[i]!==2)continue;
+        if(i%size>0)exclusion[i-1]=1;
+        if(i%size+1<size)exclusion[i+1]=1;
+        if(i>=size)exclusion[i-size]=1;
+        if(i+size<ranks.length)exclusion[i+size]=1;
+      }
+      for(const area of localFrontages){
+        const rings=area.rings.map(ring=>ring.map(([u,v])=>[x(u+Math.round(center-u)),y(v)] as const));
+        const color=LAND_SURFACE_IDS[area.cover];
+        if(!raster(rings,color,area.cover==='ASPHALT'?1:2,full,classes,priorities,exclusion))break;
+      }
+    }
+  }
   // The certified mesh owns the visible waterline. Preserve the land colour
   // beneath the coarser wet classifier, which can straddle the actual bank.
-  const substrate=effectiveWater?.length ? classes.slice() : classes;
-  for(const {polygon,bounds} of effectiveWater??[]){
-    const mask=uvBounds(bounds);
-    if(mask[0]>=mask[2]||mask[1]>=mask[3])continue;
-    const ring=polygon.map(point=>[x(value(point.u)),y(value(point.v))] as const);
-    if(!raster([ring],LAND_SURFACE_IDS.WATER,127,mask))return null;
+  const substrate=waterMasks.length ? classes.slice() : classes;
+  for(const {rings,mask} of waterMasks){
+    if(!raster(rings,LAND_SURFACE_IDS.WATER,127,mask))return null;
   }
   if(!painted&&!moisture?.some(Boolean))return null;
   const rgba=new Uint8Array(size*size*4);

@@ -299,6 +299,20 @@ test('dense blocks tint only adjacent unknown ground, preserving mapped wood and
   assert.deepEqual(pixel(surveyed.layers[0].map,31,31),[78,101,65]);
 });
 
+test('the distant ground uses the same street paving and mapped green gap as the near cover',()=>{
+  const polygon=rectangle(.25,.25,.75,.75).map(ll);
+  const streetGround=[{cover:'PAVERS',rings:[polygon],bounds:[...polygon[0],...polygon[2]]}];
+  const park=feature('landuse',rectangle(1843,819,2253,3277),{class:'park'});
+  const dry={...roadTile([]),streetGround,environment:canonicalizeEnvironmentTile({z,x,y,providerId:'fixture',version:'1',
+    digest:'0'.repeat(64),layers:[{name:'landuse',extent,state:'present',features:[park]}]})};
+  const [sector]=buildSceneryPreview({tiles:[dry],relief,revision:'street-ground'});
+  const {size,rgba}=sector.layers[0].map;
+  const pixel=(x,y)=>Array.from(rgba.slice((y*size+x)*4,(y*size+x)*4+3));
+  assert.deepEqual(pixel(22,32),[171,156,138]);
+  assert.deepEqual(pixel(32,32),[115,120,80]);
+  assert.deepEqual(pixel(5,32),[115,120,80]);
+});
+
 test('distant houses inherit the resolved storeys on the wall facing a mapped street',()=>{
   const house={id:'quay-house',sourceKey:'fixture',outer:rectangle(.44,.44,.49,.5).map(ll),holes:[],
     heightMeters:7,levels:6,roofHint:'flat',kind:'residential',use:'residential'};

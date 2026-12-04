@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inferUrbanGround } from '../dist/generation/environment/urban-ground.js';
+import { inferParkingSurfaces, inferStreetFrontages } from '../dist/generation/environment/street-frontages.js';
 import { inRing } from '../dist/generation/hydro/conditioned-elevation.js';
 import { fraction } from '../dist/generation/roads/exact.js';
 import { metricAt } from '../dist/generation/roads/footprint.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
+import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
 
 const [east, south] = metricAt([.5,.5]);
 const point = ([x,y]) => [.5 + x / east, .5 + y / south];
@@ -55,4 +57,50 @@ test('a compact public basin receives a bounded forecourt with a real pedestrian
   assert.deepEqual(inferUrbanGround([frontage,civic],walk,[basin]),areas);
   assert.deepEqual(inferUrbanGround([frontage],walk,[basin]),[]);
   assert.deepEqual(inferUrbanGround([civic,frontage],footway([12,-5],[12,5],{surface:'unpaved'}),[basin]),[]);
+});
+
+test('street bands join overlapping façade bays to the reachable road shoulder',()=>{
+  const tile={z:16,x:2**15,y:2**15,extent:4096,features:[]};
+  const roadLine=([x,y])=>{const [u,v]=point([x,y]);return [(u*2**tile.z-tile.x)*tile.extent,(v*2**tile.z-tile.y)*tile.extent];};
+  const street=(from,to,tags={})=>({...tile,features:[{lines:[[roadLine(from),roadLine(to)]],attributes:normalizeMapboxRoad({
+    class:'street',type:'residential',structure:'none',surface:'paved',...tags,
+  })}]});
+  const apartments={...building('frontage',rectangle(12,12,30,22),'residential',2),neighborhood:'compact'};
+  const road=street([18,30],[36,30]);
+  const bands=inferStreetFrontages([apartments],road);
+  assert.equal(bands.length,1);
+  assert.equal(bands[0].cover,'PAVERS');
+  assert.ok(includes(bands,[22,25]));
+  assert.ok(!includes(bands,[14,25]));
+  assert.ok(!includes(bands,[22,18]));
+  assert.ok(!includes(bands,[22,30]));
+  const blocker=building('garage',rectangle(19,23,26,26),'utility');
+  assert.deepEqual(inferStreetFrontages([apartments,blocker],road),[]);
+  assert.deepEqual(inferStreetFrontages([{...apartments,neighborhood:'residential'}],road),[]);
+  assert.deepEqual(inferStreetFrontages([{...apartments,minHeightMeters:4}],road),[]);
+  assert.deepEqual(inferStreetFrontages([apartments],street([18,30],[36,30],{structure:'bridge'})),[]);
+  assert.deepEqual(inferStreetFrontages([apartments],street([18,30],[36,30],{surface:'unpaved'})),[]);
+});
+
+test('a surface parking estimate needs a ground aisle inside the mapped lot',()=>{
+  const tile={z:16,x:2**15,y:2**15,extent:4096,features:[]};
+  const ring=[[100,100],[400,100],[400,300],[100,300]];
+  const parking=type=>[{
+    name:'landuse',extent:4096,state:'present',features:[{sourceIndex:0,geometry:'polygon',paths:[ring],
+      attributes:normalizeMapboxEnvironment('landuse',{class:'parking',type})}],
+  }];
+  const road=(line,flags={})=>({...tile,features:[{lines:[line],attributes:normalizeMapboxRoad({
+    class:'service',type:'service:parking_aisle',structure:'none',...flags,
+  })}]});
+  const aisle=[[120,160],[375,160]];
+  const areas=inferParkingSurfaces(road(aisle),parking('parking'));
+  assert.equal(areas.length,1);
+  assert.equal(areas[0].cover,'ASPHALT');
+  assert.deepEqual(areas[0].rings,[ring.map(([x,y])=>[(tile.x+x/4096)/2**tile.z,(tile.y+y/4096)/2**tile.z])]);
+  assert.deepEqual(inferParkingSurfaces(road(aisle,{access:'restricted'}),parking('parking')),areas);
+  assert.deepEqual(inferParkingSurfaces(road(aisle,{structure:'tunnel'}),parking('parking')),[]);
+  assert.deepEqual(inferParkingSurfaces(road(aisle,{layer:-1}),parking('parking')),[]);
+  assert.deepEqual(inferParkingSurfaces(road(aisle,{surface:'unpaved'}),parking('parking')),[]);
+  assert.deepEqual(inferParkingSurfaces(road([[120,85],[375,85]]),parking('parking')),[]);
+  assert.deepEqual(inferParkingSurfaces(road(aisle),parking('rooftop')),[]);
 });

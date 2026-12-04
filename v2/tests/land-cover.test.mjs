@@ -92,6 +92,27 @@ test('explicit materials and gardens interrupt general surfaces while estimates 
   assert.equal(material(surveyed,61,22),S.HARDSCAPE);
 });
 
+test('street frontages spare untextured reserves, mapped grass and the certified bank',()=>{
+  const environment=cell([layer('landuse',[
+    feature('landuse','park',[ring(1024,0,512,4096)]),
+    feature('landuse','grass',[ring(0,0,512,4096)],1),
+  ])]);
+  const rings=[worldRing(id,0,0,4096,4096)];
+  const n=2**id.level;
+  const frontage={cover:'PAVERS',rings,bounds:[id.x/n,id.y/n,(id.x+1)/n,(id.y+1)/n]};
+  const polygon=worldRing(id,2048,0,512,4096).map(([u,v])=>({u:fraction(Math.round(u*n*4096),n*4096),v:fraction(Math.round(v*n*4096),n*4096)}));
+  const wet=[{polygon,bounds:bounds(polygon)}];
+  const texture=buildLandCover(environment,id,[],[],[],wet,undefined,[frontage]);
+  assert.equal(material(texture,4,32),S.GRASS);
+  assert.equal(material(texture,12,32),S.PAVERS);
+  assert.equal(material(texture,20,32),S.UNKNOWN);
+  assert.equal(material(texture,28,32),S.PAVERS);
+  assert.equal(material(texture,31,32),S.UNKNOWN);
+  assert.equal(material(texture,33,32),S.WATER);
+  assert.equal(material(texture,40,32),S.UNKNOWN);
+  assert.equal(material(texture,42,32),S.PAVERS);
+});
+
 test('sand near a mapped bank gets a damp finish across a cell boundary',()=>{
   const west=cellId(21,2**20,2**20),n=2**west.level;
   const shore=worldRing(west,4200,0,2000,4096);

@@ -616,7 +616,7 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const footprints = tile.buildings??[];
     const survey=landscape?.intersects(id)?landscape:null;
     const cover = urbanGround(frame,environment ? buildLandCover(environment,id,surveyedStoneBankCover(id),
-      [],profile?.footprints,undefined,survey?.surfaces) : null,footprints.filter(b=>b.minHeightMeters===undefined));
+      [],profile?.footprints,undefined,survey?.surfaces,tile.streetGround) : null,footprints.filter(b=>b.minHeightMeters===undefined));
     const ground = cover&&groundCover(frame,cover);
     const streets=footprints.length ? frontageSegments(frame,tile) : null;
     const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover,loireQuaysInCell(source,id)),waterLayer(frame,profile,ground?.map),
