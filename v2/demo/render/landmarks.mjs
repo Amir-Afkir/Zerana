@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { EIFFEL_FOOTING, LANDMARKS, MAKKAH_HARAM, MAKKAH_HARAM_SITE, MAKKAH_CLOCK_SITE, MAKKAH_CLOCK_TOWERS, PASTEUR_FOUNTAIN_SITE, siteLocal, siteMercator } from '../../src/generation/landmarks/catalog.ts';
+import { EIFFEL_FOOTING, RENDERED_LANDMARKS, MAKKAH_HARAM, MAKKAH_HARAM_SITE, MAKKAH_CLOCK_SITE, MAKKAH_CLOCK_TOWERS,
+  SUAVE_HULL, siteLocal, siteMercator } from '../../src/generation/landmarks/catalog.ts';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees, geodeticRadians } from '../../src/geo/geodetic.ts';
 import { projectMercator, unprojectMercator } from '../../src/geo/mercator.ts';
@@ -54,6 +55,61 @@ function terrainBase(site,sample) {
   return heights.length>=2 ? heights.sort((a,b)=>a-b)[Math.floor((heights.length-1)/2)] : undefined;
 }
 
+function waterHeight(cell,{u,v}) {
+  const {anchor}=cell.packet, {positions,indices}=cell.waterSurface.packet;
+  const {longitudeRad,latitudeRad}=unprojectMercator({u,v});
+  const local=height=>new THREE.Vector3(...ecefToThreeLocal(
+    createGeoAnchor(geodeticRadians(longitudeRad,latitudeRad,height)).ecef,anchor));
+  const reference=anchor.geodetic.ellipsoidHeightMeters;
+  const origin=local(reference+24),direction=local(reference).sub(origin).normalize();
+  const ray=new THREE.Ray(origin,direction), a=new THREE.Vector3(), b=new THREE.Vector3(), c=new THREE.Vector3(), hit=new THREE.Vector3();
+  for(let i=0;i<indices.length;i+=3){
+    if(ray.intersectTriangle(a.fromArray(positions,indices[i]*3),b.fromArray(positions,indices[i+1]*3),
+      c.fromArray(positions,indices[i+2]*3),false,hit))
+      return ecefToGeodetic(threeLocalToEcef(hit.toArray(),anchor)).ellipsoidHeightMeters;
+  }
+}
+
+/** Match the rendered water at the bow, centre and stern. A dry or missing
+ * packet must not leave the barge grounded on the terrain or across a lock. */
+function updateMooring(entry,cells) {
+  const stations=entry.mooringStations??=[-12.5,0,12.5].map(z=>siteMercator(entry.site,0,z));
+  const owners=stations.map(({u,v})=>cells.find(({packet:{id}})=>
+    Math.floor(u*2**id.level)===id.x&&Math.floor(v*2**id.level)===id.y));
+  const packets=owners.map(cell=>cell?.waterSurface?.packet);
+  if(entry.waterPackets?.every((packet,i)=>packet===packets[i]))return false;
+  entry.waterPackets=packets;
+  const levels=stations.map((station,i)=>packets[i]?waterHeight(owners[i],station):undefined);
+  const base=levels.every(Number.isFinite)&&Math.max(...levels)-Math.min(...levels)<.24 ? levels[1] : undefined;
+  if(base===undefined){const hadWater=entry.grounded;entry.grounded=false;return hadWater;}
+  if(entry.grounded&&entry.base===base)return false;
+  entry.base=base;entry.grounded=true;entry.anchor=null;
+  return true;
+}
+
+function bargeMaterial(detail) {
+  const material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.77,metalness:.08});
+  if(!detail)return material;
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.hullGrain={value:detail};
+    shader.vertexShader=`varying vec3 vHullPoint;\n${shader.vertexShader}`.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\nvHullPoint=position;');
+    shader.fragmentShader=`uniform sampler2D hullGrain; varying vec3 vHullPoint;\n${shader.fragmentShader}`.replace(
+      '#include <color_fragment>',`#include <color_fragment>
+      vec2 plateUv=vHullPoint.zy*vec2(.19,.62);
+      vec2 grain=texture2D(hullGrain,plateUv).rb;
+      float streak=texture2D(hullGrain,vHullPoint.zy*vec2(.71,.093)).r;
+      float hull=1.-smoothstep(.72,.93,vHullPoint.y);
+      float tide=1.-smoothstep(.02+.12*grain.x,.34,vHullPoint.y);
+      float runoff=smoothstep(.57,.76,streak)*(.42+.58*grain.y);
+      vec3 patina=mix(vec3(.64,.66,.57),vec3(1.05,1.03,.96),grain.x);
+      patina*=mix(vec3(1.),vec3(.71,.64,.50),runoff*(.34+.42*tide));
+      diffuseColor.rgb*=mix(vec3(1.),patina,hull*.81);
+    `);
+  };
+  return material;
+}
+
 export function landmarkCollider(site) {
   const positions=[],indices=[],c=Math.cos(site.rotation),s=Math.sin(site.rotation);
   const vertex=([x,y,z])=>{positions.push(x*c+z*s,y,-x*s+z*c);return positions.length/3-1;};
@@ -79,6 +135,16 @@ export function landmarkCollider(site) {
   } else if(site.form==='fountain') {
     piers(0,-.8,3.4,2.1,3.12);
     for(const side of [-1,1])piers(2.62*side,2.1,.86,.61,2);
+  } else if(site.form==='barge') {
+    for(let i=1;i<SUAVE_HULL.length;i++){
+      const [z,w,h]=SUAVE_HULL[i-1],[nextZ,nextW,nextH]=SUAVE_HULL[i];
+      for(const side of [-1,1])quad([side*w,-.52,z],[side*nextW,-.52,nextZ],
+        [side*nextW,.91+nextH,nextZ],[side*w,.91+h,z]);
+      quad([-w,.91+h,z],[-nextW,.91+nextH,nextZ],[nextW,.91+nextH,nextZ],[w,.91+h,z]);
+    }
+    for(const [z,w,h] of [SUAVE_HULL[0],SUAVE_HULL.at(-1)])
+      quad([-w,-.52,z],[w,-.52,z],[w,.91+h,z],[-w,.91+h,z]);
+    piers(0,-10.55,1,.99,2.25);
   } else {
     for(let i=0;i<80;i++){const a=i*Math.PI/40,r=Math.sin((i+.5)*Math.PI/40)<.10?1:.86;piers(Math.cos(a)*r*94.5,Math.sin(a)*r*78,.85,1.03,8.2);}
   }
@@ -96,10 +162,10 @@ export class LandmarkView {
     root.traverse(obj=>{obj.geometry?.dispose();});
     root.removeFromParent();
   }
-  dispose(){this.clear();this.material?.dispose();this.haramMaterial?.dispose();}
+  dispose(){this.clear();this.material?.dispose();this.haramMaterial?.dispose();this.bargeMaterial?.dispose();}
   get foregroundPending(){
-    const entry=this.sites.get(PASTEUR_FOUNTAIN_SITE.id);
-    return !!entry?.foreground&&!entry.ready&&!entry.failed;
+    return [...this.sites.values()].some(entry=>(entry.site.form==='fountain'||entry.site.form==='barge'&&entry.grounded)&&
+      entry.foreground&&!entry.ready&&!entry.failed);
   }
   request(entry,high) {
     if (this.pending || entry.failed || entry.workerFailed) return;
@@ -132,6 +198,7 @@ export class LandmarkView {
         if(data.failed || data.id!==entry.site.id || data.high!==high){void fallback();return;}
         const geometry=new THREE.BufferGeometry();
         for(const key of ['position','normal','color'])geometry.setAttribute(key,new THREE.BufferAttribute(data[key],3));
+        if(data.index)geometry.setIndex(new THREE.BufferAttribute(data.index,1));
         geometry.computeBoundingSphere();install(geometry,high);this.pending=null;
       };
       this.worker.onerror=fallback;
@@ -147,7 +214,8 @@ export class LandmarkView {
     this.lastUpdate=now;
     const lon=position.longitudeRad*180/Math.PI,lat=position.latitudeRad*180/Math.PI;
     const dist=site=>Math.hypot((site.lon-lon)*111200*Math.cos(position.latitudeRad),(site.lat-lat)*111200);
-    const nearby=LANDMARKS.filter(site=>dist(site)<(site.form==='fountain'?480:1800));
+    const nearby=RENDERED_LANDMARKS.filter(site=>dist(site)<
+      (site.form==='barge'?320:site.form==='fountain'?480:1800));
     if(!nearby.length && !this.sites.size)return;
     this.material??=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9});
     let changed=physics!==this.physics || this.collisionChanged; this.collisionChanged=false;
@@ -164,15 +232,18 @@ export class LandmarkView {
         if(built)continue;
         const material=site.form==='haram'?(this.haramMaterial??=new THREE.MeshStandardMaterial({
           vertexColors:true,roughness:.9,polygonOffset:true,polygonOffsetUnits:-2,
-        })):this.material;
+        })):site.form==='barge'?(this.bargeMaterial??=bargeMaterial(view.surfaceDetail)):this.material;
         const root=new THREE.Group(), mesh=new THREE.Mesh(new THREE.BufferGeometry(),material);
         mesh.rotation.y=site.rotation;mesh.receiveShadow=true;
-        mesh.castShadow=site.form==='haram'||site.form==='clock-complex'||site.form==='fountain';
+        mesh.castShadow=site.form==='haram'||site.form==='clock-complex'||site.form==='fountain'||site.form==='barge';
         root.name=site.name;root.add(mesh);view.patchRoot.add(root);
-        entry={site,root,mesh,base:flatBase??site.baseEstimate,grounded:flatBase!==undefined,collider:landmarkCollider(site)};
+        entry={site,root,mesh,base:flatBase??site.baseEstimate,grounded:site.form!=='barge'&&flatBase!==undefined,
+          collider:landmarkCollider(site)};
         this.sites.set(site.id,entry);changed=true;built=true;
       }
-      if(!entry.grounded && dist(site)<500){
+      if(site.form==='barge'){
+        if(updateMooring(entry,view.cellViews))changed=true;
+      }else if(!entry.grounded && dist(site)<500){
         const base=terrainBase(site,(x,z)=>groundAt(site,view.cellViews,x,z));
         if(base!==undefined){entry.base=base;entry.grounded=true;entry.anchor=null;changed=true;}
         else if(site.form==='clock-complex'&&!entry.reliefBase&&horizon){
@@ -181,21 +252,23 @@ export class LandmarkView {
         }
       }
       entry.anchor??=createGeoAnchor(geodeticDegrees(site.lon,site.lat,entry.base));
-      const near=site.form==='fountain'?120:380,far=site.form==='fountain'?160:510;
+      const small=site.form==='fountain'||site.form==='barge';
+      const near=small?120:380,far=small?160:510;
       entry.foreground=dist(site)<near;
-      if(!entry.ready) this.request(entry,site.form==='fountain'&&entry.foreground);
+      if(!entry.ready) this.request(entry,small&&entry.foreground);
       else if (!entry.high && entry.foreground) this.request(entry,true);
       else if (entry.high && dist(site)>far) this.request(entry,false);
       this.place(entry,view.world);
     }
-    if(changed && physics)physics.setLandmarks([...this.sites.values()].filter(e=>e.ready).map(e=>({anchor:e.anchor,index:e.collider})));
+    if(changed && physics)physics.setLandmarks([...this.sites.values()].filter(e=>e.ready&&(e.site.form!=='barge'||e.grounded))
+      .map(e=>({anchor:e.anchor,index:e.collider})));
   }
   place(entry,world){
     const {rotation:r,translationMeters:t}=frameTransform(entry.anchor,world);
     entry.root.matrixAutoUpdate=false;
     entry.root.matrix.set(r[0],r[1],r[2],t[0],r[3],r[4],r[5],t[1],r[6],r[7],r[8],t[2],0,0,0,1);
     entry.root.matrixWorldNeedsUpdate=true;
-    entry.root.visible=!this.view.photoReference;
+    entry.root.visible=!this.view.photoReference&&(entry.site.form!=='barge'||entry.grounded);
   }
   refresh(world){for(const e of this.sites.values())this.place(e,world);}
 

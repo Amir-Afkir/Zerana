@@ -3,7 +3,7 @@ import { degrees, toRadians } from '../../geo/units.js';
 import { metricAt } from '../roads/footprint.js';
 import { inRing } from '../hydro/conditioned-elevation.js';
 
-type Form = 'tower' | 'amphitheatre' | 'pyramid' | 'haram' | 'clock-complex' | 'fountain';
+type Form = 'tower' | 'amphitheatre' | 'pyramid' | 'haram' | 'clock-complex' | 'fountain' | 'barge';
 function site(id:string,name:string,form:Form,lon:number,lat:number,width:number,depth:number,height:number,
   rotation:number,baseEstimate:number) {
   const {u,v}=projectMercator(toRadians(degrees(lon)),toRadians(degrees(lat)));
@@ -26,6 +26,14 @@ export const MAKKAH_HARAM_SITE = site('Q428858','Masjid al-Haram','haram',39.826
 export const MAKKAH_CLOCK_SITE = site('Q189476','Abraj Al Bait','clock-complex',39.82556896,21.41818134,360,340,601,0,308);
 export const PASTEUR_FOUNTAIN_SITE = site('Q56795354','La Source humaine','fountain',
   1.911884,47.907866,10.4,8.6,5.9,-.21,111.42);
+// The municipality records the 27.68 × 2.64 m hull. The IGN aerial image
+// locates the berth in front of the Salle du Canal, stern to the northwest.
+export const COMBLEUX_SUAVE_SITE = site('combleux-le-suave','Le Suave','barge',
+  1.986672294,47.899428037,2.64,27.68,3.56,1.005,0);
+export const SUAVE_HULL = [
+  [-13.84,.32,.27],[-13.73,.63,.24],[-13.49,.94,.18],[-13.07,1.16,.11],[-12.48,1.27,.06],[-11.55,1.32,0],
+  [10.78,1.32,0],[11.68,1.26,.04],[12.52,1.11,.09],[13.17,.88,.14],[13.62,.52,.21],[13.84,.18,.24],
+] as const;
 export const MAKKAH_CLOCK_TOWERS = [
   {x:0,z:0,width:74,depth:76,height:601},
   {x:-129,z:-29,width:56,depth:60,height:232},
@@ -47,7 +55,8 @@ export const LANDMARKS = [
   MAKKAH_CLOCK_SITE,
   PASTEUR_FOUNTAIN_SITE,
 ] as const;
-export type Landmark=typeof LANDMARKS[number];
+export const RENDERED_LANDMARKS = [...LANDMARKS, COMBLEUX_SUAVE_SITE] as const;
+export type Landmark=typeof RENDERED_LANDMARKS[number];
 
 export const EIFFEL_FOOTING = { offset:52.5, halfSpan:10, height:2 } as const;
 export const EIFFEL_FIRST_DECK = { height:57, halfSpan:34.5 } as const;

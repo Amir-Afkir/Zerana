@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { EIFFEL_FIRST_DECK, EIFFEL_FOOTING } from '../../src/generation/landmarks/catalog.ts';
 import { makkahClock } from './makkah-clock.mjs';
 import { makkahHaram } from './makkah-haram.mjs';
 import { pasteurFountain } from './pasteur-fountain.mjs';
+import { suaveBarge } from './suave.mjs';
 
 const v=(x,y,z)=>new THREE.Vector3(x,y,z);
 function builder() {
@@ -134,6 +135,12 @@ export function landmarkGeometry(site,near=true) {
   else if(site.form==='haram')makkahHaram(g,near);
   else if(site.form==='clock-complex')makkahClock(g,near);
   else if(site.form==='fountain')pasteurFountain(g,near);
+  else if(site.form==='barge')suaveBarge(g,near);
   else amphitheatre(g,near);
-  return g.finish();
+  const geometry=g.finish();
+  if(site.form!=='barge')return geometry;
+  const indexed=mergeVertices(geometry);
+  geometry.dispose();
+  indexed.computeBoundingSphere();
+  return indexed;
 }

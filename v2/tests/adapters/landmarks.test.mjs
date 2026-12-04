@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {haramPavingAt,LANDMARKS,MAKKAH_HARAM,MAKKAH_HARAM_SITE,MAKKAH_CLOCK_SITE,PASTEUR_FOUNTAIN_SITE,siteMercator} from '../../src/generation/landmarks/catalog.ts';
+import {haramPavingAt,LANDMARKS,RENDERED_LANDMARKS,COMBLEUX_SUAVE_SITE,MAKKAH_HARAM,MAKKAH_HARAM_SITE,MAKKAH_CLOCK_SITE,
+  PASTEUR_FOUNTAIN_SITE,siteMercator} from '../../src/generation/landmarks/catalog.ts';
 import {landmarkGeometry} from '../../demo/render/landmark-meshes.mjs';
 import {LandmarkView,landmarkCollider,landmarkSpawnView} from '../../demo/render/landmarks.mjs';
 import {segmentTriangle} from '../../src/physics/geometry.ts';
@@ -88,8 +89,8 @@ test('the Paris coordinate link frames the entire model before and after terrain
 });
 
 test('all site models retain their dimensions at both distances and the entrances stay open',()=>{
-  assert.equal(new Set(LANDMARKS.map(site=>site.id)).size,LANDMARKS.length);
-  for(const site of LANDMARKS){
+  assert.equal(new Set(RENDERED_LANDMARKS.map(site=>site.id)).size,RENDERED_LANDMARKS.length);
+  for(const site of RENDERED_LANDMARKS){
     const far=landmarkGeometry(site,false), near=landmarkGeometry(site,true);
     assert.ok(far.attributes.position.count<near.attributes.position.count);
     for(const geo of [far,near]){
@@ -97,15 +98,57 @@ test('all site models retain their dimensions at both distances and the entrance
       assert.ok(Math.abs(geo.boundingBox.max.y-site.height)<1.6,site.name);
       assert.ok(geo.attributes.normal.array.every(Number.isFinite));
       assert.ok(geo.attributes.position.count===geo.attributes.color.count);
+      if(site.form==='barge'){
+        const {min,max}=geo.boundingBox;
+        assert.ok(geo.index&&geo.index.count>geo.attributes.position.count);
+        assert.ok(Math.abs((max.z-min.z)-site.depth)<.03,site.name);
+        assert.ok(Math.abs((max.x-min.x)-site.width)<.06,site.name);
+      }
       geo.dispose();
     }
     const collider=landmarkCollider(site);
     assert.ok(collider.triangleCount>0 && collider.triangleCount<=1024);
-    if(site.form!=='pyramid'){
+    if(site.form==='barge'){
+      assert.equal(landmarkDestination('custom',site.lon,site.lat),undefined);
+      assert.ok(collider.query({min:[-2,.35,-2],max:[2,1.3,2]}).length>0);
+    }else if(site.form!=='pyramid'){
       const nearCentre=collider.query({min:[-1,0,-1],max:[1,2,1]});
       assert.ok(nearCentre.every(tri=>segmentTriangle([0,.3,0],[0,1.5,0],tri).distance>.30));
     }
   }
+});
+
+test('Le Suave only appears over continuous water and follows a replacement water level',async()=>{
+  const site=COMBLEUX_SUAVE_SITE, world=createGeoAnchor(geodeticDegrees(site.lon,site.lat,98));
+  const sampler=new TerrainSampler({...syntheticElevation('flat'),heightAt:()=>98});
+  const cellViews=terrainPatchCells(world.geodetic,19,3).map(id=>({packet:buildTerrainCell(id,sampler,8)}));
+  const basin=(level)=>({packet:{positions:new Float32Array([-90,level,-90,90,level,-90,90,level,90,-90,level,90]),
+    indices:new Uint16Array([0,2,1,0,3,2])}});
+  const patchRoot=new THREE.Group(),landmarks=new LandmarkView({world,patchRoot,cellViews});
+  let colliders=[];
+  const physics={setLandmarks:entries=>{colliders=entries;}};
+  const update=()=>landmarks.update({enabled:true,physics,position:world.geodetic,force:true});
+  try{
+    update();
+    const entry=landmarks.sites.get(site.id);
+    assert.ok(entry&&!entry.root.visible);
+    assert.equal(landmarks.foregroundPending,false);
+    for(let i=0;i<30&&!entry.ready;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(entry.ready);
+    for(const cell of cellViews)cell.waterSurface=basin(-2);
+    update();
+    assert.ok(entry.root.visible&&Math.abs(entry.base-96)<.01);
+    assert.equal(colliders.length,1);
+    for(const cell of cellViews)cell.waterSurface=basin(-2.2);
+    update();
+    assert.ok(Math.abs(entry.base-95.8)<.01);
+    const {u,v}=siteMercator(site,0,12.5);
+    const bow=cellViews.find(({packet:{id}})=>Math.floor(u*2**id.level)===id.x&&Math.floor(v*2**id.level)===id.y);
+    bow.waterSurface=null;
+    update();
+    assert.ok(!entry.root.visible);
+    assert.equal(colliders.length,0);
+  }finally{landmarks.dispose();}
 });
 
 test('Makkah resolves by name and an exact Kaaba coordinate starts on the Mataf',()=>{
