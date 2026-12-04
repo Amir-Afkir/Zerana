@@ -18,6 +18,7 @@ import { createWaterRippleTexture } from './water-ripples.mjs';
 
 const MARKER_HEIGHT_METERS=1.8;
 const INITIAL_MODES=Object.freeze({wireframe:true,normals:false,metricGrid:false});
+const renderCellKey=({level,x,y})=>`web-mercator/${level}/${x}/${y}`;
 function applyFrame(object,transform){
   const r=transform.rotation,t=transform.translationMeters;
   object.matrixAutoUpdate=false;
@@ -57,7 +58,7 @@ const frontageMask = Symbol('district frontage mask');
 export class TerrainView{
   constructor(container,onError){
     this.container=container;this.onError=onError;this.disposed=false;
-    this.scene=new THREE.Scene();this.scene.background=new THREE.Color('#101820');
+    this.scene=new THREE.Scene();this.scene.matrixAutoUpdate=false;this.scene.background=new THREE.Color('#101820');
     this.camera=new THREE.PerspectiveCamera(50,1,0.05,20000);
     this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
@@ -76,7 +77,8 @@ export class TerrainView{
     this.controls.minDistance=1;this.controls.maxDistance=15000;
     this.scene.add(new THREE.HemisphereLight(0xe8f4ff,0x273948,2));
     const light=new THREE.DirectionalLight(0xffffff,2.2);light.position.set(1000,1800,600);this.scene.add(light);
-    this.patchRoot=new THREE.Group();this.scene.add(this.patchRoot);this.resources=new Set();this.cellViews=[];
+    this.patchRoot=new THREE.Group();this.patchRoot.matrixAutoUpdate=false;this.scene.add(this.patchRoot);
+    this.resources=new Set();this.cellViews=[];this.cellIndex=new Map();
     this.photoReference=false;this.aerialDepth=false;
     this.resize=()=>{
       const width=Math.max(1,container.clientWidth),height=Math.max(1,container.clientHeight);
@@ -106,7 +108,7 @@ export class TerrainView{
   clearPatch(){
     this.waterReflections?.reset();
     this.patchRoot.clear();for(const resource of this.resources)resource.dispose();this.resources.clear();
-    this.cellViews=[];this.markerRoot=null;this.grid=null;
+    this.cellViews=[];this.cellIndex.clear();this.markerRoot=null;this.grid=null;
   }
   setPatch(packets,world,markerEcef,imagery=new Map()){
     this.scans.load();
@@ -129,7 +131,8 @@ export class TerrainView{
     this.scene.updateMatrixWorld(true);
   }
   addCell(packet,imagePacket,{visible=true,landCover=null}={}){
-    if(this.cellViews.some(c=>c.packet.id.level===packet.id.level&&c.packet.id.x===packet.id.x&&c.packet.id.y===packet.id.y))throw new Error('DUPLICATE_RENDER_CELL');
+    const key=renderCellKey(packet.id);
+    if(this.cellIndex.has(key))throw new Error('DUPLICATE_RENDER_CELL');
     const resources=new Set();
     const own=resource=>{resources.add(resource);this.own(resource);return resource;};
     const root=new THREE.Group();
@@ -150,6 +153,7 @@ export class TerrainView{
         geometry.addGroup(packet.wallStart,packet.indices.length-packet.wallStart,1);
       }
       const mesh=new THREE.Mesh(geometry,wallMaterial?[surfaceMaterial,wallMaterial]:surfaceMaterial);root.visible=visible;
+      mesh.matrixAutoUpdate=false;
       mesh.receiveShadow=true;
       root.add(mesh);
       applyFrame(root,frameTransform(packet.anchor,this.world));
@@ -159,15 +163,17 @@ export class TerrainView{
       this.applyMetricGridMode();
       this.patchRoot.add(root);
       this.cellViews.push(cell);
+      this.cellIndex.set(key,cell);
       if (groundMaterial[groundCover]) this.stitchGround(packet.id);
     }catch(error){
       root.removeFromParent();
       this.cellViews=this.cellViews.filter(cell=>cell.root!==root);
+      this.cellIndex.delete(key);
       for(const resource of resources){resource.dispose();this.resources.delete(resource);}
       throw error;
     }
   }
-  findCell(id){return this.cellViews.find(c=>c.packet.id.level===id.level&&c.packet.id.x===id.x&&c.packet.id.y===id.y);}
+  findCell(id){return this.cellIndex.get(renderCellKey(id));}
   stitchGround({level,x,y}) {
     const n=2**level;
     const tileAt=(u,v)=>this.findCell({level,x:(u+n)%n,y:v})?.groundMaterial?.[groundCover];
@@ -294,7 +300,7 @@ export class TerrainView{
     const staged=[];let segments=0;
     try{
       for(const p of packets){
-        const cell=this.cellViews.find(c=>`web-mercator/${c.packet.id.level}/${c.packet.id.x}/${c.packet.id.y}`===p.cellKey);
+        const cell=this.cellIndex.get(p.cellKey);
         if(!cell||!(p.positions instanceof Float32Array)||!(p.colors instanceof Float32Array)||p.colors.length!==p.positions.length||p.positions.length%6||!p.positions.every(Number.isFinite)||!p.colors.every(Number.isFinite))throw new Error('ROAD_RENDER_PACKET');
         segments+=p.positions.length/6;if(segments>60000)throw new Error('ROAD_RENDER_BUDGET');
         if(!p.positions.length)continue;
@@ -311,18 +317,18 @@ export class TerrainView{
     }
   }
   setVisibleCells(ids){
-    const key=id=>`${id.level}/${id.x}/${id.y}`;
-    const keys=new Set(ids.map(key)), resident=new Set(this.cellViews.map(c=>key(c.packet.id)));
-    if(!keys.size || [...keys].some(k=>!resident.has(k)))throw new Error('VISIBLE_CELL_NOT_RESIDENT');
-    for(const cell of this.cellViews)cell.root.visible=keys.has(key(cell.packet.id));
+    const keys=new Set(ids.map(renderCellKey));
+    if(!keys.size || [...keys].some(key=>!this.cellIndex.has(key)))throw new Error('VISIBLE_CELL_NOT_RESIDENT');
+    for(const [key,cell] of this.cellIndex)cell.root.visible=keys.has(key);
     this.onVisibleCells?.();
   }
   removeCell(id){
-    const cell=this.cellViews.find(c=>c.packet.id.level===id.level&&c.packet.id.x===id.x&&c.packet.id.y===id.y);
+    const key=renderCellKey(id),cell=this.cellIndex.get(key);
     if(!cell)return;
     cell.root.removeFromParent();
     for(const resource of cell.resources){resource.dispose();this.resources.delete(resource);}
     this.cellViews=this.cellViews.filter(c=>c!==cell);
+    this.cellIndex.delete(key);
   }
   setModes({wireframe,normals,metricGrid}){
     this.modes={wireframe,normals,metricGrid};

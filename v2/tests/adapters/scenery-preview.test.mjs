@@ -244,6 +244,15 @@ test('Combleux shares surveyed river plants across tiles and retries transient d
   const banks=river.featuresAt(riverTile);
   assert.ok(banks.some(plant=>plant.variant==='woodland'&&plant.heightMeters>10));
   assert.deepEqual(landscape.featuresAt(riverTile),banks);
+  const all=river.featuresAt({level:0,x:0,y:0});
+  for(const id of [riverTile,{level:19,x:riverTile.x*8+5,y:riverTile.y*8+6}]){
+    const n=2**id.level;
+    const expected=all.filter(({coordinates})=>{
+      const u=coordinates.map(point=>point[0]*n),v=coordinates.map(point=>point[1]*n);
+      return Math.min(...u)<id.x+1&&Math.max(...u)>=id.x&&Math.min(...v)<id.y+1&&Math.max(...v)>=id.y;
+    });
+    assert.deepEqual(river.featuresAt(id),expected);
+  }
 });
 
 test('district horizon continues the ground, roads and settled vegetation between sectors', () => {

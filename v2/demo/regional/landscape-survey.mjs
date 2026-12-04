@@ -27,6 +27,8 @@ const surveys=[
     credit:lidarTopoCredit,covers:coversRectangle([1.98920,47.91426],[1.99586,47.90374])},
 ];
 const loads=new Map();
+const FEATURE_LEVEL=16;
+const FEATURE_SCALE=2**FEATURE_LEVEL;
 
 export function compileLandscapeSurvey({version,bounds,width,height,runs,classes,plantOrigin,plants,hedges},{revision,credit}) {
   if(version!==2||!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||
@@ -71,6 +73,23 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
     const u=feature.coordinates.map(point=>point[0]), v=feature.coordinates.map(point=>point[1]);
     return { feature,bounds:[Math.min(...u),Math.min(...v),Math.max(...u),Math.max(...v)] };
   });
+  // Both the playable cells and the wider scenery query the same survey.
+  // Keep the original order within each source tile, including hedges that straddle a seam.
+  let featureTiles=new Map();
+  for(const entry of features){
+    const [west,north,east,south]=entry.bounds.map(value=>Math.floor(value*FEATURE_SCALE));
+    const span=(east-west+1)*(south-north+1);
+    if(!Number.isSafeInteger(span)||span>32||west<0||north<0||east>=FEATURE_SCALE||south>=FEATURE_SCALE){
+      featureTiles=null;
+      break;
+    }
+    for(let y=north;y<=south;y++)for(let x=west;x<=east;x++){
+      const key=y*FEATURE_SCALE+x;
+      const tile=featureTiles.get(key);
+      if(tile)tile.push(entry);
+      else featureTiles.set(key,[entry]);
+    }
+  }
   const intersects=({level,x,y})=>{
     const n=2**level;
     return x/n<east&&(x+1)/n>west&&y/n<south&&(y+1)/n>north;
@@ -83,7 +102,9 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
     vegetationObserved:(u,v)=>(sample(u,v)&128)!==0,
     featuresAt({level,x,y}){
       const n=2**level,west=x/n,east=(x+1)/n,north=y/n,south=(y+1)/n;
-      return features.filter(({bounds:[w,t,e,b]})=>w<east&&e>=west&&t<south&&b>=north).map(row=>row.feature);
+      const sourceKey=Math.floor(north*FEATURE_SCALE)*FEATURE_SCALE+Math.floor(west*FEATURE_SCALE);
+      const candidates=level<FEATURE_LEVEL||!featureTiles?features:featureTiles.get(sourceKey)??[];
+      return candidates.filter(({bounds:[w,t,e,b]})=>w<east&&e>=west&&t<south&&b>=north).map(row=>row.feature);
     },
   };
 }

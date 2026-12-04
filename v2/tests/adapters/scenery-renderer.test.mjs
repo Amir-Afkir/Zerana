@@ -18,7 +18,9 @@ function triangle(kind) {
 }
 
 test('distant scenery hands each layer to its ready, visible cell independently', () => {
-  const horizon = new ReliefHorizon(new Scene());
+  const scene=new Scene();
+  scene.matrixAutoUpdate=false;
+  const horizon = new ReliefHorizon(scene);
   const [northWest,southEast] = [detailCell(0,0),detailCell(1,1)];
   horizon.sync(anchor,[northWest,southEast],[],{cover:[northWest,southEast],roads:[northWest]});
   horizon.installScenery([{id:tile,revision:'sample',anchor,layers:['cover','road','water','buildings','trees'].map(triangle)}],anchor);
@@ -43,6 +45,8 @@ test('distant scenery hands each layer to its ready, visible cell independently'
   horizon.sync(next,[southEast]);
   const {translationMeters} = frameTransform(anchor,next);
   assert.deepEqual(sector.group.matrix.elements.slice(12,15),Array.from(translationMeters));
+  scene.updateMatrixWorld();
+  assert.deepEqual(layer('water').mesh.matrixWorld.elements.slice(12,15),Array.from(translationMeters));
   assert.deepEqual(mask('water'),[0,0,0,255],'floating origin preserves ownership');
   horizon.setSceneryLayers({roads:false,water:false});
   assert.deepEqual(horizon.scenerySnapshot().visible,{cover:1,buildings:1,trees:1});

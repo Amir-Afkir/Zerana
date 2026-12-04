@@ -111,10 +111,10 @@ test('environment warm-up computes missing bounds and preserves line primitives'
 
 test('court-mask texture follows its ground finish through imagery toggles and replacement',()=>{
  const resources=new Set(), id=cell, view=Object.assign(Object.create(TerrainView.prototype),{
-  resources,renderer:{initTexture(){}},surfaceDetail:null,scans:null,cellViews:[],
+  resources,renderer:{initTexture(){}},surfaceDetail:null,scans:null,cellIndex:new Map(),
  });
  const entry={packet:{id,anchor:createGeoAnchor(geodeticDegrees(2.3,48.8,0))},mesh:{},resources:new Set()};
- view.cellViews.push(entry);
+ view.cellIndex.set(`web-mercator/${id.level}/${id.x}/${id.y}`,entry);
  const own=resource=>{view.own(resource);entry.resources.add(resource);return resource;};
  const cover={size:64,rgba:new Uint8Array(64**2*4).fill(255),materialIds:new Uint8Array(64**2).fill(11),
   sportCourts:{mask:new Uint8Array(64**2).fill(1),layouts:new Float32Array(12)}};

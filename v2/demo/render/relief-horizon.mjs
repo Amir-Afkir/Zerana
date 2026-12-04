@@ -360,6 +360,7 @@ export class ReliefHorizon {
     this.fogEye=new THREE.Vector3();
     this.root = new THREE.Group();
     this.root.name = 'relief-horizon';
+    this.root.matrixAutoUpdate = false;
     this.tiles = new Map();
     this.cells = [];
     this.detailedPackets = [];
@@ -374,6 +375,7 @@ export class ReliefHorizon {
     this.joinEdgesByPacket = new WeakMap();
     this.sceneryRoot = new THREE.Group();
     this.sceneryRoot.name = 'scenery-horizon';
+    this.sceneryRoot.matrixAutoUpdate = false;
     this.root.add(this.sceneryRoot);
     this.scenery = new Map();
     this.sceneryBytes = 0;
@@ -494,6 +496,8 @@ export class ReliefHorizon {
         if (!record) break;
         this.haze?.apply(record.mesh.material,record.waterCover);
         if (record.kind === 'water') setWaterLighting(record.mesh.material.uniforms,this.sceneryLighting);
+        // The parent sector owns placement and refreshes the world transform on rebases.
+        record.mesh.matrixAutoUpdate = false;
         record.mesh.visible = !record.fullyCovered && this.sceneryLayers[SCENERY_COVERAGE[layer.kind]] !== false;
         group.add(record.mesh);
         layers.push(record);
