@@ -23,6 +23,7 @@ import { meters } from '../../src/geo/units.ts';
 import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { surveyedStoneBankGrade } from '../../demo/hydro/stone-bank-grade.mjs';
+import { applyBionneStreams, BIONNE_STREAM_REVISION } from '../../demo/hydro/bionne-stream-survey.mjs';
 const token='pk.hydro-fixture',z=16,x=32768,y=32768;
 const signal=()=>new AbortController().signal;
 const sourceHeight={id:'mapbox.terrain-rgb/fixture',verticalReference:'UNRESOLVED_DATUM_PREVIEW',provenance:'estimated',heightAt:()=>10,heightBounds:()=>({minimumMeters:10,maximumMeters:10})};
@@ -62,6 +63,31 @@ test('the surveyed perré restores the dry towpath across cells and keeps the ch
  assert.equal(midstream(wet.u,wet.v,96,98),96);
  assert.equal(own(path.u,path.v,98,96),98);
  assert.equal(surveyedStoneBankGrade(cellId(level,2**18,2**18)),null);
+});
+
+test('the surveyed Ivoirie keeps its open contour and directed current across source tiles',()=>{
+ const location=geodeticDegrees(1.99282274,47.90564575,0);
+ const {u,v}=projectMercator(location.longitudeRad,location.latitudeRad);
+ const n=2**16,x=Math.floor(u*n),y=Math.floor(v*n);
+ const tile=(x,y)=>canonicalizeEnvironmentTile({z:16,x,y,providerId:'fixture',version:'1',digest:'a'.repeat(64),layers:[]});
+ const local=applyBionneStreams(tile(x,y));
+ const neighbor=applyBionneStreams(tile(x+1,y));
+ const distant=tile(x+4,y);
+ assert.equal(applyBionneStreams(distant),distant);
+ assert.equal(local.bionneStreamRevision,BIONNE_STREAM_REVISION);
+ const channel=geometry=>geometry.primitives.filter(p=>p.key.startsWith('ign/ivoirie/channel/'));
+ const prepared=prepareHydroWaterGeometries([local,neighbor]);
+ assert.ok(channel(prepared[0]).length>0);
+ assert.ok(channel(prepared[1]).length>0);
+ for(const geometry of prepared){
+  assert.equal(geometry.basins.length,0);
+  assert.ok(geometry.primitives.every(p=>p.kind==='area'));
+  const downstream=geometry.visualAxes.filter(axis=>axis[4]===5&&axis[6]);
+  assert.ok(downstream.length>20);
+  assert.equal(new Set(downstream.map(axis=>axis.join('/'))).size,downstream.length);
+  assert.ok(downstream[0][0]>downstream.at(-1)[2]);
+  assert.ok(downstream[0][1]<downstream.at(-1)[3]);
+ }
 });
 
 test('hydro adapter: a complete ground/water/collider cohort is constructed before admission',async()=>{

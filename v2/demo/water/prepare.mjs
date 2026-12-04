@@ -14,7 +14,7 @@ const VISUAL_FLOW={RIVER:[240,.86],CANAL:[26,.37],STREAM:[9,.94],DRAIN:[5,.48],D
 function inside(rings,p){return pointInRing(p,rings[0])!=='outside'&&rings.slice(1).every(r=>pointInRing(p,r)==='outside');}
 
 function waterVisualContext(tiles){
-  const visualAxes=[],visualBanks=[];
+  const visualAxes=[],visualBanks=[],surveyedAxes=new Set();
   for(const tile of tiles){
     const [west,north,east,south]=['west','north','east','south'].map(key=>value(tile.core[key]));
     const masks=(tile.surveyedWaterBounds??[]).map(box=>['west','north','east','south'].map(key=>value(box[key])));
@@ -22,8 +22,12 @@ function waterVisualContext(tiles){
     const coordinates=p=>[value(p.u),value(p.v)];
     for(const shape of tile.features){
       if(shape.attributes.layer==='waterway'&&!shape.attributes.intermittent){
-        const flow=VISUAL_FLOW[shape.attributes.water];
+        const flow=shape.surveyedCurrent??VISUAL_FLOW[shape.attributes.water];
         if(!flow)continue;
+        if(shape.surveyedCurrent){
+          if(surveyedAxes.has(shape.key))continue;
+          surveyedAxes.add(shape.key);
+        }
         for(const path of shape.paths) for(let i=1;i<path.length && visualAxes.length<L.maxSourcePoints;i++)
           visualAxes.push([...coordinates(path[i-1]),...coordinates(path[i]),...flow]);
       }
@@ -203,6 +207,7 @@ function prepare(tile,standing,visual,roadContourSources){
   // Polygonal areas win during the later union. Waterways never double-fill a
   // river polygon. Widths are horizontal metres estimated by explicit policy.
   for(const shape of lines){
+    if(shape.surveyedCurrent)continue;
     const kind=shape.attributes.water,width=WIDTH[kind],cutSurvey=surveyCuts.length>0&&(kind==='RIVER'||kind==='CANAL');
     if(!width||shape.attributes.intermittent){deferredWaterways++;continue;}
     for(const path of shape.paths)for(let i=1;i<path.length;i++){
@@ -222,5 +227,5 @@ function prepare(tile,standing,visual,roadContourSources){
   }
   const currents=primitives.length?loireCurrentAxes(tile.core):[];
   return {sourceKey:tile.sourceKey,core:tile.core,z:tile.z,x:tile.x,y:tile.y,primitives,basins,deferredWaterways,...visual,
-    ...(currents.length?{visualAxes:[...currents,...visual.visualAxes]}:{})};
+    ...(currents.length?{loireCurrent:true,visualAxes:[...currents,...visual.visualAxes]}:{})};
 }

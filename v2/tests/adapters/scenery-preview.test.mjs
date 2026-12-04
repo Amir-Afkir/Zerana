@@ -19,6 +19,7 @@ import { withQuayWaterlines } from '../../demo/hydro/loire-elevation.mjs';
 import pasteur from '../../demo/regional/catalog/pasteur-landscape.json';
 import loire from '../../demo/regional/catalog/loire-landscape.json';
 import combleux from '../../demo/regional/catalog/combleux-landscape.json';
+import bionne from '../../demo/regional/catalog/bionne-landscape.json';
 
 const z = 16, scale = 2 ** z, x = 33196, y = 22545, extent = 4096;
 const ll = ([u,v]) => [(u+x)/scale,(v+y)/scale];
@@ -214,16 +215,19 @@ test('Loire sand and woodland survive the handoff between a neighbouring sector 
 });
 
 test('Combleux shares surveyed river plants across tiles and retries transient delivery errors', async t => {
+  let combleuxRequests=0;
   const fetch=t.mock.method(globalThis,'fetch',async url=>{
+    if(url.pathname.endsWith('/bionne-landscape.json'))return Response.json(bionne);
     assert.ok(url.pathname.endsWith('/combleux-landscape.json'));
-    return fetch.mock.callCount()===0?new Response(null,{status:503}):Response.json(combleux);
+    return combleuxRequests++===0?new Response(null,{status:503}):Response.json(combleux);
   });
   const west=loadLandscapeSurvey({z:16,x:33129,y:22808});
   const east=loadLandscapeSurvey({z:16,x:33130,y:22808});
   assert.equal(west,east);
   const landscape=await west;
-  assert.equal(fetch.mock.callCount(),2);
-  assert.equal(landscape.revision,'ign-combleux-landscape-v1');
+  assert.equal(combleuxRequests,2);
+  assert.equal(fetch.mock.calls.filter(call=>call.arguments[0].pathname.endsWith('/bionne-landscape.json')).length,1);
+  assert.equal(landscape.revisionAt({level:16,x:33129,y:22808}),'ign-combleux-landscape-v1');
   const tiles=[33129,33130].map(x=>landscape.featuresAt({level:16,x,y:22808}).filter(plant=>plant.kind==='tree'));
   for(const plants of tiles){
     assert.ok(plants.some(plant=>plant.variant==='scrub'));
@@ -234,6 +238,12 @@ test('Combleux shares surveyed river plants across tiles and retries transient d
     assert.ok(fromStreet.includes(tree));
   }
   assert.equal(new Set(tiles.flat().map(plant=>plant.id)).size,tiles.flat().length);
+  const riverTile={level:16,x:33130,y:22806};
+  const river=await loadLandscapeSurvey({...riverTile,z:16});
+  assert.equal(river.revisionAt(riverTile),'ign-bionne-landscape-v1');
+  const banks=river.featuresAt(riverTile);
+  assert.ok(banks.some(plant=>plant.variant==='woodland'&&plant.heightMeters>10));
+  assert.deepEqual(landscape.featuresAt(riverTile),banks);
 });
 
 test('district horizon continues the ground, roads and settled vegetation between sectors', () => {

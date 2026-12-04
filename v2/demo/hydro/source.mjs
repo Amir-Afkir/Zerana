@@ -36,6 +36,7 @@ import { surveyedStoneBankGrade } from './stone-bank-grade.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyCombleuxWater, COMBLEUX_WATER_REVISION } from './combleux-water-survey.mjs';
+import { applyBionneStreams, BIONNE_STREAM_REVISION, BIONNE_STREAM_CREDIT } from './bionne-stream-survey.mjs';
 import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
 import { applyLoireBridgeSurvey, applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches, preloadLoireElevation, withQuayWaterlines } from './loire-elevation.mjs';
 import { LOIRE_CURRENT_REVISION, LOIRE_CURRENT_CREDIT } from '../regional/loire-current.mjs';
@@ -195,8 +196,11 @@ export class HydroSource {
     const {data}=vectorResult,{raw,relief}=elevationResult;
     const basinTiles=vectorResult.completeTiles.map(applyBasinSurvey);
     const surveyUsed=basinTiles.some((tile,i)=>tile!==vectorResult.completeTiles[i]);
-    const completeTiles=await Promise.all(basinTiles.map(applyCombleuxWater));
+    const combleuxTiles=await Promise.all(basinTiles.map(applyCombleuxWater));
+    const completeTiles=combleuxTiles.map(applyBionneStreams);
     const surveyedWater=new Map(completeTiles.filter((tile,i)=>tile!==basinTiles[i]).map(tile=>[sourceTileKey(tile),tile]));
+    const combleuxWater=combleuxTiles.some((tile,i)=>tile!==basinTiles[i]);
+    const bionneStreams=completeTiles.some(tile=>tile.bionneStreamRevision);
     // Keep only hydro features in the large profile context. Landcover/use of
     // neighbouring source tiles remains in the shared LRU, not in every recipe.
     const tiles=completeTiles.map(t=>{const features=t.features.filter(f=>['water','waterway'].includes(f.attributes.layer));return {...t,features,pointCount:features.reduce((s,f)=>s+f.paths.reduce((n,p)=>n+p.length,0),0)};});
@@ -205,13 +209,14 @@ export class HydroSource {
     const geometry=reconcilePondRoadEdges(graphContext,prepareHydroWaterGeometries(tiles));
     const ownerIndex=tiles.findIndex(t=>t.x===x&&t.y===y);
     if(ownerIndex<0)throw new Error('HYDRO_CONTEXT_INCOMPLETE');
-    const mappedCurrent=geometry[ownerIndex].visualAxes?.some(axis=>axis[6]);
+    const loireCurrent=geometry[ownerIndex].loireCurrent;
     const reads=readset([...tiles.map(t=>({layer:'vector',tile:`${t.z}/${t.x}/${t.y}`,sha256:t.digest})),
       ...raw.evidence.filter(e=>e.layer==='elevation').map(e=>({layer:'elevation',tile:e.tile,sha256:e.sha256}))]);
     const revision=await digest([HYDRO_POLICY,key,reads,...raw.surveys.map(survey=>survey.id),
       ...new Set(data.tiles.map(tile=>tile.trailSurveyRevision).filter(Boolean)),
-      ...(mappedCurrent?[LOIRE_CURRENT_REVISION]:[]),
-      ...(surveyedWater.size?[COMBLEUX_WATER_REVISION]:[]),
+      ...(loireCurrent?[LOIRE_CURRENT_REVISION]:[]),
+      ...(combleuxWater?[COMBLEUX_WATER_REVISION]:[]),
+      ...(bionneStreams?[BIONNE_STREAM_REVISION]:[]),
       ...(engineering?[REAL_ENGINEERING_VERSION]:[])]);abort(signal);
     const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision,surveyUsed ? surveyedBasin : undefined);
     let source=new HydroConditionedElevationSource(raw.source,profile);
@@ -246,7 +251,7 @@ export class HydroSource {
     const crossingsPoints=includeBuildings?data.tiles.flatMap(t=>t.crossings||[]):[];
     const dressingFeatures=footprintTile?.dressingFeatures||[];
     const engineeringBytes=field?field.diagnostics.segments*256+field.diagnostics.indexReferences*16+262144:0;
-    const surveyedBytes=[...surveyedWater.values()].reduce((sum,t)=>sum+(t===owner?0:t.features.filter(f=>f.openWater)
+    const surveyedBytes=[...surveyedWater.values()].reduce((sum,t)=>sum+(t===owner?0:t.features.filter(f=>f.openWater||f.surveyedCurrent)
       .reduce((n,f)=>n+f.paths.reduce((p,path)=>p+path.length*192,0),0)),0);
     const quayBytes=(quaySource.quayWalls??[]).reduce((sum,wall)=>sum+128+wall.stations.length*112,0);
     const baseBytes=(raw.decodedHeightBytes||0)+region.levels.byteLength+pointCount*256+tiles.reduce((s,t)=>s+t.pointCount*192,0)+owner.pointCount*192+graph.edges.length*1200+graph.nodes.length*256+786432+engineeringBytes+surveyedBytes+quayBytes+
@@ -279,8 +284,8 @@ export class HydroSource {
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
-        ...(mappedCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),...(surveyUsed?[BASIN_SURVEY_CREDIT]:[]),
-        ...(surveyedWater.size?[LOIRE_QUAYS_CREDIT]:[])])],
+        ...(loireCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),...(surveyUsed?[BASIN_SURVEY_CREDIT]:[]),
+        ...(combleuxWater?[LOIRE_QUAYS_CREDIT]:[]),...(bionneStreams?[BIONNE_STREAM_CREDIT]:[])])],
       estimatedBytes:requiredBytes+(keepWaterVisuals?visualBytes:0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
@@ -319,7 +324,9 @@ export class HydroSource {
       const visualRevisions=[decoded?.roofSurveyRevision,decoded?.trailSurveyRevision].filter(Boolean).map(revision=>`/${revision}`).join('');
       const elevationSurvey=region.elevationSurveys.filter(survey=>survey.touches([elevation]))
         .map(survey=>`/${survey.id}`).join('');
-      const waterSurvey=region.surveyedWater.has(key)?`/${COMBLEUX_WATER_REVISION}`:'';
+      const waterTile=region.surveyedWater.get(key);
+      const waterSurvey=[waterTile?.surveyedWaterBounds&&COMBLEUX_WATER_REVISION,waterTile?.bionneStreamRevision]
+        .filter(Boolean).map(revision=>`/${revision}`).join('');
       const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}${visualRevisions}${waterSurvey}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });

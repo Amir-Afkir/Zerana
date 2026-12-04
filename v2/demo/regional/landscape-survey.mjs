@@ -4,7 +4,8 @@ import { coversSemoySurvey } from './roof-survey.mjs';
 import { fetchSurveyAsset } from './survey-download.mjs';
 
 const lidarCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD et CoSIA</a>';
-const semoyCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
+const lidarTopoCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a>';
+const semoyCredit=`${lidarTopoCredit} · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>`;
 const loireCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, CoSIA, BD TOPO</a> · <a href="https://geoservices.ign.fr/bdortho">© IGN · BD ORTHO</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
 function coversRectangle(northwest,southeast){
   const [west,north]=regionalMercator(northwest),[east,south]=regionalMercator(southeast);
@@ -22,6 +23,8 @@ const surveys=[
     credit:loireCredit,covers:coversRectangle([1.9000,47.89885],[1.9142,47.89360])},
   {asset:new URL('./catalog/combleux-landscape.json',import.meta.url),revision:'ign-combleux-landscape-v1',
     credit:loireCredit,covers:coversRectangle([1.98232,47.90294],[1.99298,47.89570])},
+  {asset:new URL('./catalog/bionne-landscape.json',import.meta.url),revision:'ign-bionne-landscape-v1',
+    credit:lidarTopoCredit,covers:coversRectangle([1.98920,47.91426],[1.99586,47.90374])},
 ];
 const loads=new Map();
 
