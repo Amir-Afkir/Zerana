@@ -10,12 +10,13 @@ import type { EnvironmentCell } from './kernel.js';
 import type { SurfaceCover } from './model.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v10';
+export const LAND_COVER_VERSION = 'land-cover-materials-v11';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,
   VINEYARD:16, ORCHARD:17, BEACH:18, DUNE:19, SNOW:20, FOOTBALL:21, BASKETBALL:22, FIELD_LINE:23, HARDSCAPE:24,
-} as const satisfies Record<SurfaceCover | 'WETLAND' | 'WATER' | 'WET_SAND' | 'VINEYARD' | 'ORCHARD' | 'BEACH' | 'DUNE' | 'FOOTBALL' | 'BASKETBALL' | 'FIELD_LINE' | 'HARDSCAPE', number>);
+  STONE_BANK:25,
+} as const satisfies Record<SurfaceCover | 'WETLAND' | 'WATER' | 'WET_SAND' | 'VINEYARD' | 'ORCHARD' | 'BEACH' | 'DUNE' | 'FOOTBALL' | 'BASKETBALL' | 'FIELD_LINE' | 'HARDSCAPE' | 'STONE_BANK', number>);
 const MAX_INTERSECTIONS = 65536;
 const MAX_SHORE_CHECKS = 65536;
 const DAMP_SAND_METERS = 2;
@@ -30,7 +31,7 @@ const COLORS = [
   [91, 112, 92], [69, 100, 111],
   [101, 101, 97], [177, 172, 159], [171, 156, 138], [162, 152, 131], [142, 114, 86], [161, 139, 104],
   [126,125,69], [144,147,81], [210,190,146], [201,157,101], [232,237,242], [91,134,74], [159,104,82], [220,218,195],
-  [140,138,130],
+  [140,138,130], [163,155,136],
 ] as const;
 
 type Point = readonly [u: number, v: number];
@@ -46,7 +47,7 @@ export interface LandCoverTexture {
   readonly sportCourts?: { readonly mask: Uint8Array; readonly layouts: Float32Array };
 }
 export interface LandCoverArea {
-  readonly cover: SurfaceCover;
+  readonly cover: SurfaceCover | 'STONE_BANK';
   readonly rings: Polygon;
 }
 
@@ -64,7 +65,8 @@ function outerArea({rings}: LandCoverArea): number {
 }
 
 const softBankGround = (material: number): boolean => material===LAND_SURFACE_IDS.GRASS || material===LAND_SURFACE_IDS.SCRUB || material===LAND_SURFACE_IDS.WOOD ||
-  material===LAND_SURFACE_IDS.GRAVEL || material===LAND_SURFACE_IDS.DIRT || material===LAND_SURFACE_IDS.WETLAND;
+  material===LAND_SURFACE_IDS.GRAVEL || material===LAND_SURFACE_IDS.DIRT || material===LAND_SURFACE_IDS.WETLAND ||
+  material===LAND_SURFACE_IDS.STONE_BANK;
 const sandGround = (material: number): boolean => material===LAND_SURFACE_IDS.SAND || material===LAND_SURFACE_IDS.BEACH;
 const softBankReach = (kind: HydroFootprint['kind']): number => kind==='FLOWING_WATER' ? RIVER_MOISTURE_REACH_METERS :
   kind==='CLOSED_STANDING_WATER'||kind==='COMPACT_STANDING_WATER' ? SHORT_BANK_MOISTURE_REACH_METERS : 0;

@@ -138,6 +138,22 @@ test('natural banks moisten soft ground across a shared edge while preserving pa
   assert.equal(unclassifiedPond,null);
 });
 
+test('a surveyed stone facing darkens down to the effective waterline and leaves the path grass intact',()=>{
+  const bank=cellId(21,2**20,2**20),scale=2**bank.level;
+  const stone={cover:'STONE_BANK',rings:[worldRing(bank,2832,0,624,4096)]};
+  const ground={cover:'GRASS',rings:[worldRing(bank,0,0,4096,4096)]};
+  const shore=worldRing(bank,3264,0,832,4096);
+  const river={key:'river',kind:'FLOWING_WATER',rings:[shore],level:0,
+    core:[(bank.x-1)/scale,(bank.y-1)/scale,(bank.x+2)/scale,(bank.y+2)/scale]};
+  const polygon=shore.map(([u,v])=>({u:fraction(Math.round(u*scale*4096),scale*4096),v:fraction(Math.round(v*scale*4096),scale*4096)}));
+  const tex=buildLandCover({cellKey:'shore',fragments:[]},bank,[ground,stone],[],[river],[{polygon,bounds:bounds(polygon)}]);
+  assert.equal(material(tex,40,31),S.GRASS);
+  assert.equal(material(tex,48,31),S.STONE_BANK);
+  assert.equal(material(tex,52,31),S.WATER);
+  assert.equal(pixel(tex,52,31)[3]&LAND_COVER_TEXEL.surfaceMask,S.STONE_BANK);
+  assert.ok(pixel(tex,50,31)[0]<pixel(tex,44,31)[0]);
+});
+
 test('land use alone leaves the ground material undetermined',()=>{
   assert.equal(buildLandCover(cell([layer('landuse',[
     feature('landuse','park',[ring(0,0,4096,4096)]),

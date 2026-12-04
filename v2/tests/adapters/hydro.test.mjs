@@ -22,6 +22,7 @@ import { geodeticDegrees,geodeticRadians } from '../../src/geo/geodetic.ts';
 import { meters } from '../../src/geo/units.ts';
 import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { surveyedStoneBankGrade } from '../../demo/hydro/stone-bank-grade.mjs';
 const token='pk.hydro-fixture',z=16,x=32768,y=32768;
 const signal=()=>new AbortController().signal;
 const sourceHeight={id:'mapbox.terrain-rgb/fixture',verticalReference:'UNRESOLVED_DATUM_PREVIEW',provenance:'estimated',heightAt:()=>10,heightBounds:()=>({minimumMeters:10,maximumMeters:10})};
@@ -40,6 +41,28 @@ function fixture(options={}){
 }
 const job=(dx=3)=>({source:'mapbox',profile:'flat',allowPreview:true,token,hydro:true,engineering:false,id:cellId(19,x*8+dx,y*8+3),subdivisions:32});
 async function build(f,dx=3,sig=signal(),consume=()=>{}){const b=await f.source.build(job(dx),sig,consume);b.collider=new TriangleIndex(b.packet.positions,b.packet.indices).snapshot();return b;}
+
+test('the surveyed perré restores the dry towpath across cells and keeps the channel open',()=>{
+ const site=(lon,lat)=>{
+   const {longitudeRad,latitudeRad}=geodeticDegrees(lon,lat,0);
+   return projectMercator(longitudeRad,latitudeRad);
+ };
+ const level=19,n=2**level,path=site(1.987236107,47.899269994);
+ const x=Math.floor(path.u*n),y=Math.floor(path.v*n);
+ const own=surveyedStoneBankGrade(cellId(level,x,y));
+ const north=surveyedStoneBankGrade(cellId(level,x,y-1));
+ assert.ok(own&&north);
+ const raised=own(path.u,path.v,96,98);
+ assert.ok(raised>97.8&&raised<=98);
+ const seam=own(path.u,y/n,96,98);
+ assert.ok(seam>96);
+ assert.equal(north(path.u,y/n,96,98),seam);
+ const wet=site(1.986672294,47.899428037);
+ const midstream=surveyedStoneBankGrade(cellId(level,Math.floor(wet.u*n),Math.floor(wet.v*n)));
+ assert.equal(midstream(wet.u,wet.v,96,98),96);
+ assert.equal(own(path.u,path.v,98,96),98);
+ assert.equal(surveyedStoneBankGrade(cellId(level,2**18,2**18)),null);
+});
 
 test('hydro adapter: a complete ground/water/collider cohort is constructed before admission',async()=>{
  const f=fixture(),b=await build(f);validatePacket(b,job());validateHydroCohort(b);

@@ -32,6 +32,7 @@ import { DEFAULT_ROAD_WIDTHS, MAX_ROAD_WIDTH_METERS, resolveRoadSurfaceStyle } f
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { cutShore, mappedBanks, restoredShoreNormals, shoreFace } from './shore-mesh.mjs';
 import { surveyedQuayShoulder } from './quay-shoulder.mjs';
+import { surveyedStoneBankGrade } from './stone-bank-grade.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyCombleuxWater, COMBLEUX_WATER_REVISION } from './combleux-water-survey.mjs';
@@ -71,7 +72,7 @@ function regionAddress(id,includeBuildings,engineering){
   return {...address,cacheKey:`${address.key}:${Number(includeBuildings)}:${Number(engineering)}`};
 }
 const BRIDGE_VERSION='procedural-bridges-v12';
-const SHORE_RECONSTRUCTION_VERSION='surveyed-bank-shoulders-v1';
+const SHORE_RECONSTRUCTION_VERSION='surveyed-bank-shoulders-v2';
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(v=>v.toString(16).padStart(2,'0')).join('');
 const readset = rows => {
   assertWaterReadSets(rows,[]);
@@ -378,7 +379,10 @@ export class HydroSource {
       (job.id.x+1)/cellScale,(job.id.y+1)/cellScale);
     const rawPositions=new Float32Array(packet.positions.length),rawHeightsMeters=new Float64Array(packet.heightsMeters.length);
     const quayShoulder=surveyedQuayShoulder(job.id,packet.subdivisions,r.retainingWalls);
-    const restoreBanks=roads.length>0||compactBasins||quayShoulder!==null;
+    const stoneGrade=r.raw.evidenceId?.startsWith('combleux-lidar/')?surveyedStoneBankGrade(job.id):null;
+    const restoreShoulder=quayShoulder&&stoneGrade?(u,v,base,observed)=>
+      Math.max(quayShoulder(u,v,base,observed),stoneGrade(u,v,base,observed)):quayShoulder??stoneGrade;
+    const restoreBanks=roads.length>0||compactBasins||restoreShoulder!==null;
     const dryPositions=restoreBanks||islandBed?packet.positions.slice():null;
     const islandRim=islandBed?{
       vertices:new Set(),dryPositions:r.roadCut?new Float32Array(packet.positions.length):rawPositions,
@@ -433,8 +437,8 @@ export class HydroSource {
           dryHeight+=influence*(target-base);
           restoredSamples++;
         }
-        const shoulder=quayShoulder?.(u,v,dryHeight,cutHeight);
-        if(shoulder!==undefined&&shoulder>dryHeight+1e-7){
+        const shoulder=restoreShoulder?.(u,v,dryHeight,cutHeight)??dryHeight;
+        if(shoulder>dryHeight+1e-7){
           dryPositions.set(localAt(position,shoulder),i*3);
           restoredSamples++;
         }
@@ -473,7 +477,7 @@ export class HydroSource {
       const sample=r.field||restoreBanks&&cut-base>1e-7?r.source.sampleUV(u,v,cut):null;
       const restoration=restoreAt(u,v,base,raw,cut,sample);
       const dry=restoration?base+(restoration.target-base)*restoration.influence:base;
-      return localAt(position,quayShoulder?.(u,v,dry,cut)??dry);
+      return localAt(position,restoreShoulder?.(u,v,dry,cut)??dry);
     };
     const dryNormals=restoredSamples?restoredShoreNormals(packet,dryPositions,haloPoint):packet.normals;
     if(islandRim?.vertices.size)islandRim.normals=restoredShoreNormals(packet,islandRim.dryPositions,(x,y)=>haloPoint(x,y,true));
@@ -527,9 +531,9 @@ export class HydroSource {
         const grade=sample.rawHeightMeters-(r.roadCut?.loweringAt(job.probe)??0);
         probeHeight+=roadInfluence(u,v,roads,metricAt([u,v]),sample.kind==='CLOSED_STANDING_WATER')*(grade-probeHeight);
       }
-      if(quayShoulder&&!isOnWaterGeometry(r.region.geometry,u,v)){
+      if(restoreShoulder&&!isOnWaterGeometry(r.region.geometry,u,v)){
         const grade=sample.rawHeightMeters-(r.roadCut?.loweringAt(job.probe)??0);
-        probeHeight=quayShoulder(u,v,probeHeight,grade);
+        probeHeight=restoreShoulder(u,v,probeHeight,grade);
       }
     }
     let buildings=null,regional=null;

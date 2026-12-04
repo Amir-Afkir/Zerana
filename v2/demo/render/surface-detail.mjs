@@ -66,7 +66,7 @@ const COVER_FUNCTIONS = /* glsl */`
       id==${id('GRAVEL')}||id==${id('WETLAND')};
   }
   bool zeranaBlendableGround(float id) {
-    return zeranaSoftGround(id)||id==${id('SAND')}||id==${id('BEACH')}||id==${id('DUNE')};
+    return zeranaSoftGround(id)||id==${id('SAND')}||id==${id('BEACH')}||id==${id('DUNE')}||id==${id('STONE_BANK')};
   }
 
   vec3 zeranaGroundCover(vec2 uv,vec2 grain,float detail,out float coverId,out float influence,out float moisture,out vec3 blend) {
@@ -129,6 +129,7 @@ const COVER_SCAN = /* glsl */`
     if(mapped==${id('ASPHALT')}||mapped==${id('HARDSCAPE')})return vec2(${SCAN.asphalt}.,4.);
     if(mapped==${id('CONCRETE')})return vec2(${SCAN.concrete}.,2.);
     if(mapped==${id('PAVERS')})return vec2(${SCAN.pavers}.,2.);
+    if(mapped==${id('STONE_BANK')})return vec2(${SCAN.stone}.,4.);
     if(mapped==${id('SNOW')})return vec2(biomeScansReady>0.?${SCAN.snow}.:-1.,2.);
     if(mapped==${id('ICE')})return vec2(biomeScansReady>0.&&vZeranaSlope>.93?${SCAN.snow}.:-1.,2.);
     if(mapped==${id('ROCK')})return vec2(biomeScansReady>0.?${SCAN.rock}.:-1.,4.);
@@ -194,6 +195,13 @@ const COVER_GROUND = /* glsl */`
   } else if (coverId == ${id('GRAVEL')}) {
     tint = vec3(1.0 + .18 * macroGrain + .39 * microGrain);
     relief = .028;
+  } else if (coverId == ${id('STONE_BANK')}) {
+    float damp=smoothstep(.29,.98,coverMoisture+.16*macroGrain);
+    vec3 dryStone=vec3(1.+.21*macroGrain+.17*microGrain);
+    vec3 moss=mix(vec3(.71,.75,.66),vec3(.62,.72,.56),smoothstep(.42,.73,zeranaDetail.r));
+    tint=mix(dryStone,moss,damp*.84);
+    coverRoughness=mix(.92,.68,damp);
+    relief=mix(.019,.011,damp);
   } else if (coverId == ${id('ROCK')}) {
     float strata=dot(vZeranaPosition,vec3(1.,0.,2.))*.25+.7*macroGrain;
     tint *= .84+.23*abs(sin(6.283185*strata));
@@ -424,7 +432,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const roadOffset=road ? new THREE.Vector3(
     wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v17/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v18/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);

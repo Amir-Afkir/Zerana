@@ -3,6 +3,7 @@ import { MAKKAH_HARAM, MAKKAH_HARAM_SITE, siteMercator } from '../../src/generat
 import { normalizeBuildingProperties } from '../buildings/mapbox-buildings.mjs';
 import { regionalMercator } from './contract.mjs';
 import semoySurfaces from './catalog/semoy-surfaces.json';
+import combleuxStoneBanks from './catalog/combleux-stone-banks.json';
 
 const polygons=({type,coordinates})=>type==='Polygon'?[coordinates]:coordinates;
 const ring=points=>points.slice(0,-1).map(regionalMercator);
@@ -33,13 +34,25 @@ function pedestrianArea(properties){
   return !['private','no','restricted'].includes(tags.access) && (tags.highway==='pedestrian' || tags.place==='square');
 }
 
-const surfaceCatalog=[semoySurfaces].map(dataset=>({
-  attribution:`<a href="${dataset.attributionUrl}">${dataset.attribution}</a>`,
-  areas:dataset.features.flatMap(feature=>polygons(feature.geometry).map(polygon=>{
-    const rings=polygon.map(ring);
-    return {bounds:bounds(rings[0]),pedestrian:pedestrianArea(feature.properties),area:{cover:feature.properties.kind,rings}};
-  })),
-}));
+function compileSurfaceCatalog(dataset) {
+  return {
+    attribution:`<a href="${dataset.attributionUrl}">${dataset.attribution}</a>`,
+    areas:dataset.features.flatMap(feature=>polygons(feature.geometry).map(polygon=>{
+      const rings=polygon.map(ring);
+      return {bounds:bounds(rings[0]),pedestrian:pedestrianArea(feature.properties),area:{cover:feature.properties.kind,rings}};
+    })),
+  };
+}
+const stoneBanks=compileSurfaceCatalog(combleuxStoneBanks);
+const surfaceCatalog=[compileSurfaceCatalog(semoySurfaces),stoneBanks];
+const worldBounds=({level,x,y})=>{
+  const n=2**level;
+  return [x/n,y/n,(x+1)/n,(y+1)/n];
+};
+export function surveyedStoneBankCover(id) {
+  const cell=worldBounds(id);
+  return stoneBanks.areas.filter(entry=>overlaps(cell,entry.bounds)).map(entry=>entry.area);
+}
 
 const [apronWest,apronNorth,apronEast,apronSouth]=MAKKAH_HARAM.apron;
 const haramPaving=[MAKKAH_HARAM.outline,[[apronWest,apronNorth],[apronEast,apronNorth],
@@ -49,7 +62,7 @@ const haramPaving=[MAKKAH_HARAM.outline,[[apronWest,apronNorth],[apronEast,apron
 });
 
 export function catalogLandCover(id){
-  const n=2**id.level,cellBounds=[id.x/n,id.y/n,(id.x+1)/n,(id.y+1)/n];
+  const n=2**id.level,cellBounds=worldBounds(id);
   const coverAreas=haramPaving.filter(entry=>overlaps(cellBounds,entry.bounds)).map(entry=>entry.area);
   const pedestrianAreas=coverAreas.map(area=>area.rings),attributions=[];
   const near=[cellBounds[0]-1/n,cellBounds[1]-1/n,cellBounds[2]+1/n,cellBounds[3]+1/n];

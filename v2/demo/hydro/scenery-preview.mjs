@@ -9,6 +9,7 @@ import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts
 import { meters } from '../../src/geo/units.ts';
 import { clipEnvironmentCell, environmentAt } from '../../src/generation/environment/kernel.ts';
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { surveyedStoneBankCover } from '../regional/assembly.mjs';
 import { buildBuildingPacket, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
 import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
@@ -556,7 +557,8 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const environment = tile.environment && clipEnvironmentCell([tile.environment],id);
     const footprints = tile.buildings??[];
     const survey=landscape?.intersects(id)?landscape:null;
-    const cover = urbanGround(frame,environment ? buildLandCover(environment,id,[],[],profile?.footprints,undefined,survey?.surfaces) : null,footprints);
+    const cover = urbanGround(frame,environment ? buildLandCover(environment,id,surveyedStoneBankCover(id),
+      [],profile?.footprints,undefined,survey?.surfaces) : null,footprints);
     const ground = cover&&groundCover(frame,cover);
     const streets=tile.roofSurveyRevision ? frontageSegments(frame,tile) : [];
     const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover,loireQuaysInCell(source,id)),waterLayer(frame,profile,ground?.map),
