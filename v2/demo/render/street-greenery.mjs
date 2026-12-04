@@ -5,7 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 import { treeInstanceAppearance } from './woodland-canopy.mjs';
 import { clearHedgeEntrances } from './district-frontage.mjs';
-import { buildGroundPlants, canRenderGroundPlants, groundPlantGeometry, groundPlantMaterial, GROUND_PLANT_RANGE } from './ground-plants.mjs';
+import { buildGroundPlants, canRenderGroundPlants, groundPlantGeometry, groundPlantMaterial } from './ground-plants.mjs';
 
 const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
@@ -440,7 +440,7 @@ export class StreetGreeneryView {
         sum + bands.byteLength + matrices.byteLength + (colors?.byteLength ?? 0), 0);
       const groundGeometry=groundPlants?.geometry;
       const groundBytes=groundGeometry ? [groundGeometry.index,...Object.values(groundGeometry.attributes)]
-        .reduce((sum,attribute)=>sum+attribute.array.byteLength,0) : 0;
+        .reduce((sum,attribute)=>sum+attribute.array.byteLength,groundPlants.userData.selection.plots.byteLength) : 0;
       return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, loadLevels, plants, groundPlants,
         lastLodUpdate: -Infinity, stats: { bytes: bytes + plantBytes + groundBytes }, disposed: false };
     } catch (error) {
@@ -539,16 +539,12 @@ export class StreetGreeneryView {
   }
 
   updateLod(handle, force = false) {
-    if (!handle || handle.disposed || (!handle.plants.length && !handle.loadLevels.length && !handle.groundPlants)) return;
+    if (!handle || handle.disposed || (!handle.plants.length && !handle.loadLevels.length)) return;
     const now = performance.now();
     if (!force && now - handle.lastLodUpdate < CANOPY_LOD_UPDATE_MS) return;
     handle.lastLodUpdate = now;
     const camera = this.view.camera.getWorldPosition(this.localCamera);
     handle.group.worldToLocal(camera);
-    if (handle.groundPlants) {
-      // Include a few metres of slack for movement between visibility updates.
-      handle.groundPlants.visible=handle.groundPlants.geometry.boundingBox.distanceToPoint(camera)<GROUND_PLANT_RANGE+3;
-    }
     for (const plant of handle.plants) if (updatePlantLod(plant, camera, force)) {
       this.view.renderer.shadowMap.needsUpdate = true;
     }

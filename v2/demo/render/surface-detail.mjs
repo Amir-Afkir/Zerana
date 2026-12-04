@@ -49,6 +49,15 @@ const SHORE_WALL = /* glsl */`
   vec2 weathering=zeranaBankWeathering(vZeranaTileUv.y,.68*zeranaDetail.r+.32*zeranaDetail.b);
   diffuseColor.rgb*=zeranaBankTint(weathering)*mix(.83,1.18,zeranaDetail.g);
 `;
+const EARTH_BANK = /* glsl */`
+  float grain=.62*zeranaDetail.r+.38*zeranaDetail.g;
+  float damp=1.-smoothstep(-.02+.11*grain,.16+.33*grain,vZeranaTileUv.y);
+  float cover=smoothstep(.04,.31,vZeranaTileUv.y)*smoothstep(.45,.76,zeranaDetail.g+.21*zeranaDetail.b);
+  vec3 clay=mix(vec3(.74,.82,.67),vec3(1.13,1.02,.92),grain);
+  vec3 moss=mix(vec3(.56,.73,.39),vec3(.78,.93,.49),zeranaDetail.r);
+  vec2 weathering=vec2(damp,cover);
+  diffuseColor.rgb*=mix(clay,moss,cover*.88)*mix(vec3(1.),vec3(.58,.68,.67),damp*.94);
+`;
 const id = cover => `${LAND_SURFACE_IDS[cover]}.0`;
 const COVER_FUNCTIONS = /* glsl */`
   uniform highp sampler2D zeranaCover;
@@ -425,7 +434,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const paths = district?.paths;
   const tileUv = district || cover || shore;
   const appearance = road ? ROAD(kind === 'district-road') : kind === 'imagery' ? IMAGERY :
-    shore ? SHORE_WALL : district ? DISTRICT_GROUND(paths) : cover ? COVER_GROUND : GROUND;
+    earthBank ? EARTH_BANK : shore ? SHORE_WALL : district ? DISTRICT_GROUND(paths) : cover ? COVER_GROUND : GROUND;
   const { ecefToEnu: r, ecef } = anchor;
   const basis = new THREE.Matrix3().set(r[0], r[6], -r[3], r[1], r[7], -r[4], r[2], r[8], -r[5]);
   const offset = new THREE.Vector3(

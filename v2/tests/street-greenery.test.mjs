@@ -81,6 +81,38 @@ test('bank plants form stands on damp ground and keep water and paths clear',()=
   assert.ok(plots.length/4<4800);
 });
 
+test('natural wooded banks add broadleaf herbs on the damp fringe without planting in the channel',()=>{
+  const id=new MercatorCellScheme().getCellAt(position([1.9925,47.90535,0]),19);
+  const original=buildTerrainCell(id,new TerrainSampler(syntheticElevation('flat')),8);
+  const terrain={...original,shoreMaterial:'earth'};
+  const cover={cellKey:`web-mercator/${id.level}/${id.x}/${id.y}`,size:64,materialIds:new Uint8Array(64**2),rgba:new Uint8Array(64**2*4)};
+  for(let i=0;i<cover.materialIds.length;i++){
+    const col=i%64;
+    const material=col<24?LAND_SURFACE_IDS.WATER:col===32?LAND_SURFACE_IDS.GRAVEL:LAND_SURFACE_IDS.WOOD;
+    cover.materialIds[i]=material;
+    cover.rgba[i*4+3]=col>=24&&col<=32?material|(3<<LAND_COVER_TEXEL.moistureShift):LAND_COVER_TEXEL.opaque;
+  }
+  const before=groundPlantPlots(original,cover,null,[],()=>true);
+  const after=groundPlantPlots(terrain,cover,null,[],()=>true);
+  const column=root=>{
+    const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(root,terrain.anchor));
+    return Math.floor((projectMercator(longitudeRad,latitudeRad).u*2**id.level-id.x)*64);
+  };
+  const dryRoots=plots=>Array.from({length:plots.length/4},(_,i)=>Array.from(plots.subarray(i*4,i*4+4)))
+    .filter(([x,y,z])=>column([x,y,z])>32);
+  let herbs=0;
+  for(let i=0;i<after.length;i+=4){
+    const root=Array.from(after.subarray(i,i+3)),type=Math.floor(after[i+3]);
+    const col=column(root);
+    assert.ok(col>=24&&col!==32);
+    if(type<3)continue;
+    assert.ok(col<32);
+    if(type===4)herbs++;
+  }
+  assert.ok(herbs>100);
+  assert.deepEqual(dryRoots(after),dryRoots(before));
+});
+
 test('district trees and lamps keep stable ownership and respect known obstacles', () => {
   const scheme = new MercatorCellScheme();
   const center = scheme.getCellAt(position([2.35, 48.86, 0]), 19);

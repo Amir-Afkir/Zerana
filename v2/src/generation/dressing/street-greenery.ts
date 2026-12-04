@@ -504,6 +504,7 @@ export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTex
   const resolution=2**Math.max(26,terrain.id.level), scale=2**terrain.id.level;
   const plotsPerSide=resolution/scale;
   const west=terrain.id.x*plotsPerSide,north=terrain.id.y*plotsPerSide;
+  const naturalBank=terrain.shoreMaterial==='earth';
   if (cover && !cover.materialIds.some(supportsGroundPlants)) return new Float32Array();
   const base=groundQuery(terrain);
   const blocked=surfaces.filter(surface=>surface.indices.length).map(surface=>surfaceExclusion(terrain,surface));
@@ -526,21 +527,22 @@ export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTex
       const verge=material===LAND_SURFACE_IDS.UNKNOWN&&damp>=2&&dampVerge(cover,index);
       if(!verge&&!supportsGroundPlants(material))continue;
       const marsh=material===LAND_SURFACE_IDS.WETLAND;
+      const woodedBank=naturalBank&&damp>=2&&material===LAND_SURFACE_IDS.WOOD;
       species=material===LAND_SURFACE_IDS.GRASS ? 0 : material===LAND_SURFACE_IDS.SCRUB ? 1 : 2;
-      if(marsh||verge||damp>=2&&wetMeadow(material)){
+      if(marsh||verge||woodedBank||damp>=2&&wetMeadow(material)){
         // Connected stands grow between shorter patches on a fixed world grid.
         const clump=.5+.28*Math.sin(column*.078+row*.123)+.22*Math.sin(column*.183-row*.095);
-        if(marsh||verge||clump>.37){
-          species=3;
+        if(marsh||verge||clump>.37||woodedBank&&damp===3){
+          species=woodedBank&&clump<.73?4:3;
           wetStand=Math.max(.08,.06+.52*clump)*(verge ? .77 : 1);
         }
       }
     }
     // Alternate connected dense clumps and short ground. Vary individual shoots inside those clumps.
-    const stand=species===3?wetStand:.30+.18*Math.sin(column*.295+row*.135)+.15*Math.sin(column*.435-row*.325);
+    const stand=species>=3?wetStand:.30+.18*Math.sin(column*.295+row*.135)+.15*Math.sin(column*.435-row*.325);
     if (((seed>>>16)&255)/255 > stand*(species===1 ? 1.24 : species===2 ? .72 : 1)) continue;
     const root=base([u,v]);
-    const radius=species===3 ? .34 : .17;
+    const radius=species===3 ? .34 : species===4 ? .23 : .17;
     if (!root || !clearApproach(root,radius) || footprints.some(({building,left,right,near,far})=>
         root[0]>=left-radius-.02&&root[0]<=right+radius+.02&&root[2]>=near-radius-.02&&root[2]<=far+radius+.02&&
         buildingOccupies(root,radius+.02,building)) || blocked.some(excludes=>excludes(root,radius))) continue;

@@ -15,6 +15,7 @@ import { districtPaving, updateDistrictApproaches } from './district-paving.mjs'
 import { sportPaintUniforms } from './sport-paint.mjs';
 import { WaterReflections } from './water-reflections.mjs';
 import { createWaterRippleTexture } from './water-ripples.mjs';
+import { updateGroundPlants } from './ground-plants.mjs';
 
 const MARKER_HEIGHT_METERS=1.8;
 const INITIAL_MODES=Object.freeze({wireframe:true,normals:false,metricGrid:false});
@@ -60,6 +61,7 @@ export class TerrainView{
     this.container=container;this.onError=onError;this.disposed=false;
     this.scene=new THREE.Scene();this.scene.matrixAutoUpdate=false;this.scene.background=new THREE.Color('#101820');
     this.camera=new THREE.PerspectiveCamera(50,1,0.05,20000);
+    this.groundPlantEye=new THREE.Vector3();
     this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
@@ -429,6 +431,14 @@ export class TerrainView{
   render(){
     if(this.disposed||this.deferRender)return;
     if(this.aerialDepth||this.camera.near!==.05)this.updateCameraDepth();
+    let eye;
+    for(const cell of this.cellViews){
+      const plants=cell.streetGreenery?.groundPlants;
+      if(cell.root.visible&&plants){
+        eye??=this.camera.getWorldPosition(this.groundPlantEye);
+        updateGroundPlants(plants,eye,this.world);
+      }
+    }
     if(!this.photoReference){
       this.reflectionsReady=this.waterReflections.update(this,undefined,this.prepareReflections);
       this.renderer.render(this.scene,this.camera);return;

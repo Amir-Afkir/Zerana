@@ -1,15 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Matrix4, PerspectiveCamera, Scene } from 'three';
+import { Box3, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, PerspectiveCamera, Scene, Vector3 } from 'three';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { frameTransform } from '../../src/geo/floating-origin.ts';
 import { ReliefHorizon } from '../../demo/render/relief-horizon.mjs';
 import { DAYLIGHT } from '../../demo/render/district-atmosphere.mjs';
+import { updateGroundPlants } from '../../demo/render/ground-plants.mjs';
 
 const anchor = createGeoAnchor(geodeticDegrees(2.34,48.86,42));
 const tile = {level:16,x:33193,y:22520};
 const detailCell = (x,y) => ({level:17,x:tile.x*2+x,y:tile.y*2+y});
+
+test('ground plant batches keep all roots within the fade through movement, reflections and a rebase',()=>{
+  const geometry=new InstancedBufferGeometry();
+  const plots=new Float32Array([0,2,0,0, 10,2,0,1, 21,3,0,2, 24,3,0,4, 41,3,0,0]);
+  const data=new InstancedBufferAttribute(new Float32Array(plots.length),4);
+  geometry.setAttribute('groundPlant',data);
+  geometry.boundingBox=new Box3(new Vector3(0,0,0),new Vector3(45,5,0));
+  const mesh=new Mesh(geometry);
+  mesh.userData.selection={plots,eye:new Vector3(Infinity,Infinity,Infinity),world:null};
+  mesh.position.x=4;
+  const world={},eye=new Vector3(0,0,0);
+  const selected=()=>Array.from(data.array.slice(0,geometry.instanceCount*4)).filter((_,i)=>i%4===0);
+  updateGroundPlants(mesh,eye,world);
+  assert.deepEqual(selected(),[0,10,21]);
+  updateGroundPlants(mesh,eye.set(2,12,0),world);
+  assert.deepEqual(selected(),[0,10,21]);
+  updateGroundPlants(mesh,eye.set(7,-12,0),world);
+  assert.deepEqual(selected(),[0,10,21,24]);
+  mesh.position.x=30;
+  updateGroundPlants(mesh,eye,{});
+  assert.deepEqual(selected(),[0]);
+  mesh.position.x=60;
+  updateGroundPlants(mesh,eye,{});
+  assert.equal(geometry.instanceCount,0);
+  assert.equal(mesh.visible,false);
+  mesh.geometry.dispose();
+  mesh.material.dispose();
+});
 function triangle(kind) {
   return {kind, positions:new Float32Array([0,0,0,0,0,1,1,0,0]),
     normals:new Float32Array([0,1,0,0,1,0,0,1,0]),uvs:new Float32Array([0,0,0,1,1,0]),
