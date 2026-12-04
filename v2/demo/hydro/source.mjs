@@ -30,7 +30,8 @@ import { value } from '../../src/generation/roads/exact.ts';
 import { collectRoadCrossings, metricAt } from '../../src/generation/roads/footprint.ts';
 import { DEFAULT_ROAD_WIDTHS, MAX_ROAD_WIDTH_METERS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
-import { cutShore, mappedBanks, shoreFace } from './shore-mesh.mjs';
+import { cutShore, mappedBanks, restoredShoreNormals, shoreFace } from './shore-mesh.mjs';
+import { surveyedQuayShoulder } from './quay-shoulder.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyCombleuxWater, COMBLEUX_WATER_REVISION } from './combleux-water-survey.mjs';
@@ -70,6 +71,7 @@ function regionAddress(id,includeBuildings,engineering){
   return {...address,cacheKey:`${address.key}:${Number(includeBuildings)}:${Number(engineering)}`};
 }
 const BRIDGE_VERSION='procedural-bridges-v12';
+const SHORE_RECONSTRUCTION_VERSION='surveyed-bank-shoulders-v1';
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(v=>v.toString(16).padStart(2,'0')).join('');
 const readset = rows => {
   assertWaterReadSets(rows,[]);
@@ -351,16 +353,19 @@ export class HydroSource {
     if(this.token!==job.token){this.regions.clear();this.sceneryBridges.clear();this.bytes.clear();this.token=job.token;this.built=0;}
     const start=performance.now(),r=await this.region(job.id,job.token,signal,consume,job.visuals===true,job.engineering===true,onRelief,job.earlyRelief===true);
     let maxDeltaMeters=0,engineeredSamples=0;
-    const source=r.field?{...r.source,heightAt:position=>{
+    const engineeredHeight=(position,track)=>{
       const hydro=r.source.sample(position),owner=engineeringRegionAt(position);
       if(owner.x!==r.field.id.x||owner.y!==r.field.id.y||hydro.island||hydro.alpha>=.5||r.roadCut?.loweringAt(position)>0)return meters(hydro.heightMeters);
       // Keep the water envelope and its mesh support unchanged. The road
       // region's own collar tapers its contribution to zero on recipe seams.
       const delta=r.field.sample(position).deltaMeters*smoothQuintic(1-2*hydro.alpha);
-      if(Math.abs(delta)>1e-6)engineeredSamples++;
-      maxDeltaMeters=Math.max(maxDeltaMeters,Math.abs(delta));
+      if(track){
+        if(Math.abs(delta)>1e-6)engineeredSamples++;
+        maxDeltaMeters=Math.max(maxDeltaMeters,Math.abs(delta));
+      }
       return meters(hydro.heightMeters+delta);
-    }}:r.source;
+    };
+    const source=r.field?{...r.source,heightAt:position=>engineeredHeight(position,true)}:r.source;
     const sampler=new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:true});
     let packet;try{packet=buildTerrainCell(job.id,sampler,32);}finally{sampler.clear();}
     abort(signal);
@@ -372,7 +377,8 @@ export class HydroSource {
     const islandBed=r.source.islandBedSupport(job.id.x/cellScale,job.id.y/cellScale,
       (job.id.x+1)/cellScale,(job.id.y+1)/cellScale);
     const rawPositions=new Float32Array(packet.positions.length),rawHeightsMeters=new Float64Array(packet.heightsMeters.length);
-    const restoreBanks=roads.length>0||compactBasins;
+    const quayShoulder=surveyedQuayShoulder(job.id,packet.subdivisions,r.retainingWalls);
+    const restoreBanks=roads.length>0||compactBasins||quayShoulder!==null;
     const dryPositions=restoreBanks||islandBed?packet.positions.slice():null;
     const islandRim=islandBed?{
       vertices:new Set(),dryPositions:r.roadCut?new Float32Array(packet.positions.length):rawPositions,
@@ -380,6 +386,16 @@ export class HydroSource {
     let bedPositions=packet.positions;
     let maxLoweringMeters=0,modifiedSamples=0,restoredSamples=0;
     const scale=2**(job.id.level+5);
+    const localAt=(position,height)=>ecefToThreeLocal(geodeticToEcef(geodeticRadians(position.longitudeRad,position.latitudeRad,
+      meters(height))),packet.anchor);
+    const restoreAt=(u,v,base,rawHeight,cutHeight,sample)=>{
+      if(!sample||cutHeight-sample.heightMeters<=1e-7)return null;
+      const compact=sample.kind==='COMPACT_STANDING_WATER';
+      const influence=compact?1:roadBank(sample.kind)?roadInfluence(u,v,roads,metricAt([u,v]),sample.kind==='CLOSED_STANDING_WATER'):0;
+      if(influence<=0)return null;
+      const target=cutHeight<rawHeight||compact&&r.field ? base+(cutHeight-sample.heightMeters) : rawHeight;
+      return {influence,target};
+    };
     for(let y=0;y<=32;y++)for(let x=0;x<=32;x++){
       const u=(job.id.x*32+x)/scale,v=(job.id.y*32+y)/scale,g=unprojectMercator({u,v}),i=y*33+x;
       const position=geodeticRadians(g.longitudeRad,g.latitudeRad,meters(0));
@@ -403,18 +419,23 @@ export class HydroSource {
         islandRim.vertices.add(i);
         restoredSamples++;
       }
-      if(dryPositions&&sample&&d>1e-7){
-        const compact=sample.kind==='COMPACT_STANDING_WATER';
-        const influence=compact?1:roadBank(sample.kind)?roadInfluence(u,v,roads,metricAt([u,v]),sample.kind==='CLOSED_STANDING_WATER'):0;
-        if(influence>0){
-          // The lowered grid supports the certified bed. Restore the dry side
-          // at road grade, including any existing engineered excavation.
-          const dryTop=cutHeight<rawHeightsMeters[i]||compact&&r.field?ecefToThreeLocal(geodeticToEcef(
-            geodeticRadians(g.longitudeRad,g.latitudeRad,meters(packet.heightsMeters[i]+d))),packet.anchor):null;
+      if(dryPositions){
+        const base=packet.heightsMeters[i],rawHeight=rawHeightsMeters[i];
+        const restoration=restoreAt(u,v,base,rawHeight,cutHeight,sample);
+        let dryHeight=base;
+        if(restoration){
+          const {influence,target}=restoration;
+          const dryTop=target!==rawHeight?localAt(position,target):null;
           for(let axis=0;axis<3;axis++){
             const k=i*3+axis;
             dryPositions[k]+=influence*((dryTop?.[axis]??rawPositions[k])-dryPositions[k]);
           }
+          dryHeight+=influence*(target-base);
+          restoredSamples++;
+        }
+        const shoulder=quayShoulder?.(u,v,dryHeight,cutHeight);
+        if(shoulder!==undefined&&shoulder>dryHeight+1e-7){
+          dryPositions.set(localAt(position,shoulder),i*3);
           restoredSamples++;
         }
       }
@@ -442,8 +463,22 @@ export class HydroSource {
     // Ground, water and elevated bridges own separate surfaces. Ambiguous
     // crossings remain deferred until a source provides a bridge trace.
     const deferredStructures=r.deferredStructures;
+    const haloPoint=(x,y,island=false)=>{
+      const u=(job.id.x*32+x)/scale,v=Math.max(0,Math.min(1,(job.id.y*32+y)/scale));
+      const {longitudeRad,latitudeRad}=unprojectMercator({u:u-Math.floor(u),v});
+      const position=geodeticRadians(longitudeRad,latitudeRad,meters(0));
+      const raw=r.raw.heightAt(position),cut=raw-(r.roadCut?.loweringAt(position)??0);
+      if(island)return localAt(position,cut);
+      const base=r.field?engineeredHeight(position,false):r.source.heightAt(position);
+      const sample=r.field||restoreBanks&&cut-base>1e-7?r.source.sampleUV(u,v,cut):null;
+      const restoration=restoreAt(u,v,base,raw,cut,sample);
+      const dry=restoration?base+(restoration.target-base)*restoration.influence:base;
+      return localAt(position,quayShoulder?.(u,v,dry,cut)??dry);
+    };
+    const dryNormals=restoredSamples?restoredShoreNormals(packet,dryPositions,haloPoint):packet.normals;
+    if(islandRim?.vertices.size)islandRim.normals=restoredShoreNormals(packet,islandRim.dryPositions,(x,y)=>haloPoint(x,y,true));
     const shore=restoredSamples?cutShore(packet,water,faces,dryPositions,
-      mappedBanks(packet,r.profile.footprints,r.region),bedPositions,islandRim):null;
+      mappedBanks(packet,r.profile.footprints,r.region),bedPositions,islandRim,dryNormals):null;
     const shoreProof=shore&&water.triangleCount?certifyHydroTriangles({
       ...shore.packet,indices:shore.packet.indices.subarray(0,shore.packet.wallStart),
     },water,undefined,shore.contacts):null;
@@ -476,7 +511,7 @@ export class HydroSource {
     const environment=buildEnvironmentPacket([owner],packet,environmentCell);
     const bridgeState=r.bridgeProfiles.map(p=>[p.key,p.structuralStyle,job.bridgeOpen===true&&['lift','bascule'].includes(p.structuralStyle)]);
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
-    const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,BRIDGE_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
+    const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
       landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
@@ -491,6 +526,10 @@ export class HydroSource {
       }else if(dry&&roadBank(sample.kind)){
         const grade=sample.rawHeightMeters-(r.roadCut?.loweringAt(job.probe)??0);
         probeHeight+=roadInfluence(u,v,roads,metricAt([u,v]),sample.kind==='CLOSED_STANDING_WATER')*(grade-probeHeight);
+      }
+      if(quayShoulder&&!isOnWaterGeometry(r.region.geometry,u,v)){
+        const grade=sample.rawHeightMeters-(r.roadCut?.loweringAt(job.probe)??0);
+        probeHeight=quayShoulder(u,v,probeHeight,grade);
       }
     }
     let buildings=null,regional=null;

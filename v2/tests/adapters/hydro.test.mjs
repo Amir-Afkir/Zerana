@@ -631,6 +631,46 @@ test('hydro topology: an unrelated dry ditch eight metres outside the shoreline 
  assert.equal(p.footprints[0].level,19.9);
 });
 
+test('a surveyed quay restores a narrow dry shoulder across a cell seam',async()=>{
+  const {surveyedQuayShoulder}=await import('../../demo/hydro/quay-shoulder.mjs');
+  const level=19,n=2**level,x=265035,y=182469;
+  const origin=[(x+1)/n,(y+.5)/n],metric=metricFactors(origin[1]);
+  const world=(east,south)=>[origin[0]+east/metric[0],origin[1]+south/metric[1]];
+  const wall={material:'stone',stations:[-8,8].map(east=>{
+    const [u,v]=world(east,0);
+    return {u,v,topMeters:98,leftWaterlineMeters:93};
+  })};
+  const west=surveyedQuayShoulder(cellId(level,x,y),32,[wall]);
+  const east=surveyedQuayShoulder(cellId(level,x+1,y),32,[wall]);
+  assert.ok(west(...world(0,.3),95)>97.7);
+  assert.ok(west(...world(0,1.8),95)>95.4);
+  assert.equal(west(...world(0,3.2),95),95);
+  assert.equal(west(...world(0,-2.1),95),95);
+  assert.equal(west(...world(8,.3),95),95);
+  assert.equal(west(...world(0,.3),99),99);
+  assert.equal(west(...world(0,4.0),93,98.5),98.5);
+  assert.ok(west(...world(0,8.0),93,98.5)>94);
+  assert.equal(west(...world(0,11.0),93,98.5),93);
+  assert.equal(west(...world(0,-2.1),93,98.5),93);
+  assert.ok(Math.abs(west(...world(0,1.3),95)-east(...world(0,1.3),95))<1e-8);
+});
+
+test('restored bank normals share a halo gradient across cells',async()=>{
+  const {restoredShoreNormals}=await import('../../demo/hydro/shore-mesh.mjs');
+  const point=(x,y)=>[x,1+.2*x*x+.1*y,y];
+  const patch=offset=>{
+    const nodes=Array.from({length:9},(_,i)=>[i%3,Math.floor(i/3)]);
+    const surface=new Float32Array(nodes.flatMap(([x,y])=>point(x+offset,y)));
+    const positions=new Float32Array(nodes.flatMap(([x,y])=>[x,0,y]));
+    const normals=new Float32Array(nodes.flatMap(()=>[0,1,0]));
+    return restoredShoreNormals({positions,normals,subdivisions:2},surface,(x,y)=>point(x+offset,y));
+  };
+  const west=patch(0),east=patch(2);
+  const a=west.subarray(15,18),b=east.subarray(9,12);
+  assert.ok(a[0]<-.5&&a[1]>.6);
+  assert.ok(a.every((value,i)=>Math.abs(value-b[i])<1e-6));
+});
+
 test('hydro bank cut: the mapped wall joins the rendered water and the dry deck in the collider', async()=>{
   const {cutShore}=await import('../../demo/hydro/shore-mesh.mjs');
   const {rayTriangle}=await import('../../src/physics/geometry.ts');
@@ -644,11 +684,16 @@ test('hydro bank cut: the mapped wall joins the rendered water and the dry deck 
   const water={positions:new Float32Array(points.flatMap(([x,z])=>[x,0,z])),
     indices:new Uint16Array([0,2,1,0,3,2]),triangleCount:2,terrainSourceId:t.sourceId};
   const faces=[[0,1,2],[0,2,3]].map(ids=>({ids,points:ids.map(i=>points[i])}));
-  const cut=cutShore(t,water,faces,dryPositions,[[points[3],points[0]]]);
+  const normal=[-.6,.8,0],dryNormals=Float32Array.from([...normal,...normal,...normal,...normal]);
+  const cut=cutShore(t,water,faces,dryPositions,[[points[3],points[0]]],t.positions,null,dryNormals);
   assert.equal(cut.wallSegments,2);
   assert.equal(cut.contactGapMeters,0);
   const indices=cut.packet.indices;
   assert.ok(indices.length>cut.packet.wallStart);
+  for(const index of indices.subarray(0,cut.packet.wallStart))if(cut.packet.positions[index*3+1]===2){
+    assert.ok(normal.every((value,axis)=>Math.abs(cut.packet.normals[index*3+axis]-value)<1e-6));
+  }
+  for(const index of indices.subarray(cut.packet.wallStart))assert.equal(cut.packet.normals[index*3+1],0);
   const collider=new TriangleIndex(cut.packet.positions,indices);
   assert.equal(collider.triangleCount,indices.length/3);
   const ray=(origin,direction,start=0)=>{

@@ -29,6 +29,30 @@ const horizontal=p=>[p[0],p[2]];
 const read=(buffer,i)=>[buffer[i*3],buffer[i*3+1],buffer[i*3+2]];
 const pairs=polygon=>polygon.map((p,i)=>[p,polygon[(i+1)%polygon.length]]);
 
+/** Use the reconstructed slope for restored samples. Outside samples come
+ * from the same world lattice, so a cell edge has the same normal either way. */
+export function restoredShoreNormals(terrain,positions,outside){
+  const {subdivisions:n}=terrain,width=n+1;
+  const normal=terrain.normals.slice(),halo=new Map();
+  const at=(x,y)=>{
+    if(x>=0&&x<=n&&y>=0&&y<=n)return read(positions,y*width+x);
+    const key=`${x}/${y}`;
+    if(!halo.has(key))halo.set(key,outside(x,y));
+    return halo.get(key);
+  };
+  for(let y=0;y<=n;y++)for(let x=0;x<=n;x++){
+    const index=y*width+x;
+    if(positions[index*3+1]===terrain.positions[index*3+1])continue;
+    const [west,east,north,south]=[at(x-1,y),at(x+1,y),at(x,y-1),at(x,y+1)];
+    const ex=east[0]-west[0],ey=east[1]-west[1],ez=east[2]-west[2];
+    const sx=south[0]-north[0],sy=south[1]-north[1],sz=south[2]-north[2];
+    const cross=[sy*ez-sz*ey,sz*ex-sx*ez,sx*ey-sy*ex];
+    const size=Math.hypot(...cross);
+    if(size>EPS)normal.set(cross.map(value=>value/size),index*3);
+  }
+  return normal;
+}
+
 function toCell(t,u,v) {
   const n=t.subdivisions, scale=2**t.id.level*n;
   return [(u-t.id.x/2**t.id.level)*scale,(v-t.id.y/2**t.id.level)*scale];
@@ -49,7 +73,7 @@ export function mappedBanks(t,footprints,region){
 /** Cut the existing ground lattice against the same faces emitted by water.
  * Dry faces keep the evaluated bank top; wet faces keep the certified bed.
  * A connected hard bank inserts its face through the actual rendered waterline. */
-export function cutShore(t, water, faces, dryPositions, banks, bedPositions=t.positions, islandRim=null) {
+export function cutShore(t, water, faces, dryPositions, banks, bedPositions=t.positions, islandRim=null,dryNormals=t.normals) {
   const n=t.subdivisions, width=n+1;
   const bins=Array.from({length:n*n},()=>[]);
   for (const face of faces) {
@@ -70,17 +94,17 @@ export function cutShore(t, water, faces, dryPositions, banks, bedPositions=t.po
   const ground=[], walls=[], contacts=[], dryPanels=new Map(), vertices=new Map();
   let operations=0, wallSegments=0, contactGapMeters=0, changed=false;
   const spend=()=>{if(++operations>MAX_OPERATIONS)throw Error('HYDRO_SHORE_BUDGET');};
-  const emit=(xyz, uv, output, shared=true)=>{
+  const emit=(xyz, uv, output, shading)=>{
     const [a,b,c]=xyz.map(p=>p.map(Math.fround));
     const ab=b.map((v,i)=>v-a[i]),ac=c.map((v,i)=>v-a[i]);
     const normal=[ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]];
     const size=Math.hypot(...normal);
     if(size<=1e-10||(output===ground&&Math.abs(normal[1])<=1e-11))return false;
     if((ground.length+walls.length)/3>=MAX_TRIANGLES)throw Error('HYDRO_SHORE_BUDGET');
-    const direction=normal.map(x=>x/size);
     for(let i=0;i<3;i++){
       const p=[a,b,c][i], tex=uv[i];
-      const key=shared?[...p,...tex,...direction.map(Math.fround)].join(','):null;
+      const direction=shading?.[i]??normal.map(x=>x/size);
+      const key=shading?[...p,...tex,...direction.map(Math.fround)].join(','):null;
       let id=key===null?undefined:vertices.get(key);
       if(id===undefined){
         id=positions.length/3;
@@ -149,15 +173,20 @@ export function cutShore(t, water, faces, dryPositions, banks, bedPositions=t.po
       const topAt=p=>[p[0],blendAt(land,p,top)[1],p[1]];
       const bedAt=p=>[p[0],blendAt(land,p,bed)[1],p[1]];
       const waterUv=p=>{const [x,y]=gridAt(p);return [x/n,1-y/n];};
-      const emitPanel=(p,positionAt)=>{
+      const emitPanel=(p,positionAt,gridNormals)=>{
+        const normals=ids.map(id=>read(gridNormals,id));
         for(let k=1;k+1<p.length;k++){
           const triangle=[p[0],p[k+1],p[k]];
-          emit(triangle.map(positionAt),triangle.map(waterUv),ground);
+          const shading=triangle.map(point=>{
+            const blended=blendAt(land,point,normals),length=Math.hypot(...blended);
+            return length>EPS?blended.map(value=>value/length):normals[0];
+          });
+          emit(triangle.map(positionAt),triangle.map(waterUv),ground,shading);
         }
       };
-      for(const p of wet)emitPanel(p,bedAt);
+      for(const p of wet)emitPanel(p,bedAt,t.normals);
       for(const p of dry){
-        emitPanel(p,topAt);
+        emitPanel(p,topAt,touchesIsland?(islandRim.normals??dryNormals):dryNormals);
         if(!candidates.length)continue;
         for(const [a,b] of pairs(p)){
           const intervals=[];
@@ -185,8 +214,8 @@ export function cutShore(t, water, faces, dryPositions, banks, bedPositions=t.po
             // Put the wall's wet edge on the rendered water face itself.
             // Between bed and surface the side remains closed for collision.
             const strip=(a0,b0,a1,b1)=>{
-              emit([a0,b0,a1],[uv(a0,line0,0),uv(b0,line1,length),uv(a1,line0,0)],walls,false);
-              emit([b0,b1,a1],[uv(b0,line1,length),uv(b1,line1,length),uv(a1,line0,0)],walls,false);
+              emit([a0,b0,a1],[uv(a0,line0,0),uv(b0,line1,length),uv(a1,line0,0)],walls);
+              emit([b0,b1,a1],[uv(b0,line1,length),uv(b1,line1,length),uv(a1,line0,0)],walls);
             };
             if(top0[1]>line0[1]+.01 && top1[1]>line1[1]+.01){
               strip(top0,top1,line0,line1);
