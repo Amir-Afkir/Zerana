@@ -12,6 +12,10 @@ const MAX_PARENT_POINTS = 8192;
 const MAX_ELEVATED_POINTS = 12000;
 const MAX_POI_FEATURES = 4096;
 const MAX_SITE_POINTS = 512;
+const SITE_GRID = 16;
+const SITE_STRIDE = SITE_GRID*3+1;
+const EMPTY_SITES = [];
+const siteKey = (x,y) => y*SITE_STRIDE+x;
 const empty = (buildingError = null) => ({ buildings: [], buildingBytes: 0, buildingError });
 const normalize = p => ((p % 1) + 1) % 1;
 const exactPoint = (x,y,extent=1) => ({u:fraction(x,extent),v:fraction(y,extent)});
@@ -36,8 +40,8 @@ function clipped(outer, extent) {
 
 function sitePoints(layer, buildingExtent) {
   if (!layer || ![1,2].includes(layer.version) || !Number.isInteger(layer.extent) ||
-    layer.extent<1 || layer.extent>65536 || layer.length>MAX_POI_FEATURES) return [];
-  const result=[];
+    layer.extent<1 || layer.extent>65536 || layer.length>MAX_POI_FEATURES) return undefined;
+  const points=[],buckets=new Map(),step=buildingExtent/SITE_GRID;
   try {
     for (let i=0;i<layer.length;i++) {
       const feature=layer.feature(i);
@@ -51,21 +55,41 @@ function sitePoints(layer, buildingExtent) {
       if (!Number.isSafeInteger(size)||size<3||end>p.length||p.readVarint()!==9) continue; // a single MoveTo
       const x=p.readSVarint(),y=p.readSVarint(),extent=layer.extent;
       if (p.pos!==end||![x,y].every(Number.isSafeInteger)||[x,y].some(n=>n < -extent||n>2*extent)) continue;
-      if (result.length===MAX_SITE_POINTS) return [];
-      result.push({site,point:exactPoint(x,y,extent),x:x*buildingExtent/extent,y:y*buildingExtent/extent});
+      if (points.length===MAX_SITE_POINTS) return undefined;
+      const sample={site,point:exactPoint(x,y,extent),x:x*buildingExtent/extent,y:y*buildingExtent/extent};
+      const key=siteKey(Math.floor(sample.x/step),Math.floor(sample.y/step));
+      let bucket=buckets.get(key);
+      if(!bucket){bucket=[];buckets.set(key,bucket);}
+      bucket.push(sample);
+      points.push(sample);
     }
-  } catch { return []; }
-  return result;
+  } catch { return undefined; }
+  return points.length?{points,buckets,step}:undefined;
 }
 
-function containedSiteUse(sites,outer,holes,extent,west,north,east,south) {
+function nearbySites({points,buckets,step},west,north,east,south){
+  const x0=Math.floor(west/step),x1=Math.floor(east/step),y0=Math.floor(north/step),y1=Math.floor(south/step);
+  if(x0===x1&&y0===y1)return buckets.get(siteKey(x0,y0))??EMPTY_SITES;
+  if((x1-x0+1)*(y1-y0+1)>=points.length)return points;
+  const candidates=[];
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+    const bucket=buckets.get(siteKey(x,y));
+    if(bucket)candidates.push(...bucket);
+  }
+  return candidates;
+}
+
+function containedSiteUse(index,outer,holes,extent,west,north,east,south) {
   let match,rings;
-  for (const {x,y,point,site} of sites) {
+  for (const {x,y,point,site} of nearbySites(index,west,north,east,south)) {
     if (x<=west||x>=east||y<=north||y>=south) continue;
     rings??=[outer,...holes].map(ring=>ring.map(([u,v])=>exactPoint(u,v,extent)));
     if (pointInRing(point,rings[0])!=='inside'||rings.slice(1).some(ring=>pointInRing(point,ring)!=='outside')) continue;
-    if (match && !(match.groundFloorUse === 'retail' && site.groundFloorUse === 'retail')) return undefined;
-    match=site;
+    if (!match) match=site;
+    else {
+      if (match.groundFloorUse!=='retail'||site.groundFloorUse!=='retail') return undefined;
+      if (match.storefrontCategory!==site.storefrontCategory) match={groundFloorUse:'retail'};
+    }
   }
   return match;
 }
@@ -177,10 +201,13 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
         seen.add(key);
         // A venue's point can supply the use of a generic shell. Keep explicit
         // building and tenant tags, and decline ambiguous or courtyard matches.
-        const site=lift===undefined && sites.length ? containedSiteUse(sites,outer,holes,extent,west,north,east,south) : undefined;
+        const site=lift===undefined && sites ? containedSiteUse(sites,outer,holes,extent,west,north,east,south) : undefined;
         let activity;
         if (site?.groundFloorUse && ['unknown','residential','commercial','mixed'].includes(attributes.use)
           && [undefined,'unknown'].includes(attributes.groundFloorUse)) activity={groundFloorUse:'retail'};
+        if (site?.storefrontCategory && !attributes.storefrontCategory && (activity?.groundFloorUse??attributes.groundFloorUse)==='retail') {
+          activity={...activity,storefrontCategory:site.storefrontCategory};
+        }
         if (site?.use && (attributes.use === 'unknown' || attributes.use === site.use)
           && [undefined,'unknown','public'].includes(attributes.groundFloorUse)) {
           activity={use:site.use,kind:'civic',...(site.venue && !attributes.venue ? {venue:site.venue} : {})};
@@ -190,7 +217,7 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
           ...(parentFeatureId!==undefined?{parentFeatureId}:{}),
           ...(parent?.gradeOutline?{gradeOutline:parent.gradeOutline}:{}),
           ...(featureId!==undefined?{featureId}:{})});
-        bytes+=48*n+512+(parentFeatureId?.length??0)*2+(lift===undefined?0:8);
+        bytes+=48*n+512+(parentFeatureId?.length??0)*2+(lift===undefined?0:8)+((attributes.storefrontCategory||activity?.storefrontCategory)?24:0);
       }
     }
   } catch {

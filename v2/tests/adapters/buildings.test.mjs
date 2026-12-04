@@ -29,6 +29,7 @@ import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs
 import { BuildingView } from '../../demo/render/building-view.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT } from '../../demo/render/facade-glazing.mjs';
 import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, windowCondition, windowConditionPhase } from '../../demo/render/window-condition.mjs';
+import { STOREFRONT_SLOT, storefrontSlot } from '../../demo/render/storefront-signs.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
@@ -81,7 +82,7 @@ const id={z:16,x:32768,y:32768};
 const rect=(w,n,e,s)=>[[w,n],[e,n],[e,s],[w,s]];
 const outer=rect(1024,1024,1100,1112), hole=rect(1040,1040,1055,1070).reverse();
 
-function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad=false,parts=[],zones=[],streetY=10}={}) {
+function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad=false,parts=[],zones=[],sites=[],streetY=10}={}) {
   const pbf=new Pbf();
   const layer=(name,features)=>pbf.writeMessage(3,(_,p)=>{
     p.writeStringField(1,name); p.writeVarintField(15,2); p.writeVarintField(5,4096);
@@ -118,8 +119,58 @@ function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad
   layer('building',[{id:42,geometry:bad?[9,0,0,10000002]:polygon(rings),type:3,props:properties},
     ...parts.map(({id,rings,props})=>({id,geometry:polygon(rings),type:3,props}))]);
   if(zones.length)layer('landuse',zones.map(({id,rings,use})=>({id,geometry:polygon(rings),type:3,props:{class:use}})));
+  if(sites.length)layer('poi_label',sites.map(({x,y,type},i)=>({id:i+1,geometry:[9,x*2,y*2],type:1,props:{type}})));
   return pbf.finish();
 }
+
+test('a storefront gets a contained activity and locale while conflicting points keep a generic sign',()=>{
+  const properties={type:'apartments',height:8,iso_3166_1:'FR'};
+  const bread={x:1033,y:1050,type:'Bakery'}, books={x:1090,y:1080,type:'Books'};
+  const yard={x:1047,y:1054,type:'Cafe'};
+  const decode=(sites,explicit={})=>decodeVectorSnapshot(encodeMvt([outer,hole],{
+    properties:{...properties,...explicit},sites,
+  }),id,metadata,true).buildings[0];
+  const shop=decode([bread,yard]);
+  assert.equal(shop.groundFloorUse,'retail');
+  assert.equal(shop.storefrontCategory,'bakery');
+  assert.equal(decode([yard]).storefrontCategory,undefined);
+  const mixed=decode([bread,books]);
+  assert.equal(mixed.groundFloorUse,'retail');
+  assert.equal(mixed.storefrontCategory,undefined);
+  const acrossBuckets=decodeVectorSnapshot(encodeMvt([rect(970,1004,1150,1150)],{
+    properties,sites:[bread,{x:978,y:1016,type:'Cafe'}],
+  }),id,metadata,true).buildings[0];
+  assert.equal(acrossBuckets.groundFloorUse,'retail');
+  assert.equal(acrossBuckets.storefrontCategory,undefined);
+  assert.equal(decode([books],{shop:'bakery'}).storefrontCategory,'bakery');
+  const ring=[[0,0,0],[12,0,0],[12,0,8],[0,0,8]];
+  const style=buildingVisualStyle(shop,shop.outer[0],[ring],0,0,8);
+  assert.equal(style.storefrontCategory,'bakery');
+  assert.equal(style.storefrontLocale,'fr');
+  assert.equal(buildingVisualStyle({...shop,countryCode:'JP'},shop.outer[0],[ring],0,0,8).storefrontLocale,'ja');
+  assert.equal(buildingVisualStyle({...shop,countryCode:undefined},shop.outer[0],[ring],0,0,8).storefrontLocale,'symbol');
+});
+
+test('storefront text uses the existing entrance fascia geometry and preserves the approach',()=>{
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const store={id:'shop-sign',sourceKey:'fixture',outer:[[0,0,0],[18,0,0],[18,0,8],[0,0,8]],holes:[],
+    baseY:.03,height:7.6,roofHeight:0,floors:2,kind:'commercial',groundFloorUse:'retail',
+    wallMaterial:'plaster',roofStyle:'flat',profile:'loire',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0,
+    shopFrontEdges:[1],storefrontLocale:'fr',storefrontCategory:'bakery'};
+  const stage=(b)=>view.stage(cell,{terrainSourceId:'fixture',buildings:[b]});
+  const bakery=stage(store), generic=stage({...store,storefrontCategory:undefined});
+  assert.equal(bakery.stats.storefrontSigns,1);
+  assert.equal(bakery.stats.triangles,generic.stats.triangles);
+  assert.deepEqual(bakery.geometry.getAttribute('position').array,generic.geometry.getAttribute('position').array);
+  assert.deepEqual(bakery.doors[0].collision,generic.doors[0].collision);
+  const grid=bakery.geometry.getAttribute('buildingGrid'), position=bakery.geometry.getAttribute('position');
+  const letters=Array.from({length:grid.count},(_,i)=>i).filter(i=>grid.getZ(i)<=-256*STOREFRONT_SLOT);
+  assert.equal(letters.length,4);
+  assert.ok(letters.every(i=>grid.getZ(i)===-256*storefrontSlot('fr','bakery')&&Math.abs(position.getZ(i))<.86));
+  view.remove(bakery);
+  view.remove(generic);
+});
 
 test('shared tile decodes a building footprint, courtyard and measured properties',()=>{
   const bytes=encodeMvt([outer,hole]), t=decodeVectorSnapshot(bytes,id,metadata,true);

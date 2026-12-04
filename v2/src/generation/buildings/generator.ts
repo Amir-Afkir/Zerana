@@ -16,12 +16,19 @@ import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
   buildingBytes, buildingSeed, isHighRise } from './model.js';
 import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
-  BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle } from './model.js';
+  BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle, StorefrontLocale } from './model.js';
 import { compactRoofAxis, pitchedRoofFrame } from './roof.js';
 import { minimumFacadeHeight } from './storeys.js';
 
 export { syntheticBuildingFootprints } from './synthetic.js';
 export { buildingPacketBytes, validateBuildingPacket } from './model.js';
+
+const storefrontLanguage:Readonly<Record<string,StorefrontLocale>> = {
+  FR:'fr', 'CA-QC':'fr', GB:'en', US:'en', IE:'en', AU:'en', NZ:'en',
+  ES:'es', AR:'es', CL:'es', MX:'es', CO:'es', PE:'es', UY:'es',
+  MA:'ar', DZ:'ar', TN:'ar', SA:'ar', EG:'ar', AE:'ar',
+  JP:'ja', PT:'pt', BR:'pt',
+};
 
 type PedestrianArea = readonly (readonly BuildingPoint[])[];
 
@@ -657,6 +664,9 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const roofColors=footprint.roofMaterial || workRoof || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
     ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;
   const wallColor=wallColors[seed%wallColors.length]!;
+  const storefront=lift===0&&groundFloorUse==='retail';
+  const country=footprint.countryCode??footprint.regionCode?.split('-')[0]??'';
+  const storefrontLocale=storefrontLanguage[footprint.regionCode??'']??storefrontLanguage[country]??'symbol';
   return {
     ...buildingRoof, floors,...(windowlessShaft?{windowlessShaft:true as const}:{}),
     kind:footprint.kind, use, typology, groundFloorUse, roofMaterial, wallMaterial, profile, heightAuthority,
@@ -670,6 +680,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     wallColor:neighborhood&&!footprint.wallMaterial&&!wallStructure ? blockColor(owner,neighborhood,seed,wallColor) : wallColor,
     roofColor:roofColors[(seed>>>8)%roofColors.length]!, trimColor:colors.trim,
     ...(footprint.venue ? {venue:footprint.venue} : {}),
+    ...(storefront ? {storefrontLocale,...(footprint.storefrontCategory ? {storefrontCategory:footprint.storefrontCategory} : {})} : {}),
   } as const;
 }
 

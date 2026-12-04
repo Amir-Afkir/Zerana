@@ -74,12 +74,18 @@ const venues = new Map([
   ...['townhall','town_hall','city_hall','hotel_de_ville','mairie'].map(k => [k,'town-hall']),
   ...['hospital','hopital','centre_hospitalier'].map(k => [k,'hospital']),
 ]);
-const retailLabels = new Set(['restaurant','bakery','bar','cafe','supermarket','hairdresser','clothes','florist','butcher','convenience','bookshop','fast_food','grocery']);
+const retailLabels = new Map([
+  ['restaurant','dining'],['fast_food','dining'],['bar','cafe'],['cafe','cafe'],
+  ['bakery','bakery'],['pastry','bakery'],['supermarket','grocer'],['convenience','grocer'],
+  ['butcher','grocer'],['grocery','grocer'],['greengrocer','grocer'],['hairdresser','salon'],
+  ['clothes','apparel'],['florist','flowers'],['bookshop','books'],['books','books'],
+]);
 
 export function buildingSite(type) {
   const label = key(type), venue = venues.get(label);
   if (venue) return { use:venue === 'hospital' ? 'healthcare' : 'civic', venue };
-  if (retailLabels.has(label)) return { groundFloorUse:'retail' };
+  const storefrontCategory=retailLabels.get(label);
+  if (storefrontCategory) return { groundFloorUse:'retail', storefrontCategory };
   if (siteLabels.has(label)) return { use:types.get(label).use };
 }
 
@@ -134,6 +140,8 @@ export function normalizeBuildingProperties(properties = {}) {
   const groundFloorUse = firstMatch(groundFloors,properties.ground_floor_use,
     properties['building:ground_floor:use'],properties['building:use:ground'],properties['ground_floor:use']) ??
     (mappedRetail ? 'retail' : undefined);
+  const storefrontCategory=groundFloorUse==='retail' || groundFloorUse===undefined&&typology==='shop'
+    ? firstMatch(retailLabels,properties.shop,properties.amenity,properties.building,properties.type) : undefined;
   const facadeMaterial = properties.facade_material ?? properties.materiaux_des_murs ?? properties.MAT_MURS;
   const roofCover = properties.roof_material ?? properties.materiaux_de_la_toiture ?? properties.MAT_TOITS;
   const wallMaterial = firstMatch(wallMaterials,facadeMaterial,properties.wall_material,properties['building:material']) ??
@@ -153,6 +161,7 @@ export function normalizeBuildingProperties(properties = {}) {
     ...(minHeightMeters ? {minHeightMeters} : {}),
     ...(venue && use === venueUse ? {venue} : {}),
     ...(groundFloorUse === undefined ? {} : {groundFloorUse}),
+    ...(storefrontCategory === undefined ? {} : {storefrontCategory}),
     ...(wallMaterial === undefined ? {} : {wallMaterial}),
     ...(roofMaterial === undefined ? {} : {roofMaterial}),
     ...(roofHint === undefined ? {} : {roofHint}),

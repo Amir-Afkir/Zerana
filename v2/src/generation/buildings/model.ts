@@ -14,6 +14,10 @@ export type BuildingUse = 'residential' | 'commercial' | 'industrial' | 'religio
 export type BuildingTypology = 'house' | 'terraced' | 'apartment' | 'shop' | 'office' | 'hotel' | 'warehouse' |
   'workshop' | 'institutional' | 'place-of-worship' | 'station' | 'recreation-hall' | 'farm-building' | 'garage' | 'shed' | 'unknown';
 export type GroundFloorUse = 'residential' | 'retail' | 'office' | 'lobby' | 'loading' | 'public' | 'service' | 'unknown';
+export const storefrontCategories = ['general','dining','cafe','bakery','grocer','apparel','books','flowers','salon'] as const;
+export type StorefrontCategory = typeof storefrontCategories[number];
+export const storefrontLocales = ['symbol','fr','en','es','ar','ja','pt'] as const;
+export type StorefrontLocale = typeof storefrontLocales[number];
 export type BuildingWallMaterial = 'stone' | 'plaster' | 'brick' | 'concrete' | 'wood' | 'metal' | 'glass';
 export type BuildingRoofMaterial = 'tile' | 'slate' | 'metal' | 'concrete' | 'gravel';
 export type RoofStyle = 'gable' | 'hip' | 'flat' | 'terrace' | 'shed' | 'pyramid' | 'mansard';
@@ -41,6 +45,7 @@ export interface BuildingSemantics {
   readonly typology?: BuildingTypology;
   readonly use?: BuildingUse;
   readonly groundFloorUse?: GroundFloorUse;
+  readonly storefrontCategory?: StorefrontCategory;
   readonly wallMaterial?: BuildingWallMaterial;
   readonly roofMaterial?: BuildingRoofMaterial;
   readonly constructionYear?: number;
@@ -110,6 +115,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly garageAccess?: { readonly edge: number; readonly fraction: number };
   readonly wallMaterialAuthority?: 'tagged' | 'estimated';
   readonly roofMaterialAuthority?: 'tagged' | 'estimated';
+  readonly storefrontLocale?: StorefrontLocale;
   readonly heightAuthority: 'mapped' | 'levels' | 'estimated';
 }
 
@@ -132,6 +138,7 @@ export function buildingSeed(value: string): number {
 
 export function buildingBytes(b: GeneratedBuilding): number {
   return 512 + (b.constructionYear===undefined?0:8) + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
+    (b.storefrontCategory===undefined?0:24) + (b.storefrontLocale===undefined?0:16) +
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
     (b.garageAccess ? 32 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
@@ -193,6 +200,8 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
         b.partyWallEdges?.includes(b.garageAccess.edge)||!Number.isFinite(b.garageAccess.fraction)||
         b.garageAccess.fraction<=0||b.garageAccess.fraction>=1))||
       (b.venue!==undefined&&!['town-hall','hospital'].includes(b.venue))||
+      (b.storefrontCategory!==undefined&&(lifted||b.groundFloorUse!=='retail'||!storefrontCategories.includes(b.storefrontCategory)))||
+      (b.storefrontLocale!==undefined&&(lifted||b.groundFloorUse!=='retail'||!storefrontLocales.includes(b.storefrontLocale)))||
       (b.parentFeatureId!==undefined&&(typeof b.parentFeatureId!=='string'||!/^\d{1,20}$/.test(b.parentFeatureId)))||
       (lifted&&(!Number.isFinite(offset)||offset<=0||b.foundationFloors!==undefined||
         b.garageAccess!==undefined||b.shopFrontEdges!==undefined))||

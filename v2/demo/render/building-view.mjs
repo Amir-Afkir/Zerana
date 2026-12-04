@@ -11,6 +11,7 @@ import { districtGarden } from './district-frontage.mjs';
 import { facadeWeathering } from './facade-weathering.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT, houseWindowFunctions, houseWindowSurface, houseWindowShadow } from './facade-glazing.mjs';
 import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, PLAIN_WINDOW_SLOT, windowCondition, windowConditionPhase, windowConditionFunctions } from './window-condition.mjs';
+import { STOREFRONT_ASPECT, STOREFRONT_SLOT, createStorefrontAtlas, storefrontSignFunctions, storefrontSlot } from './storefront-signs.mjs';
 
 const MAX_DETAILED_BAYS = 120;
 const MAX_SOFFIT_LEVEL_BAYS = 24;
@@ -581,6 +582,14 @@ function groundFloorUse(building) {
   return building.groundFloorUse ?? (building.kind === 'commercial' ? 'retail' : 'unknown');
 }
 
+function storefrontUv(data, edge, left, right, low, top, slot) {
+  const height=top-low;
+  if(slot===undefined||height<.075||right-left<.62)return undefined;
+  const width=Math.min(right-left,height*STOREFRONT_ASPECT);
+  data.storefrontSigns=(data.storefrontSigns??0)+1;
+  return {edge,left:(left+right-width)*.5,low,width,height,slot};
+}
+
 function entranceBay(edge, bays, palette, building, style) {
   if (edge.entryFraction !== undefined) return Math.min(bays-1,Math.floor(edge.entryFraction*bays));
   if (edge.garageBay !== undefined) return edge.garageBay < bays/2 ? bays-1 : 0;
@@ -688,13 +697,18 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     }
     if (shop) {
       const signTop = Math.min(high - .1,top + .38);
-      if(palette.seed%3===0 && signTop-building.baseY>2.55){
+      const awning=palette.seed%3===0 && signTop-building.baseY>2.55;
+      const lettering=entrance?palette.storefrontSign:undefined;
+      if(awning){
         const x0=start+.02,x1=end-.02, lip=signTop-.26;
         data.polygon([wallPoint(edge,x0,lip,.85),wallPoint(edge,x0,signTop,.04),
           wallPoint(edge,x1,signTop,.04),wallPoint(edge,x1,lip,.85)],palette.accent);
-        wall(data,edge,x0,x1,lip-.09,lip,palette.accent,.85);
+        wall(data,edge,x0,x1,lip-.09,lip,palette.accent,.85,FINISH.smooth,
+          storefrontUv(data,edge,x0,x1,lip-.09,lip,lettering));
       }
-      wall(data,edge,start + .055,end - .055,top + .025,signTop,palette.accent,.055);
+      const leftPanel=start+.055,rightPanel=end-.055,lowPanel=top+.025;
+      wall(data,edge,leftPanel,rightPanel,lowPanel,signTop,palette.accent,.055,FINISH.smooth,
+        storefrontUv(data,edge,leftPanel,rightPanel,lowPanel,signTop-.04,awning?undefined:lettering));
       wall(data,edge,start + .055,end - .055,signTop - .04,signTop,palette.trim,.061);
     }
     if (publicDoor && !shop && style.entrance) {
@@ -1115,6 +1129,8 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
         ['stone','plaster','brick'].includes(building.wallMaterial) ? fadedColor(0xe4d9c2,.88):null,
       windowJoinery:{traditional:traditionalWindow,color:fadedColor(traditionalWindow
         ? [0xd6cdb9,0xc8d1c6,0xc4c3b9][seed%3] : [0xcdd1ca,0xd5d4cb,0x646862][seed%3])},
+      storefrontSign:!showUses&&!raised&&groundFloorUse(building)==='retail'
+        ? storefrontSlot(building.storefrontLocale,building.storefrontCategory) : undefined,
       swingShutters: !showUses && !highRise && building.kind==='residential' && (composition?.shutters ?? seed%3!==0) && !['modern','japanese','maghreb','makkah'].includes(building.profile)
         ? fadedColor([0x74867a,0x688090,0x80584c,0xb3ac97][(seed>>>4)%4]) : null,
     };
@@ -1177,6 +1193,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
   return { geometry, stairs, renderedBuildings, doors:data.doors ?? [], approaches:data.approaches,gardenWalls,gardenSolids,soffits,
     stats: { buildingCount: renderedBuildings.length, detailedBays, facadeModules: data.facadeModules,hasShutters:!!data.hasShutters,
       houseWindows:data.houseWindows??0,
+      storefrontSigns:data.storefrontSigns??0,
       triangles: data.indices.length / 3 + (stairs?.attributes.position.count ?? 0) / 3, bytes } };
 }
 
@@ -1257,18 +1274,19 @@ function stairMaterial(wood) {
   return material;
 }
 
-function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, wood, houseGlazing) {
+function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, wood, houseGlazing, shopSigns) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 });
   if (!detailTexture) return material;
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v19/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v20/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}/${!!shopSigns}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
     if (facadeAtlas) Object.assign(shader.uniforms, facadeAtlas);
     if (wood) Object.assign(shader.uniforms,wood);
+    if (shopSigns) Object.assign(shader.uniforms,shopSigns);
     shader.uniforms.zeranaBuildingGrain = { value: detailTexture };
     shader.vertexShader = /* glsl */`
       attribute vec2 buildingMetricUv;
@@ -1310,6 +1328,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       ` : ''}
       uniform sampler2D zeranaBuildingGrain;
       ${windowConditionFunctions}
+      ${shopSigns ? storefrontSignFunctions : ''}
       varying vec2 vBuildingMetricUv;
       varying float vBuildingFinish;
       varying vec3 vBuildingGrid;
@@ -1325,7 +1344,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       float viewDistance=length(vViewPosition);
       float closeDetail = 1.0 - smoothstep(18.0, 75.0, viewDistance);
       float encodedSlot=vBuildingGrid.z<0.?floor(-256.*vBuildingGrid.z+.5)/256.:0.;
-      float facadeSlot=floor(mod(encodedSlot,${DAMAGE_SLOT_STRIDE}.));
+      float facadeSlot=encodedSlot<${STOREFRONT_SLOT}.?floor(mod(encodedSlot,${DAMAGE_SLOT_STRIDE}.)):0.;
       ${interiors ? `
       bool interiorWall = !gl_FrontFacing && vBuildingGroundHeights.y<99. && vBuildingGroundHeights.y>.015 &&
         (finish==0. || finish==1. || finish==2. || finish==6. || finish==10. || cutStone);
@@ -1430,7 +1449,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         diffuseColor.rgb *= 1.0 + closeDetail * contrast ${scans ? '* (1. - scanWeight)' : ''};
       }
       vec2 gridAA=clamp(fwidth(vBuildingGrid.xy),vec2(.001),vec2(.25));
-      float damage=encodedSlot>=${DAMAGE_SLOT_STRIDE}. ? encodedSlot-facadeSlot : 0.;
+      float damage=encodedSlot>=${DAMAGE_SLOT_STRIDE}.&&encodedSlot<${STOREFRONT_SLOT}. ? encodedSlot-facadeSlot : 0.;
       float damageCoverage=glazing;
       vec2 damageUv=vBuildingGrid.xy, damageAA=gridAA;
       if(vBuildingGrid.z>0.){
@@ -1501,6 +1520,12 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         glazing*=1.-wear.y*.97;
         materialRoughness=mix(materialRoughness,.88,wear.y);
       }
+      ${shopSigns ? `if(encodedSlot>=${STOREFRONT_SLOT}.&&gl_FrontFacing&&viewDistance<46.){
+        float ink=zeranaStorefrontInk(encodedSlot,vBuildingGrid.xy,gridAA,meters)*(1.-smoothstep(24.,46.,viewDistance));
+        vec3 lettering=dot(diffuseColor.rgb,vec3(.2126,.7152,.0722))>.37?vec3(.062,.075,.069):vec3(.81,.76,.62);
+        diffuseColor.rgb=mix(diffuseColor.rgb,lettering,ink);
+        materialRoughness=mix(materialRoughness,.84,ink);
+      }` : ''}
     `).replace('#include <aomap_fragment>',`
       #include <aomap_fragment>
       reflectedLight.indirectDiffuse *= 1. - .47 * contact;
@@ -1544,6 +1569,7 @@ export class BuildingView {
     this.showUses = showUses ?? (params.get('building-colors') === 'use');
     this.useModules = !this.showUses && (useModules ?? (params.get('facades') !== '0'));
     this.interactiveDoors = interactiveDoors;
+    this.shopSigns = this.showUses ? undefined : { zeranaStorefrontSigns:{ value:null } };
   }
 
   loadFacadeAtlas() {
@@ -1589,6 +1615,8 @@ export class BuildingView {
     this.interiorWood=null;
     this.houseShadow?.dispose();
     this.houseShadow=null;
+    this.shopSigns?.zeranaStorefrontSigns.value?.dispose();
+    if(this.shopSigns)this.shopSigns.zeranaStorefrontSigns.value=null;
   }
 
   stage(cell, packet) {
@@ -1599,8 +1627,10 @@ export class BuildingView {
     const { geometry, stairs, renderedBuildings, doors, approaches, gardenWalls, gardenSolids, soffits, stats } = result;
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
     const wood = !this.showUses&&(stats.hasShutters||doors.some(door=>door.storeys>0))?this.loadInteriorWood():undefined;
+    if(stats.storefrontSigns&&this.view.renderer&&this.shopSigns&&!this.shopSigns.zeranaStorefrontSigns.value&&typeof document!=='undefined')
+      this.shopSigns.zeranaStorefrontSigns.value=createStorefrontAtlas();
     const material = buildingMaterial(this.view.surfaceDetail,
-      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length,wood,!!stats.houseWindows);
+      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length,wood,!!stats.houseWindows,this.shopSigns);
     if (doors.length) material.side = THREE.DoubleSide;
     const stairFinish=stairs ? stairMaterial(wood) : null;
     const resources=stairs ? [geometry,material,stairs,stairFinish] : [geometry,material];
