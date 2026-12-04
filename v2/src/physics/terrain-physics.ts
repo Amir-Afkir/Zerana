@@ -7,8 +7,9 @@ import { frameTransform, transformPoint, transformDirection } from '../geo/float
 import type { LocalFrameTransform } from '../geo/floating-origin.js';
 import { vector } from '../geo/linear.js';
 import type { Vec3 } from '../geo/linear.js';
-import { add, sub, scale, dot, cross, length, unit, bounds, segmentTriangle, rayTriangle, TriangleIndex } from './geometry.js';
-import type { Triangle } from './geometry.js';
+import { add, sub, scale, dot, cross, length, unit, bounds, contactSegmentTriangle, prepareContactSegment,
+  prepareContactTriangle, rayTriangle, TriangleIndex } from './geometry.js';
+import type { Box, Triangle } from './geometry.js';
 
 export const COLLISION = Object.freeze({skinMeters:.015, toleranceMeters:1e-6, maxSweepIterations:32,
   maxSlides:5, maxTriangles:131072, maxQueryTriangles:4096, maxMotionMeters:100,
@@ -41,6 +42,13 @@ function endpoints(c: Capsule): readonly [Vec3,Vec3] {
     throw new RangeError('Invalid metric capsule');
   return [add(c.foot,scale(c.up,c.radius)),add(c.foot,scale(c.up,c.height-c.radius))];
 }
+function boxDistanceSquared(a: Box,b: Box): number {
+  const x=Math.max(0,a.min[0]-b.max[0],b.min[0]-a.max[0]);
+  const y=Math.max(0,a.min[1]-b.max[1],b.min[1]-a.max[1]);
+  const z=Math.max(0,a.min[2]-b.max[2],b.min[2]-a.max[2]);
+  return x*x+y*y+z*z;
+}
+const triangleBox=({a,b,c}: Triangle): Box=>bounds([a,b,c]);
 /** Static triangle colliders copied from a committed terrain snapshot.
  * Positions remain cell-local; rebasing replaces query transforms, never the BVHs.
  * This is kinematic capsule/sphere collision, not a general rigid-body simulator.
@@ -226,13 +234,23 @@ export class TerrainPhysics implements PhysicsWorld {
   }
   private sweep(capsule: Capsule,delta: Vec3): {fraction:number;normal:Vec3|null;limited:boolean}{
     const [start,end]=endpoints(capsule),radius=capsule.radius+COLLISION.skinMeters;
+    const travel=length(delta);
     const triangles=this.candidates([start,end,add(start,delta),add(end,delta)],radius+COLLISION.toleranceMeters);
+    const boxes=triangles.map(triangleBox);
+    const prepared: (ReturnType<typeof prepareContactTriangle>|undefined)[]=new Array(triangles.length);
     let fraction=0;
     for(let iteration=0;iteration<COLLISION.maxSweepIterations;iteration++){
       let advance=1-fraction;
       const offset=scale(delta,fraction);
-      for(const t of triangles){
-        const contact=segmentTriangle(add(start,offset),add(end,offset),t);
+      const segment=prepareContactSegment(add(start,offset),add(end,offset));
+      const axisBox=bounds([segment.p,segment.q]);
+      for(let i=0;i<triangles.length;i++){
+        // The boxes underestimate the gap, and contact cannot close faster
+        // than the capsule moves. Such a face cannot shorten this advance.
+        const reach=radius+COLLISION.toleranceMeters+travel*advance;
+        if(boxDistanceSquared(axisBox,boxes[i]!)>reach*reach) continue;
+        const t=prepared[i]??=prepareContactTriangle(triangles[i]!);
+        const contact=contactSegmentTriangle(segment,t);
         const closing=-dot(contact.normal,delta);
         // A separating supporting plane cannot be crossed by this straight sweep.
         if(closing<=1e-12) continue;
@@ -254,9 +272,14 @@ export class TerrainPhysics implements PhysicsWorld {
     // Small numerical overlap recovery only. Deeply invalid spawns fail closed.
     for(let i=0;i<8;i++){
       const [a,b]=endpoints({...capsule,foot:position});
+      const segment=prepareContactSegment(a,b);
+      const axisBox=bounds([a,b]),radius=capsule.radius+COLLISION.skinMeters;
+      const reach=radius+COLLISION.toleranceMeters;
       let depth=0,normal: Vec3=[0,1,0];
-      for(const t of this.candidates([a,b],capsule.radius+COLLISION.skinMeters)){
-        const hit=segmentTriangle(a,b,t),penetration=capsule.radius+COLLISION.skinMeters-hit.distance;
+      for(const t of this.candidates([a,b],radius)){
+        if(boxDistanceSquared(axisBox,triangleBox(t))>reach*reach) continue;
+        const hit=contactSegmentTriangle(segment,prepareContactTriangle(t));
+        const penetration=radius-hit.distance;
         if(penetration>depth){depth=penetration;normal=hit.normal;}
       }
       if(depth<=COLLISION.toleranceMeters) break;

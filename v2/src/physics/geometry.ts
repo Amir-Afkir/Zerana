@@ -6,7 +6,7 @@ export const sub = (a: Vec3, b: Vec3): Vec3 => [a[0]-b[0], a[1]-b[1], a[2]-b[2]]
 export const scale = (a: Vec3, s: number): Vec3 => [a[0]*s, a[1]*s, a[2]*s];
 export const dot = (a: Vec3, b: Vec3): number => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 export const cross = (a: Vec3, b: Vec3): Vec3 => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
-export const length = (v: Vec3): number => Math.hypot(...v);
+export const length = (v: Vec3): number => Math.hypot(v[0],v[1],v[2]);
 export function unit(v: Vec3): Vec3 {
   const n=length(v);
   if (!Number.isFinite(n) || n<1e-12) throw new RangeError('Invalid direction');
@@ -33,7 +33,10 @@ function overlapsPacked(box: Box, boxes: Float32Array, offset: number): boolean 
     boxes[offset+2]!>box.max[2]||boxes[offset+5]!<box.min[2]);
 }
 export function closestPoint(p: Vec3,t: Triangle): Vec3 {
-  const {a,b,c}=t, ab=sub(b,a), ac=sub(c,a), ap=sub(p,a);
+  return closestPointWithEdges(p,t,sub(t.b,t.a),sub(t.c,t.a));
+}
+function closestPointWithEdges(p: Vec3,t: Triangle,ab: Vec3,ac: Vec3): Vec3 {
+  const {a,b,c}=t, ap=sub(p,a);
   const d1=dot(ab,ap), d2=dot(ac,ap);
   if(d1<=0 && d2<=0) return a;
   const bp=sub(p,b),d3=dot(ab,bp),d4=dot(ac,bp);
@@ -49,10 +52,11 @@ export function closestPoint(p: Vec3,t: Triangle): Vec3 {
   const inv=1/(va+vb+vc);
   return add(a,add(scale(ab,vb*inv),scale(ac,vc*inv)));
 }
-function segmentPair(p: Vec3,q: Vec3,a: Vec3,b: Vec3): readonly [Vec3,Vec3] {
-  const d1=sub(q,p),d2=sub(b,a),r=sub(p,a),aa=dot(d1,d1),ee=dot(d2,d2),f=dot(d2,r);
+function segmentPairDifference(segment: ReturnType<typeof prepareContactSegment>,a: Vec3,d2: Vec3,ee: number): Vec3 {
+  const {p,axis:d1,axisSquared:aa}=segment;
+  const r=sub(p,a),f=dot(d2,r);
   let s=0,t=0;
-  if(aa<=1e-24 && ee<=1e-24) return [p,a];
+  if(aa<=1e-24 && ee<=1e-24) return r;
   if(aa<=1e-24) t=clamp(f/ee);
   else {
     const c=dot(d1,r);
@@ -64,39 +68,69 @@ function segmentPair(p: Vec3,q: Vec3,a: Vec3,b: Vec3): readonly [Vec3,Vec3] {
       if(t<0){t=0;s=clamp(-c/aa);} else if(t>1){t=1;s=clamp((bb-c)/aa);}
     }
   }
-  return [add(p,scale(d1,s)),add(a,scale(d2,t))];
+  return sub(add(p,scale(d1,s)),add(a,scale(d2,t)));
 }
 /** Double-sided Möller–Trumbore; t is in metres for a unit ray direction. */
 export function rayTriangle(origin: Vec3,direction: Vec3,t: Triangle, edgeToleranceMeters=0): number | null {
-  const e1=sub(t.b,t.a),e2=sub(t.c,t.a),h=cross(direction,e2),det=dot(e1,h);
-  if(Math.abs(det)<1e-12*length(e1)*length(e2)) return null;
+  const e1=sub(t.b,t.a),e2=sub(t.c,t.a);
+  return rayTriangleWithEdges(origin,direction,t,e1,e2,1e-12*length(e1)*length(e2),edgeToleranceMeters);
+}
+function rayTriangleWithEdges(origin: Vec3,direction: Vec3,t: Triangle,e1: Vec3,e2: Vec3,
+  parallelTolerance: number,edgeToleranceMeters: number): number | null {
+  const h=cross(direction,e2),det=dot(e1,h);
+  if(Math.abs(det)<parallelTolerance) return null;
   const s=sub(origin,t.a),u=dot(s,h)/det;
-  const area=length(cross(e1,e2));
-  const uTolerance=1e-12+edgeToleranceMeters*length(e2)/area;
+  const padded=edgeToleranceMeters!==0;
+  const area=padded ? length(cross(e1,e2)) : 1;
+  const uTolerance=padded ? 1e-12+edgeToleranceMeters*length(e2)/area : 1e-12;
   if(u < -uTolerance) return null;
   const q=cross(s,e1),v=dot(direction,q)/det;
-  const vTolerance=1e-12+edgeToleranceMeters*length(e1)/area;
-  const wTolerance=1e-12+edgeToleranceMeters*length(sub(t.c,t.b))/area;
-  if(v < -vTolerance || 1-u-v < -wTolerance) return null;
+  const vTolerance=padded ? 1e-12+edgeToleranceMeters*length(e1)/area : 1e-12;
+  if(v < -vTolerance) return null;
+  const wTolerance=padded ? 1e-12+edgeToleranceMeters*length(sub(t.c,t.b))/area : 1e-12;
+  if(1-u-v < -wTolerance) return null;
   const distance=dot(e2,q)/det;
   return distance>=-1e-9 ? Math.max(0,distance) : null;
 }
 /** Closest segment/triangle pair, including a segment crossing the triangle face. */
 export function segmentTriangle(p: Vec3,q: Vec3,t: Triangle): {distance: number; normal: Vec3} {
+  return contactSegmentTriangle(prepareContactSegment(p,q),prepareContactTriangle(t));
+}
+
+export function prepareContactSegment(p: Vec3,q: Vec3) {
   const axis=sub(q,p),axisLength=length(axis);
-  let best=Infinity,normal: Vec3=[0,1,0];
-  const face=unit(cross(sub(t.b,t.a),sub(t.c,t.a)));
-  const choose=(a: Vec3,b: Vec3): void=>{
-    const d=sub(a,b),n=length(d);
-    if(n<best){best=n;normal=n>1e-12 ? scale(d,1/n) : scale(face,dot(sub(scale(add(p,q),.5),t.a),face)<0 ? -1 : 1);}
-  };
-  if(axisLength>1e-12){
-    const hit=rayTriangle(p,scale(axis,1/axisLength),t);
-    if(hit!==null && hit<=axisLength){const a=add(p,scale(axis,hit/axisLength));choose(a,a);}
+  return {p,q,axis,axisLength,axisSquared:dot(axis,axis),
+    direction:axisLength>1e-12 ? scale(axis,1/axisLength) : null};
+}
+
+export function prepareContactTriangle(t: Triangle) {
+  const ab=sub(t.b,t.a),ac=sub(t.c,t.a),bc=sub(t.c,t.b),ca=sub(t.a,t.c);
+  return {t,ab,ac,bc,ca,abSquared:dot(ab,ab),bcSquared:dot(bc,bc),caSquared:dot(ca,ca),
+    face:unit(cross(ab,ac)),parallelTolerance:1e-12*length(ab)*length(ac)};
+}
+
+export function contactSegmentTriangle(segment: ReturnType<typeof prepareContactSegment>,
+  triangle: ReturnType<typeof prepareContactTriangle>): {distance: number; normal: Vec3} {
+  const {p,q,axisLength,direction}=segment;
+  const {t,ab,ac,bc,ca,face,parallelTolerance}=triangle;
+  const faceNormal=()=>scale(face,dot(sub(scale(add(p,q),.5),t.a),face)<0 ? -1 : 1);
+  if(direction){
+    const hit=rayTriangleWithEdges(p,direction,t,ab,ac,parallelTolerance,0);
+    if(hit!==null && hit<=axisLength)return {distance:0,normal:faceNormal()};
   }
-  choose(p,closestPoint(p,t));choose(q,closestPoint(q,t));
-  for(const [a,b] of [[t.a,t.b],[t.b,t.c],[t.c,t.a]] as const) choose(...segmentPair(p,q,a,b));
-  return {distance:best,normal};
+
+  let difference: Vec3 | null=null;
+  let best=Infinity;
+  const choose=(d: Vec3): void=>{
+    const n=length(d);
+    if(n<best){best=n;difference=d;}
+  };
+  choose(sub(p,closestPointWithEdges(p,t,ab,ac)));
+  choose(sub(q,closestPointWithEdges(q,t,ab,ac)));
+  choose(segmentPairDifference(segment,t.a,ab,triangle.abSquared));
+  choose(segmentPairDifference(segment,t.b,bc,triangle.bcSquared));
+  choose(segmentPairDifference(segment,t.c,ca,triangle.caSquared));
+  return {distance:best,normal:difference===null ? [0,1,0] : best>1e-12 ? scale(difference,1/best) : faceNormal()};
 }
 
 interface IndexedTriangle extends Triangle { readonly sourceIndex: number; }

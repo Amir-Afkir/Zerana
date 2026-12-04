@@ -88,6 +88,14 @@ Le générateur limite la recherche de voisins à la portée maximale d’un bâ
 
 Un essai local sur 150 cellules a rejoué les empreintes des tuiles réellement reçues, avec un relief de test fixe. Les paquets de bâtiments sont identiques avant et après à Manhattan, Tokyo, Paris et Semoy. Sur les six secteurs, la durée médiane des lots de génération diminue de 51 à 60 %. Cette mesure porte sur le calcul des bâtiments du décor proche.
 
+## Coût des collisions pendant la marche
+
+Le profil du parcours de Tokyo sur `78c079b` concentre le coût des trames longues dans les calculs de contact entre la capsule du joueur et les triangles, notamment pendant le franchissement des marches. Le solveur réutilise maintenant les arêtes d’une face et la direction de la capsule tant que le calcul les conserve. La distance entre leurs volumes englobants fournit une borne inférieure. Une face dont cette borne dépasse la portée possible du déplacement courant ne peut pas raccourcir l’avance calculée. Les rayons qui vérifient l’appui du joueur gardent leur tolérance aux arêtes communes.
+
+Le banc de comparaison retrouve les mêmes résultats sur 23 995 calculs de géométrie valides, cinq entrées dégénérées rejetées et 1 200 déplacements. Sur un maillage dense de rue et de trottoir avec un mur, la durée médiane d’un lot de 240 déplacements passe de 485 à 170 ms. Cette mesure isole le solveur de collision.
+
+Au même départ à Tokyo, deux marches instrumentées de 18 s ont affiché 25 cellules et gardé le joueur au sol. Dans cet essai, le p95 passe de 50 à 33,3 ms, le p99 de 250 à 66,7 ms et la trame la plus longue de 400 à 100 ms. La distance parcourue passe de 52 à 67 m. Les 40 cellules communes produisent les mêmes données de bâtiments.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

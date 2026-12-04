@@ -6,7 +6,7 @@ import { createGeoAnchor } from '../dist/geo/enu.js';
 import { ecefToGeodetic } from '../dist/geo/ecef.js';
 import { ecefToThreeLocal, threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { frameTransform, transformPoint } from '../dist/geo/floating-origin.js';
-import { closestPoint, segmentTriangle, TriangleIndex } from '../dist/physics/geometry.js';
+import { closestPoint, rayTriangle, segmentTriangle, TriangleIndex } from '../dist/physics/geometry.js';
 import { TerrainPhysics, COLLISION } from '../dist/physics/terrain-physics.js';
 import { MetricPlayer, PLAYER } from '../dist/runtime/metric-player.js';
 import { FixedClock } from '../dist/runtime/fixed-clock.js';
@@ -41,6 +41,12 @@ test('capsule axis through face and degenerate sphere axis',()=>{
   assert.equal(segmentTriangle([0,2,-5],[0,-2,-5],floorTriangle).distance,0);
   assert.equal(segmentTriangle([0,2,-5],[0,2,-5],floorTriangle).distance,2);
   assert.deepEqual(segmentTriangle([0,2,-5],[0,3,-5],floorTriangle).normal,[0,1,0]);
+});
+test('support rays tolerate a shared edge gap without widening capsule contacts',()=>{
+  const origin=[0,2,1e-5], direction=[0,-1,0];
+  assert.equal(rayTriangle(origin,direction,floorTriangle),null);
+  assert.equal(rayTriangle(origin,direction,floorTriangle,2e-5),2);
+  assert.ok(segmentTriangle(origin,[0,-2,1e-5],floorTriangle).distance>0);
 });
 test('BVH rejects malformed, non-finite and degenerate geometry',()=>{
   assert.throws(()=>new TriangleIndex(new Float32Array([NaN,0,0]),new Uint16Array([0,0,0])));
