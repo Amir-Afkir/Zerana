@@ -96,14 +96,31 @@ export const scanNormal = /* glsl */`
   }
 `;
 
-export const sampleScan = /* glsl */`
-  vec2 scanDx=dFdx(scanUv), scanDy=dFdy(scanUv);
+function sampleSurface({ground=false}={}) {
+  return /* glsl */`
+  vec2 scanDx=${ground?'dFdx(projected)/scanPeriod':'dFdx(scanUv)'}, scanDy=${ground?'dFdy(projected)/scanPeriod':'dFdy(scanUv)'};
   vec3 scanSurface=vec3(.5,.5,.9);
   float scanWeight=streetScansReady * (scanLayer==${SCAN.concrete}. ? .52 : 1.) * float(scanLayer>=0.) * (1.0-smoothstep(40.,115.,length(vViewPosition)));
+  ${ground?'scanWeight*=mix(coverInfluence,1.,coverBlend.z)*(bareBank ? .65*coverMoisture : 1.);':''}
   if(scanWeight>0.){
     vec3 coord=vec3(scanUv,scanLayer);
     vec3 albedo=textureGrad(streetColor,coord,scanDx,scanDy).rgb;
-    diffuseColor.rgb *= mix(vec3(1.),albedo*2.05,scanWeight);
     scanSurface=textureGrad(streetNormalRough,coord,scanDx,scanDy).rgb;
+    ${ground?/* glsl */`
+      float adjacentWeight=coverBlend.y*coverBlend.z;
+      if(adjacentWeight>0.){
+        vec2 second=zeranaCoverScan(coverBlend.x);
+        if(second.x!=scanLayer||second.y!=scanPeriod){
+          vec3 adjacent=vec3(projected/second.y,second.x);
+          vec2 dx=scanDx*(scanPeriod/second.y),dy=scanDy*(scanPeriod/second.y);
+          albedo=mix(albedo,textureGrad(streetColor,adjacent,dx,dy).rgb,adjacentWeight);
+          scanSurface=mix(scanSurface,textureGrad(streetNormalRough,adjacent,dx,dy).rgb,adjacentWeight);
+        }
+      }
+    `:''}
+    diffuseColor.rgb *= mix(vec3(1.),albedo*2.05,scanWeight);
   }
 `;
+}
+export const sampleScan = sampleSurface();
+export const sampleGroundScan = sampleSurface({ground:true});

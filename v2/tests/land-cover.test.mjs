@@ -109,7 +109,7 @@ test('sand near a mapped bank gets a damp finish across a cell boundary',()=>{
   assert.ok(wet[0]<transition[0]&&transition[0]<dry[0]);
 });
 
-test('a riverbank moistens soft ground on a shared edge without changing its material or paving',()=>{
+test('natural banks moisten soft ground across a shared edge while preserving paving and material IDs',()=>{
   const bank=cellId(21,2**20,2**20),n=2**bank.level;
   const river={key:'river',kind:'FLOWING_WATER',rings:[worldRing(bank,4200,0,2000,4096)],level:0,
     core:[(bank.x-1)/n,(bank.y-1)/n,(bank.x+2)/n,(bank.y+2)/n]};
@@ -122,9 +122,20 @@ test('a riverbank moistens soft ground on a shared edge without changing its mat
   assert.deepEqual(wet.materialIds,dry.materialIds);
   assert.deepEqual(pixel(wet,62,47),pixel(dry,62,47));
   assert.deepEqual(pixel(wet,34,11),pixel(dry,34,11));
-  assert.deepEqual(pond.rgba,dry.rgba);
+  assert.deepEqual(pond.materialIds,dry.materialIds);
+  assert.deepEqual(pixel(pond,62,47),pixel(dry,62,47));
+  assert.deepEqual(pixel(pond,58,11),pixel(dry,58,11));
+  assert.ok(pixel(wet,58,11)[1]<pixel(dry,58,11)[1]);
+  assert.ok(pixel(pond,62,11)[1]<pixel(dry,62,11)[1]);
   assert.equal(pixel(wet,62,11)[3]&LAND_COVER_TEXEL.surfaceMask,S.GRASS);
   assert.ok(pixel(wet,62,11)[1]<pixel(dry,62,11)[1]);
+
+  const unclassified=buildLandCover(environment,bank,[],[],[river]);
+  const unclassifiedPond=buildLandCover(environment,bank,[],[],[{...river,kind:'COMPACT_STANDING_WATER'}]);
+  assert.ok(unclassified.materialIds.every(id=>id===S.UNKNOWN));
+  assert.equal(pixel(unclassified,62,11)[3]>>LAND_COVER_TEXEL.moistureShift,1);
+  assert.equal(pixel(unclassified,58,11)[3],LAND_COVER_TEXEL.opaque);
+  assert.equal(unclassifiedPond,null);
 });
 
 test('land use alone leaves the ground material undetermined',()=>{

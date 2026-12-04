@@ -1,4 +1,4 @@
-import { SCAN, scanUniforms, sampleScan, scanNormal } from './scanned-materials.mjs';
+import { SCAN, scanUniforms, sampleGroundScan, sampleScan, scanNormal } from './scanned-materials.mjs';
 import * as THREE from 'three';
 import { LAND_COVER_TEXEL, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts';
@@ -63,8 +63,15 @@ const COVER_FUNCTIONS = /* glsl */`
   bool zeranaHardEdge(float id) {
     return id==${id('WATER')}||id==${id('FOOTBALL')}||id==${id('BASKETBALL')}||id==${id('FIELD_LINE')};
   }
+  bool zeranaSoftGround(float id) {
+    return id==${id('GRASS')}||id==${id('SCRUB')}||id==${id('WOOD')}||id==${id('DIRT')}||
+      id==${id('GRAVEL')}||id==${id('WETLAND')};
+  }
+  bool zeranaBlendableGround(float id) {
+    return zeranaSoftGround(id)||id==${id('SAND')}||id==${id('BEACH')}||id==${id('DUNE')};
+  }
 
-  vec3 zeranaGroundCover(vec2 uv,vec2 grain,float detail,out float coverId,out float influence,out float moisture) {
+  vec3 zeranaGroundCover(vec2 uv,vec2 grain,float detail,out float coverId,out float influence,out float moisture,out vec3 blend) {
     vec2 grid=clamp(uv,vec2(0.),vec2(1.))*vec2(textureSize(zeranaCover,0)-ivec2(2))+.5;
     ivec2 lower=ivec2(floor(grid));
     vec2 portion=fract(grid);
@@ -72,6 +79,7 @@ const COVER_FUNCTIONS = /* glsl */`
     coverId=zeranaCoverId(closest);
     influence=1.;
     moisture=zeranaShoreMoisture(closest);
+    blend=vec3(-1.,0.,0.);
     if ((zeranaCoverCode(closest)&${COVER_EDGE_BIT})==0) return closest.rgb;
 
     vec4 sw=texelFetch(zeranaCover,lower,0), se=texelFetch(zeranaCover,lower+ivec2(1,0),0);
@@ -81,14 +89,24 @@ const COVER_FUNCTIONS = /* glsl */`
 
     // Keep the interpolation continuous at sample centres and cell borders.
     // Metric grain breaks up straight raster edges in the walking view.
-    portion+=.98*(grain-.5)*portion*(1.-portion)*detail;
+    portion+=1.8*(grain-.5)*portion*(1.-portion)*detail;
     coverId=portion.y<.5?(portion.x<.5?labels.x:labels.y):(portion.x<.5?labels.z:labels.w);
     vec4 weights=vec4((1.-portion.x)*(1.-portion.y),portion.x*(1.-portion.y),(1.-portion.x)*portion.y,portion.x*portion.y);
     moisture=dot(weights,vec4(zeranaShoreMoisture(sw),zeranaShoreMoisture(se),zeranaShoreMoisture(nw),zeranaShoreMoisture(ne)));
     float support=dot(weights,vec4(equal(labels,vec4(coverId))));
-    // Fade the single material scan through the colour transition. The two
-    // sides meet at the same finish even at three-material corners.
     influence=smoothstep(.75,.99,support);
+    if(support<.999&&zeranaBlendableGround(coverId)){
+      // Combine repeated labels before choosing the neighbouring finish.
+      // Fade the second scan where a third material has comparable weight.
+      vec4 shares=vec4(dot(weights,vec4(equal(labels,labels.xxxx))),dot(weights,vec4(equal(labels,labels.yyyy))),
+        dot(weights,vec4(equal(labels,labels.zzzz))),dot(weights,vec4(equal(labels,labels.wwww))))*vec4(notEqual(labels,vec4(coverId)));
+      float share=max(max(shares.x,shares.y),max(shares.z,shares.w));
+      float other=share==shares.x?labels.x:share==shares.y?labels.y:share==shares.z?labels.z:labels.w;
+      if(zeranaBlendableGround(other)){
+        float confidence=smoothstep(.57,.85,share/(1.-support));
+        blend=vec3(other,share/(share+support),confidence);
+      }
+    }
     return sw.rgb*weights.x+se.rgb*weights.y+nw.rgb*weights.z+ne.rgb*weights.w;
   }
 
@@ -106,6 +124,22 @@ const COVER_FUNCTIONS = /* glsl */`
     return zeranaJoint(position.yz, repeat, aa.yz, stagger, width) * weights.x
       + zeranaJoint(position.xz, repeat, aa.xz, stagger, width) * weights.y
       + zeranaJoint(position.xy, repeat, aa.xy, stagger, width) * weights.z;
+  }
+`;
+const COVER_SCAN = /* glsl */`
+  vec2 zeranaCoverScan(float mapped) {
+    if(mapped==${id('ASPHALT')}||mapped==${id('HARDSCAPE')})return vec2(${SCAN.asphalt}.,4.);
+    if(mapped==${id('CONCRETE')})return vec2(${SCAN.concrete}.,2.);
+    if(mapped==${id('PAVERS')})return vec2(${SCAN.pavers}.,2.);
+    if(mapped==${id('SNOW')})return vec2(biomeScansReady>0.?${SCAN.snow}.:-1.,2.);
+    if(mapped==${id('ICE')})return vec2(biomeScansReady>0.&&vZeranaSlope>.93?${SCAN.snow}.:-1.,2.);
+    if(mapped==${id('ROCK')})return vec2(biomeScansReady>0.?${SCAN.rock}.:-1.,4.);
+    if(mapped==${id('BEACH')})return vec2(biomeScansReady>0.?${SCAN.beach}.:${SCAN.sand}.,2.);
+    if(mapped==${id('SAND')}||mapped==${id('WET_SAND')}||mapped==${id('DUNE')})return vec2(${SCAN.sand}.,2.);
+    if(mapped==${id('GRAVEL')})return vec2(${SCAN.gravel}.,2.);
+    if(mapped==${id('WOOD')}||mapped==${id('DIRT')})return vec2(${SCAN.forestFloor}.,2.);
+    if(mapped==${id('GRASS')}||mapped==${id('SCRUB')}||mapped==${id('WETLAND')}||mapped==${id('FOOTBALL')})return vec2(${SCAN.grass}.,2.);
+    return vec2(-1.,2.);
   }
 `;
 const COVER_GROUND = /* glsl */`
@@ -182,10 +216,11 @@ const COVER_GROUND = /* glsl */`
     tint = vec3(1.0);
     relief = .0;
   }
-  if(coverId==${id('GRASS')}||coverId==${id('SCRUB')}||coverId==${id('DIRT')}||coverId==${id('GRAVEL')}||coverId==${id('WETLAND')}){
-    float dampGround=coverMoisture*(.55+.45*smoothstep(.26,.65,zeranaDetail.r));
-    tint*=1.-.19*dampGround;
-    coverRoughness=mix(coverRoughness,.76,dampGround*.72);
+  if(zeranaSoftGround(coverId)||coverId==${id('UNKNOWN')}){
+    float dampGround=clamp(coverMoisture+1.5*macroGrain*coverMoisture*(1.-coverMoisture),0.,1.);
+    float wetPatches=dampGround*(.68+.32*smoothstep(.26,.65,zeranaDetail.r));
+    tint*=mix(vec3(1.),vec3(.78,.84,.79),wetPatches);
+    coverRoughness=mix(coverRoughness,.70,wetPatches*.68);
   }
   diffuseColor.rgb *= mix(vec3(1.0), tint, closeDetail*coverInfluence);
   diffuseColor.rgb *= mix(1.,.84+.24*zeranaDetail.g+.08*zeranaDetail.r,closeDetail*(1.-coverInfluence));
@@ -331,9 +366,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const shore = kind === 'shore-wall';
   const wetRoad = road && sky;
   const scanned = scans && (road || cover || district || shore);
-  const scanSample = cover ? sampleScan
-    .replace('dFdx(scanUv), scanDy=dFdy(scanUv)','dFdx(projected)/scanPeriod, scanDy=dFdy(projected)/scanPeriod')
-    .replace('if(scanWeight>0.)','scanWeight*=coverInfluence; if(scanWeight>0.)') :
+  const scanSample = cover ? sampleGroundScan :
     shore ? sampleScan.replace('if(scanWeight>0.)','scanWeight*=.42; if(scanWeight>0.)') : sampleScan;
   const scanColor = scanned ? /* glsl */`
     // ECEF phase is shared across cells. Sample the dominant plane at metre scale.
@@ -352,23 +385,13 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       if(max(pavement,frontage.r)>.54) scanLayer=${SCAN.pavers}.;
       if(frontage.g>.55) scanLayer=${SCAN.concrete}.;
     ` : `
-      float mapped=coverId;
-      scanPeriod=2.;
-      if(mapped==${id('ASPHALT')}||mapped==${id('HARDSCAPE')}){scanPeriod=4.;}
-      else if(mapped==${id('CONCRETE')})scanLayer=${SCAN.concrete}.;
-      else if(mapped==${id('PAVERS')})scanLayer=${SCAN.pavers}.;
-      else if(mapped==${id('SNOW')})scanLayer=biomeScansReady>0.?${SCAN.snow}.:-1.;
-      else if(mapped==${id('ICE')})scanLayer=biomeScansReady>0. && vZeranaSlope>.93?${SCAN.snow}.:-1.;
-      else if(mapped==${id('ROCK')}){scanLayer=biomeScansReady>0.?${SCAN.rock}.:-1.;scanPeriod=4.;}
-      else if(mapped==${id('BEACH')})scanLayer=biomeScansReady>0.?${SCAN.beach}.:${SCAN.sand}.;
-      else if(mapped==${id('SAND')} || mapped==${id('WET_SAND')} || mapped==${id('DUNE')})scanLayer=${SCAN.sand}.;
-      else if(mapped==${id('GRAVEL')})scanLayer=${SCAN.gravel}.;
-      else if(mapped==${id('WOOD')}){
-        scanLayer=${SCAN.forestFloor}.;
-        diffuseColor.rgb*=mix(vec3(1.),vec3(1.20,.84,.66),coverInfluence);
-      }
-      else if(mapped==${id('GRASS')} || mapped==${id('SCRUB')} || mapped==${id('FOOTBALL')})scanLayer=${SCAN.grass}.;
-      else scanLayer=-1.;
+      bool bareBank=coverId==${id('UNKNOWN')}&&coverMoisture>0.;
+      vec2 scan=zeranaCoverScan(bareBank?${id('DIRT')}:coverId);
+      scanLayer=scan.x;
+      scanPeriod=scan.y;
+      float wood=coverId==${id('WOOD')}?mix(coverInfluence,1.-coverBlend.y,coverBlend.z):
+        coverBlend.x==${id('WOOD')}?coverBlend.y*coverBlend.z:0.;
+      diffuseColor.rgb*=mix(vec3(1.),vec3(1.20,.84,.66),wood);
     `}
     vec2 scanUv=projected/scanPeriod;
     ${scanSample}` : '';
@@ -383,7 +406,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const roadOffset=road ? new THREE.Vector3(
     wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v14/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v15/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);
@@ -435,6 +458,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       ${road ? 'varying vec3 vZeranaRoad; varying float vZeranaRoadUp; uniform vec3 zeranaRoadOffset;' : ''}
       ${tileUv ? 'varying vec2 vZeranaTileUv;' : ''}
       ${cover ? COVER_FUNCTIONS : ''}
+      ${cover && scanned ? COVER_SCAN : ''}
       ${sport ? sportPaintFunctions : ''}
       ${district ? `
         uniform vec2 zeranaGridOrigin, zeranaMetricNorth, zeranaMetricSouth, zeranaHalfWidths;
@@ -452,7 +476,8 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy)${road?'':'.rgb'} * weights.z;
       float distanceMeters = length(vViewPosition);
       ${cover ? `float coverId,coverInfluence,coverMoisture;
-        diffuseColor.rgb*=zeranaGroundCover(vZeranaTileUv,zeranaDetail.rg,1.-smoothstep(17.,66.,distanceMeters),coverId,coverInfluence,coverMoisture);` : ''}
+        vec3 coverBlend;
+        diffuseColor.rgb*=zeranaGroundCover(vZeranaTileUv,zeranaDetail.rg,1.-smoothstep(17.,66.,distanceMeters),coverId,coverInfluence,coverMoisture,coverBlend);` : ''}
       ${road ? ROAD_CLASSIFICATION(kind==='district-road') : ''}
       ${district ? '' : scanColor}
       ${appearance}
