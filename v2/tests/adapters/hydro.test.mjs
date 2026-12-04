@@ -805,20 +805,24 @@ test('Loire terrain corrects a high river ramp with the same datum fit in neighb
 });
 
 test('Combleux shares the measured embankment, quays and bridge deck across nearby regions',async t=>{
-  const {applyLoireBridgeSurvey,applyLoireElevation,loireQuaysInCell,loireReliefTouches}=await import('../../demo/hydro/loire-elevation.mjs');
+  const {applyLoireBridgeSurvey,applyLoireElevation,loireQuaysInCell,loireReliefTouches,preloadLoireElevation}=await import('../../demo/hydro/loire-elevation.mjs');
   const {fraction}=await import('../../src/generation/roads/exact.ts');
   const {default:combleux}=await import('../../demo/regional/catalog/combleux-elevation.json');
+  let attempts=0;
   const fetch=t.mock.method(globalThis,'fetch',async asset=>{
     assert.match(String(asset),/combleux-elevation\.json$/);
+    if(attempts++===0)return new Response(null,{status:503});
     return Response.json(combleux);
   });
   const elevation=(x,y)=>({layer:'elevation',tile:`15/${x}/${y}`,sha256:'c'.repeat(64)});
   const center=elevation(16564,11404),east=elevation(16565,11404),north=elevation(16564,11403);
   const raw={...sourceHeight,heightAt:()=>98,heightBounds:()=>({minimumMeters:98,maximumMeters:98})};
   assert.equal(loireReliefTouches([east]),true);
+  preloadLoireElevation([{z:16,x:33129,y:22808}]);
+  assert.equal(fetch.mock.callCount(),1);
   assert.equal(await applyLoireElevation(raw,[east]),raw);
   const [a,b]=await Promise.all([applyLoireElevation(raw,[center,east]),applyLoireElevation(raw,[center,north])]);
-  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(fetch.mock.callCount(),2);
   assert.equal(a.evidenceId,b.evidenceId);
   assert.match(a.evidenceId,/combleux-lidar/);
   assert.ok(a.refinedReliefTiles.has(center.tile));

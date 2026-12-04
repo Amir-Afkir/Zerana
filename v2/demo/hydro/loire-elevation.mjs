@@ -43,14 +43,31 @@ function compileLoireSurvey(document,site){
   return {elevation,quays,bridges};
 }
 
+function loadSurvey(site){
+  site.loading??=(async()=>{
+    for(let attempt=0;attempt<2;attempt++)try{
+      const response=await fetch(site.asset,{signal:AbortSignal.timeout(4200)});
+      if(response.ok)return compileLoireSurvey(await response.json(),site);
+      if(response.status<500&&response.status!==429)break;
+    }catch{/* Retry a failed download before selecting the fallback for this worker. */}
+    return null;
+  })();
+  return site.loading;
+}
+
+export function preloadLoireElevation(context){
+  const tiles=context.map(({z,x,y})=>{
+    const scale=2**(z-15);
+    return `15/${Math.floor(x/scale)}/${Math.floor(y/scale)}`;
+  });
+  for(const site of sites)if(tiles.some(tile=>site.tiles.has(tile)))void loadSurvey(site);
+}
+
 export async function applyLoireElevation(source,evidence){
   if(source.verticalReference!=='UNRESOLVED_DATUM_PREVIEW')return source;
   const site=sites.find(candidate=>touches(candidate,evidence));
   if(!site)return source;
-  site.loading??=fetch(site.asset,{signal:AbortSignal.timeout(2400)})
-    .then(async response=>response.ok?compileLoireSurvey(await response.json(),site):null)
-    .catch(()=>null);
-  const survey=await site.loading;
+  const survey=await loadSurvey(site);
   const measured=survey?.elevation.apply(source,evidence)??source;
   if(measured===source)return source;
   const offset=measured.surveyDatumOffsetMeters;
