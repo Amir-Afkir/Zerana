@@ -148,8 +148,8 @@ export class DistrictDetails {
         openings.push(collision);
         entries.set(building.id,openings);
       }
-      const {gardenWalls,gardenSolids}=detail.building;
-      const walls = buildBuildingWallIndex(terrain, { ...detail.road.buildings, buildings: generated }, foot, spawn, entries,gardenSolids);
+      const {gardenWalls,gardenSolids,soffits}=detail.building;
+      const walls = buildBuildingWallIndex(terrain, { ...detail.road.buildings, buildings: generated }, foot, spawn, entries,gardenSolids,soffits);
       if (walls) detail.hasWalls = this.stream.player.physics.setBuildingWalls(terrain, walls);
       const interior = detail.portals && plans.find(plan => plan.storeys && doorKey(plan.building) === this.doors.resumeInterior);
       for (const {plan,room,target} of detail.portals?.doors??[]) {
@@ -286,6 +286,7 @@ export class DistrictDetails {
   report() {
     const cells = [...this.records].filter(([key]) => this.stream.shown?.has(key)).map(([key, detail]) => ({
       key, stage: detail.stage, buildings: detail.building?.stats.buildingCount || 0,
+      elevatedBuildings:detail.building?.soffits?.size??0,
       surveyedRoofs:detail.building?.renderedBuildings.filter(building=>building.roofAuthority==='surveyed').length??0,
       datedBuildings:detail.building?.renderedBuildings.filter(building=>building.constructionYear!==undefined).length??0,
       facadeOpenings: detail.building?.stats.detailedBays || 0,

@@ -80,6 +80,7 @@ export function compileRoofSurvey(rows) {
 function uniqueMatches(buildings,observations) {
   const matches=new Map(), claims=new Map();
   for(const building of buildings){
+    if(building.minHeightMeters!==undefined)continue;
     const rings=[building.outer,...building.holes], bounds=box(rings[0]);
     let best, first=0, second=0;
     for(const survey of observations){

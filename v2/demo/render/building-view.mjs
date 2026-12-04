@@ -11,6 +11,8 @@ import { facadeWeathering } from './facade-weathering.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT, houseWindowFunctions, houseWindowSurface, houseWindowShadow } from './facade-glazing.mjs';
 
 const MAX_DETAILED_BAYS = 120;
+const MAX_SOFFIT_LEVEL_BAYS = 24;
+const SOFFIT_DETAIL_HEIGHT = 12;
 const MAX_BAYS_PER_EDGE = 10;
 const MIN_EDGE_METERS = 0.15;
 const URBAN_WINDOW_GRID_OFFSET = 2;
@@ -695,11 +697,12 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
 
 function buildFacade(data, building, edge, top, palette, style, remainingBays, levels) {
   const { baseY, profile } = building;
+  const raised=building.minHeightMeters!==undefined;
   const { composition } = palette;
   const { rows, first:groundStorey, upper, roomHeight } = levels;
   const floorY = floor => floor === 0 ? baseY : floor === rows ? top : baseY + groundStorey + (floor-1)*upper;
   data.setFacade(edge,baseY);
-  buildFoundation(data, edge, building, palette.foundation);
+  if (!raised) buildFoundation(data, edge, building, palette.foundation);
   if(edge.partyWall){
     wall(data,edge,0,edge.length,baseY,top,palette.wall,0,palette.wallFinish);
     return 0;
@@ -736,14 +739,14 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
   const regularWidth = Math.min(bayWidth*style.width*(composition?.width ?? 1)*(side ? .75 : rear ? .91 : 1),
     bayWidth-.28,domestic ? 1.55 : 3.5);
   const groundWidth = shop ? Math.min(bayWidth*.85,bayWidth-.28,3.5) : regularWidth;
-  const groundBand = facadeWindowBand(groundStorey,{...windowStyle,roomHeight,use,shop});
+  const groundBand = facadeWindowBand(groundStorey,raised?windowStyle:{...windowStyle,roomHeight,use,shop});
   const upperBand = rows > 1 ? facadeWindowBand(upper,windowStyle) : null;
   const groundWindows = groundBand && groundWidth >= .42 ? {...groundBand,width:groundWidth,parity:shop ? 0 : parity} : null;
   const upperWindows = upperBand && regularWidth >= .42 ? {...upperBand,width:regularWidth,parity} : null;
   const canDetail = edge.exterior && groundStorey > 1.55 && (bayWidth > 1.08 || (data.doors && edge.isEntrance && bayWidth >= .97));
   const detailRows = canDetail ? Math.min(rows, Math.floor(remainingBays / bays)) : 0;
   for (let floor = 0; floor < detailRows; floor++) {
-    rowFacade(data, edge, floorY(floor), floorY(floor+1), bays, palette, building, floor, style,roomHeight,
+    rowFacade(data, edge, floorY(floor), floorY(floor+1), bays, palette, building, floor+Number(raised), style,roomHeight,
       floor === 0 ? groundWindows : upperWindows);
   }
   const groundFloorTop = floorY(1);
@@ -771,7 +774,8 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     const start = Math.max(0, Math.min(bays-partialBays, entry-Math.floor(partialBays/2)));
     const drawn=new Set(Array.from({length:partialBays},(_,i)=>start+i));
     if(edge.garageBay!==undefined)drawn.add(edge.garageBay);
-    const groundPanel=(from,to)=>panel(baseY,groundFloorTop,1,palette.groundFloor,palette.groundFinish,groundWindows,groundRhythm,from,to);
+    const groundPanel=(from,to)=>panel(baseY,groundFloorTop,1,raised?palette.wall:palette.groundFloor,
+      raised?palette.wallFinish:palette.groundFinish,groundWindows,groundRhythm,from,to);
     let cursor=0;
     for(const bay of [...drawn].sort((a,b)=>a-b)){
       groundPanel(cursor,bay);
@@ -783,7 +787,7 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
   }
   const first=Math.max(1,detailRows);
   panel(floorY(first),top,rows-first,palette.wall,palette.wallFinish,upperWindows,rhythm);
-  if (rows > 1 && profile !== 'modern' && !palette.urbanModules) {
+  if (!raised && rows > 1 && profile !== 'modern' && !palette.urbanModules) {
     wall(data, edge, 0, edge.length, groundFloorTop - Math.min(0.10, groundStorey * 0.06), groundFloorTop, palette.trim, 0.028);
   }
   const bandHeight = Math.min(0.15, groundStorey * 0.11);
@@ -967,10 +971,34 @@ function buildRoof(data, building, top, palette) {
   }
 }
 
+/** Close the soffit of a surveyed upper volume and reuse those exact triangles
+ * for the solid ceiling. Courtyards remain open. */
+function buildSoffit(data, building, palette) {
+  const points=[], coordinates=[], holes=[];
+  for (const ring of [building.outer,...building.holes]) {
+    if (points.length) holes.push(points.length);
+    for (const [x,,z] of ring) {
+      points.push([x,building.baseY,z]);
+      coordinates.push(x,z);
+    }
+  }
+  const triangles=earcut(coordinates,holes,2), solid=[];
+  for (let i=0;i<triangles.length;i+=3) {
+    const a=points[triangles[i]],b=points[triangles[i+1]],c=points[triangles[i+2]];
+    const cross=(b[2]-a[2])*(c[0]-a[0])-(b[0]-a[0])*(c[2]-a[2]);
+    if (Math.abs(cross)<1e-10) continue;
+    const face=cross>0?[a,c,b]:[a,b,c];
+    data.polygon(face,palette.foundation,FINISH.concrete,true);
+    solid.push(...face);
+  }
+  return solid;
+}
+
 function validBuilding(building) {
   if (!building) return false;
   const { outer, holes, baseY, height, floors, roofHeight } = building;
-  if (![baseY, height, roofHeight].every(Number.isFinite) || height < 1 || roofHeight < 0 ||
+  const minHeight=building.minHeightMeters===undefined?1:BUILDING_LIMITS.minElevatedThicknessMeters;
+  if (![baseY, height, roofHeight].every(Number.isFinite) || height < minHeight || roofHeight < 0 ||
       !Number.isInteger(floors) || !Array.isArray(outer) || !Array.isArray(holes)) return false;
   return [outer, ...holes].every(ring => Array.isArray(ring) && ring.length >= 3 &&
     ring.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)) && Math.abs(area(ring)) > 0.15);
@@ -1008,13 +1036,17 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     data.stairBudget = BUILDING_LIMITS.maxStairCollisionTrianglesPerCell;
   }
   const buildings = packet.buildings.slice(0, BUILDING_LIMITS.maxBuildingsPerCell).filter(validBuilding);
-  const detailedBaysPerBuilding = Math.floor(MAX_DETAILED_BAYS / Math.max(1, buildings.length));
-  const renderedBuildings = [], gardenWalls = [], gardenSolids = [];
+  const groundBuildings=buildings.filter(building=>building.minHeightMeters===undefined).length;
+  const lowRaisedBuildings=buildings.filter(building=>building.minHeightMeters!==undefined&&building.minHeightMeters<=SOFFIT_DETAIL_HEIGHT).length;
+  const detailedBaysPerBuilding = Math.floor(MAX_DETAILED_BAYS / Math.max(1, groundBuildings));
+  const lowRaisedBays = Math.floor(MAX_SOFFIT_LEVEL_BAYS / Math.max(1,lowRaisedBuildings));
+  const renderedBuildings = [], gardenWalls = [], gardenSolids = [], soffits = new Map();
   let ringPoints = 0, detailedBays = 0;
   for (const building of buildings) {
     const points = building.outer.length + building.holes.reduce((sum, ring) => sum + ring.length, 0);
     if (ringPoints + points > BUILDING_LIMITS.maxCellPoints) continue;
     ringPoints += points;
+    const raised=building.minHeightMeters!==undefined;
     const indicesBefore = data.indices.length;
     const approachStart=data.approaches.length;
     const top = building.baseY + building.height;
@@ -1056,7 +1088,8 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
       urbanGlass: fadedColor(0x344958), urbanGlassLight: fadedColor(0x435965),
       urbanStone: fadedColor(0x7c6e61),
     });
-    let remainingBays = detailedBaysPerBuilding;
+    const bayBudget=raised ? (building.minHeightMeters<=SOFFIT_DETAIL_HEIGHT?lowRaisedBays:0) : detailedBaysPerBuilding;
+    let remainingBays = bayBudget;
     const facadeEdges = perimeterEdges(building.outer, true, building.entryEdge, building.entryFraction, building.shopFrontEdges);
     const front = facadeEdges.find(edge=>edge.isEntrance);
     const partyWalls = new Set(building.partyWallEdges);
@@ -1064,6 +1097,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
       const alignment=front ? edge.dx*front.dx+edge.dz*front.dz : 1;
       edge.face=edge.shopFront||edge.isEntrance||alignment>.72 ? 'front' : alignment<-.72 ? 'rear' : 'side';
       edge.partyWall=partyWalls.has(edge.index);
+      if (raised) edge.isEntrance=edge.shopFront=false;
       if(!edge.partyWall&&building.garageAccess?.edge===edge.index){
         const {fraction}=building.garageAccess;
         edge.garageFraction=edge.reverse ? 1-fraction : fraction;
@@ -1074,7 +1108,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     for (const edge of facadeEdges) {
       const sideGarage=building.garageAccess&&building.garageAccess.edge!==building.entryEdge;
       const reserve = edge.isEntrance ? Math.min(Math.max(0,remainingBays-1),(building.shopFrontEdges?.length ?? 0)+Number(!!sideGarage)) : 0;
-      const edgeBudget = Math.min(remainingBays-reserve, Math.ceil(detailedBaysPerBuilding * (edge.isEntrance ? 0.65 : 0.35)));
+      const edgeBudget = Math.min(remainingBays-reserve, Math.ceil(bayBudget * (edge.isEntrance ? 0.65 : 0.35)));
       const used = buildFacade(data, building, edge, top, palette, style, edgeBudget, levels);
       zincDrainage(data,edge,building,top);
       remainingBays = Math.max(0,remainingBays-used);
@@ -1087,6 +1121,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     }
     data.setFacade();
     buildRoof(data, building, top, palette);
+    if (raised) soffits.set(building.id,buildSoffit(data,building,palette));
     if (!showUses && terrain.sourceId==='synthetic-district-v1' && data.approaches.length>approachStart) {
       const garden=districtGarden(terrain,building,data.approaches.slice(approachStart),seed);
       gardenMasonry(data,garden,gardenSolids);
@@ -1096,7 +1131,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
   }
   if (!data.indices.length) return null;
   const {geometry,stairs,bytes}=modelGeometry(data);
-  return { geometry, stairs, renderedBuildings, doors:data.doors ?? [], approaches:data.approaches,gardenWalls,gardenSolids,
+  return { geometry, stairs, renderedBuildings, doors:data.doors ?? [], approaches:data.approaches,gardenWalls,gardenSolids,soffits,
     stats: { buildingCount: renderedBuildings.length, detailedBays, facadeModules: data.facadeModules,hasShutters:!!data.hasShutters,
       houseWindows:data.houseWindows??0,
       triangles: data.indices.length / 3 + (stairs?.attributes.position.count ?? 0) / 3, bytes } };
@@ -1481,7 +1516,7 @@ export class BuildingView {
     if (!cell || packet.terrainSourceId !== cell.packet.sourceId) throw new Error('BUILDING_RENDER_SOURCE_MISMATCH');
     const result = buildGeometry(packet,cell.packet,this.showUses,this.useModules,this.interactiveDoors,this.shelterEnabled,this.deferInteriors);
     if (!result) return null;
-    const { geometry, stairs, renderedBuildings, doors, approaches, gardenWalls, gardenSolids, stats } = result;
+    const { geometry, stairs, renderedBuildings, doors, approaches, gardenWalls, gardenSolids, soffits, stats } = result;
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
     const wood = !this.showUses&&(stats.hasShutters||doors.some(door=>door.storeys>0))?this.loadInteriorWood():undefined;
     const material = buildingMaterial(this.view.surfaceDetail,
@@ -1510,7 +1545,7 @@ export class BuildingView {
         cell.resources.add(resource);
       }
       return { cell, packet, mesh, geometry, material, stairMesh, resources, renderedBuildings, doors, approaches,wood,
-        gardenWalls,gardenSolids,stats,interiors:new Set(),disposed:false };
+        gardenWalls,gardenSolids,soffits,stats,interiors:new Set(),disposed:false };
     } catch (error) {
       for (const resource of resources) resource.dispose();
       throw error;

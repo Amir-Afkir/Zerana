@@ -97,12 +97,12 @@ function overlaps(a: Bounds,b: Bounds): boolean {
   return a.west <= b.east && b.west <= a.east && a.north <= b.south && b.north <= a.south;
 }
 
-function localGround(point: BuildingPoint, terrain: TerrainCellPacket, elevation?: TerrainHeightSource): BuildingVertex {
+function localGround(point: BuildingPoint, terrain: TerrainCellPacket, elevation?: TerrainHeightSource, useSource=false): BuildingVertex {
   const n=2 ** terrain.id.level;
   const u=Math.max(terrain.id.x/n,Math.min((terrain.id.x+1)/n,point[0]));
   const v=Math.max(terrain.id.y/n,Math.min((terrain.id.y+1)/n,point[1]));
   const inside=u===point[0] && v===point[1];
-  if (!inside && elevation) {
+  if ((!inside||useSource) && elevation) {
     const p=unprojectMercator({u:point[0],v:point[1]});
     const geodetic=geodeticRadians(p.longitudeRad,p.latitudeRad,meters(0));
     try {
@@ -120,6 +120,21 @@ function localGround(point: BuildingPoint, terrain: TerrainCellPacket, elevation
   const reference=geodeticRadians(p.longitudeRad,p.latitudeRad,terrain.anchor.geodetic.ellipsoidHeightMeters);
   const [x,,z]=ecefToThreeLocal(geodeticToEcef(reference),terrain.anchor);
   return [x,ground[1],z];
+}
+
+/** Use the same sampled parent perimeter for the pieces of a stacked building. */
+export function buildingGradeSampler(sample: (point: BuildingPoint) => number) {
+  const grades=new Map<readonly BuildingPoint[],number>();
+  return (footprint: BuildingFootprint, fallback: number): number => {
+    const outline=footprint.gradeOutline;
+    if (!outline?.length) return fallback;
+    if (!grades.has(outline)) {
+      try { grades.set(outline,Math.max(...outline.map(sample))); }
+      catch { grades.set(outline,NaN); }
+    }
+    const grade=grades.get(outline)!;
+    return Number.isFinite(grade) ? grade : fallback;
+  };
 }
 
 function foundationFloors(rings: readonly (readonly BuildingPoint[])[], local: readonly (readonly BuildingVertex[])[],
@@ -234,7 +249,8 @@ function landmarkConflict(footprint: BuildingFootprint, outer: readonly Building
 export function previewBuildingAllowed(footprint: BuildingFootprint, outer: readonly BuildingPoint[],
   holes: BuildingFootprint['holes'], waterFootprints: readonly HydroFootprint[] = []): boolean {
   const box = bounds(outer);
-  return !landmarkConflict(footprint, outer, holes, box, centre(box)) && !wet(outer, box, waterFootprints);
+  return !landmarkConflict(footprint, outer, holes, box, centre(box)) &&
+    (footprint.minHeightMeters!==undefined || !wet(outer, box, waterFootprints));
 }
 
 function wet(outer: readonly BuildingPoint[], box: Bounds, footprints: readonly HydroFootprint[]): boolean {
@@ -331,7 +347,8 @@ function floorCount(footprint: BuildingFootprint, seed: number): number {
   if (['warehouse','farm-building','recreation-hall','place-of-worship','garage','shed'].includes(footprint.typology??'')) return 1;
   const domestic = footprint.typology === 'house' || footprint.typology === 'terraced';
   if (footprint.heightMeters === null) return domestic ? 1 + seed % 2 : 1 + seed % 3;
-  return Math.max(1,Math.min(domestic ? 3 : 30,Math.round(footprint.heightMeters / 3.2)));
+  const envelope=footprint.heightMeters-(footprint.minHeightMeters??0);
+  return Math.max(1,Math.min(domestic ? 3 : 30,Math.round(envelope / 3.2)));
 }
 
 function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVertex[])[],
@@ -345,7 +362,8 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
   const fallback = profile==='maghreb'||profile==='makkah'&&height<30 ? 'terrace' : profile === 'modern' || profile==='makkah' || !supportsRidges ? 'flat'
     : profile==='japanese' ? (seed%3===0?'gable':'hip')
     : profile === 'coastal' ? (seed % 5 ? 'terrace' : 'hip') : (seed % 4 ? 'gable' : 'hip');
-  const requested = footprint.roofHint ?? fallback;
+  const lift=footprint.minHeightMeters;
+  const requested = footprint.roofHint ?? (lift===undefined?fallback:'flat');
   const requiresFrame = requested === 'gable' || requested === 'hip' || requested === 'pyramid' || requested === 'mansard';
   const surveyedPitch=footprint.roofSurveyed && footprint.roofDirectionDegrees!==undefined && (requested==='gable'||requested==='hip');
   const fittedPitch=requested==='gable'||requested==='hip' ? fitted : null;
@@ -355,11 +373,13 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
   const naturalRise = requested === 'terrace' ? 0.39 : Math.min(requested === 'mansard' ? 4 : 2.9,span * .25,height * .27);
   // An inferred rise may use the remaining height after known storeys fit.
   // A measured eave, roof rise or surveyed section keeps its own geometry.
+  const minimumThickness=lift===undefined?1.8:L.minElevatedThicknessMeters;
   const minimumWall = !footprint.roofSurveyed && footprint.roofHeightMeters === undefined && footprint.levels !== null
-    ? Math.min(height,minimumFacadeHeight(footprint.levels)) : 1.8;
-  const roofHeight = requested === 'flat' ? 0 : Math.min(requested === 'terrace' ? 1.2 : 30,eaveHeight ? 350 - height : height - minimumWall,
+    ? Math.min(height,minimumFacadeHeight(footprint.levels)) : minimumThickness;
+  const roofHeight = requested === 'flat' ? 0 : Math.min(requested === 'terrace' ? 1.2 : 30,
+    eaveHeight ? L.maxBuildingHeightMeters-(lift??0)-height : height-minimumWall,
     Math.max(0,footprint.roofHeightMeters ?? naturalRise));
-  const wallHeight = eaveHeight ? height : Math.max(1.8,height - roofHeight);
+  const wallHeight = eaveHeight ? height : Math.max(minimumThickness,height - roofHeight);
   if (requested !== 'flat' && (roofHeight < .12 || unsupported)) {
     return { roofStyle: 'flat', height: wallHeight + roofHeight, roofHeight: 0,
       roofAuthority: footprint.roofHint ? 'simplified' : 'estimated' };
@@ -499,6 +519,7 @@ function makeBuilding(
   footprint: BuildingFootprint, rings: readonly (readonly BuildingPoint[])[],
   terrain: TerrainCellPacket, elevation: TerrainHeightSource | undefined,
   owner: BuildingPoint, m: BuildingPoint, roads: readonly RoadLine[], neighbours:readonly NearbyBuilding[], pedestrianAreas:readonly PedestrianArea[],
+  gradeFor: ReturnType<typeof buildingGradeSampler>,
 ): GeneratedBuilding | null {
   const local: BuildingVertex[][] = [];
   let high=-Infinity, low=Infinity;
@@ -511,41 +532,54 @@ function makeBuilding(
     local.push(vertices);
   }
   if (high-low>L.maxFoundationDropMeters) return null;
-  const floorsByEdge=foundationFloors(rings,local,terrain,elevation);
+  const lift=footprint.minHeightMeters;
+  const reference=gradeFor(footprint,high);
+  const grade=lift===undefined?high:reference;
+  if (Math.max(grade-low,high-grade)>L.maxFoundationDropMeters) return null;
+  const floorsByEdge=lift===undefined?foundationFloors(rings,local,terrain,elevation):[];
   const hasDepression=floorsByEdge.some(ring=>ring.some(y=>y!==null));
-  if (floorsByEdge.some(ring=>ring.some(y=>y!==null&&high-y>L.maxFoundationDropMeters))) return null;
+  if (floorsByEdge.some(ring=>ring.some(y=>y!==null&&grade-y>L.maxFoundationDropMeters))) return null;
   const plan=bounds(rings[0]!);
   const shortSpan=Math.min((plan.east-plan.west)*m[0],(plan.south-plan.north)*m[1]);
-  const style=buildingVisualStyle(footprint,owner,local,high,low,shortSpan);
+  const style=buildingVisualStyle(footprint,owner,local,high,low,shortSpan,reference);
+  const access=chooseEntry(rings[0]!,roads,m,lift===undefined?neighbours:[],lift===undefined?style.groundFloorUse:'unknown',pedestrianAreas,footprint,
+    lift===undefined&&style.kind==='residential'&&style.groundFloorUse==='residential'&&
+    ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length);
   return {
-    id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY:high+.03,
+    id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY:grade+.03+(lift??0),
     ...style,
+    ...(lift===undefined?{}:{minHeightMeters:lift}),
+    ...(footprint.parentFeatureId===undefined?{}:{parentFeatureId:footprint.parentFeatureId}),
     ...(hasDepression ? {foundationFloors:floorsByEdge} : {}),
-    ...chooseEntry(rings[0]!,roads,m,neighbours,style.groundFloorUse,pedestrianAreas,footprint,
-      style.kind==='residential'&&style.groundFloorUse==='residential'&&
-      ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length),
+    ...access,
   };
 }
 
 /** Preserve massing, palette and height authority when changing mesh detail. */
 export function buildingVisualStyle(footprint: BuildingFootprint, owner: BuildingPoint,
-  local: readonly (readonly BuildingVertex[])[], high: number, low: number, shortSpan: number) {
+  local: readonly (readonly BuildingVertex[])[], high: number, low: number, shortSpan: number, reference=high) {
   const seed=buildingSeed(`${BUILDING_VERSION}/${footprint.id}`);
   const profile=skin(footprint,owner,seed), colors=palette[profile];
   const floors=floorCount(footprint,seed);
   const heightAuthority=footprint.heightMeters!==null?'mapped':footprint.levels!==null&&!footprint.sourceKey.startsWith('zerana-synthetic-district/')?'levels':'estimated';
-  const height=footprint.heightMeters??(footprint.kind==='industrial'?Math.max(5,floors*3.3):floors*3.05+.5);
+  const lift=footprint.minHeightMeters??0;
+  // Keep the existing threshold on a ground volume. Only its tagged top
+  // shares the higher overlying volume's datum.
+  const sharedTop=lift===0&&footprint.heightMeters!==null&&footprint.heightReference!=='eave'&&!footprint.roofSurveyed&&
+    Math.abs(reference-high)<=L.maxFoundationDropMeters ? reference-high : 0;
+  const envelope=(footprint.heightMeters??(footprint.kind==='industrial'?Math.max(5,floors*3.3):floors*3.05+.5))-lift;
+  const height=Math.max(lift ? L.minElevatedThicknessMeters : 1.8,Math.min(L.maxBuildingHeightMeters-lift,envelope+sharedTop));
   // BD TOPO measures its eave height from the lowest foot of a sloped building.
   const localHeight=footprint.heightReference==='eave'&&footprint.heightMeters!==null?Math.max(1.8,height-(high-low)):height;
   const originalRoof=roof(footprint,local,shortSpan,profile,seed,localHeight);
   // Keep the ground floor usable where a measured pitch leaves room under the ridge.
-  const lift=originalRoof.roofAuthority==='surveyed'&&originalRoof.height+originalRoof.roofHeight>=MIN_OCCUPIED_EAVE_METERS+.12
+  const roofLift=originalRoof.roofAuthority==='surveyed'&&originalRoof.height+originalRoof.roofHeight>=MIN_OCCUPIED_EAVE_METERS+.12
     ? Math.max(0,MIN_OCCUPIED_EAVE_METERS-originalRoof.height) : 0;
-  const baselineRoof=lift ? {...originalRoof,height:MIN_OCCUPIED_EAVE_METERS,roofHeight:originalRoof.roofHeight-lift} : originalRoof;
+  const baselineRoof=roofLift ? {...originalRoof,height:MIN_OCCUPIED_EAVE_METERS,roofHeight:originalRoof.roofHeight-roofLift} : originalRoof;
   const buildingRoof=districtRoof(footprint,local,profile,seed,floors,baselineRoof);
   const section=buildingRoof.roofStyle==='gable'&&buildingRoof.roofAuthority==='surveyed'?footprint.roofSection:undefined;
-  const roofSection=section&&lift
-    ? [section[0],Math.max(0,section[1]*originalRoof.roofHeight-lift)/buildingRoof.roofHeight] as const : section;
+  const roofSection=section&&roofLift
+    ? [section[0],Math.max(0,section[1]*originalRoof.roofHeight-roofLift)/buildingRoof.roofHeight] as const : section;
   const use=footprint.use??footprint.kind;
   const typology=footprint.typology??(use==='residential'?(floors>=3?'apartment':'house'):'unknown');
   const groundFloorUse=groundUse(footprint,use,typology);
@@ -590,19 +624,25 @@ export function buildBuildingPacket(
 ): BuildingPacket {
   const n=2 ** terrain.id.level, centreU=(terrain.id.x+.5)/n, buildings: GeneratedBuilding[]=[];
   const roads=roadContext(context.roadGraph,terrain), seen=new Set<string>();
+  const gradeFor=buildingGradeSampler(([u,v])=>localGround([unwrap(u,centreU),v],terrain,elevation,true)[1]);
   const neighbours:NearbyBuilding[]=[];
   const candidates: {footprint: BuildingFootprint; outer: readonly BuildingPoint[]; holes: BuildingFootprint['holes']; box: Bounds; owner: BuildingPoint}[]=[];
   for (const footprint of footprints) {
     if (footprint.outer.length<3||footprint.outer.length>L.maxOuterPoints) continue;
+    const lift=footprint.minHeightMeters;
+    if (lift!==undefined && (!Number.isFinite(lift)||lift<=0||footprint.heightMeters===null||
+      !Number.isFinite(footprint.heightMeters)||footprint.heightMeters-lift<L.minElevatedThicknessMeters||
+      footprint.heightMeters>L.maxBuildingHeightMeters)) continue;
     const outer=footprint.outer.map(([u,v]): BuildingPoint=>[unwrap(u,centreU),v]);
     const box=bounds(outer), owner=centre(box);
     const holes=footprint.holes.map(r=>r.map(([u,v]):BuildingPoint=>[unwrap(u,centreU),v]));
     if (!footprint.sourceKey.startsWith('zerana-synthetic') && landmarkConflict(footprint,outer,holes,box,owner)) continue;
-    neighbours.push({id:footprint.id,outer,box,holes});
+    if (footprint.minHeightMeters===undefined) neighbours.push({id:footprint.id,outer,box,holes});
     const x=Math.floor(wrap(owner[0])*n), y=Math.floor(owner[1]*n);
     if (x===terrain.id.x&&y===terrain.id.y) candidates.push({footprint,outer,holes,box,owner});
   }
-  candidates.sort((a,b)=>a.footprint.id.localeCompare(b.footprint.id)||a.footprint.sourceKey.localeCompare(b.footprint.sourceKey));
+  candidates.sort((a,b)=>Number(a.footprint.minHeightMeters!==undefined)-Number(b.footprint.minHeightMeters!==undefined)||
+    a.footprint.id.localeCompare(b.footprint.id)||a.footprint.sourceKey.localeCompare(b.footprint.sourceKey));
   let points=0;
   for (const {footprint,outer,holes,box,owner} of candidates) {
     if (buildings.length>=L.maxBuildingsPerCell) break;
@@ -613,15 +653,16 @@ export function buildBuildingPacket(
     const rings=[outer,...holes];
     const total=rings.reduce((sum,r)=>sum+r.length,0);
     if (total>L.maxFootprintPoints||points+total>L.maxCellPoints) continue;
-    if (context.waterFootprints && wet(outer,box,context.waterFootprints)) continue;
+    const raised=footprint.minHeightMeters!==undefined;
+    if (!raised && context.waterFootprints && wet(outer,box,context.waterFootprints)) continue;
     // Only a vehicle axis can veto a footprint. Paving widths are estimated,
     // and pedestrian paths can connect directly to an entrance.
-    if (roads.some(line=>line.vehicleRoute&&(inRing(line.a,outer)||inRing(line.b,outer)||outer.some((a,i)=>
+    if (!raised && roads.some(line=>line.vehicleRoute&&(inRing(line.a,outer)||inRing(line.b,outer)||outer.some((a,i)=>
       crosses(a,outer[(i+1)%outer.length]!,line.a,line.b))))) continue;
     const clearance=footprint.kind==='residential' ? 3.2 : .3;
     const touch={west:box.west-clearance/m[0],east:box.east+clearance/m[0],north:box.north-clearance/m[1],south:box.south+clearance/m[1]};
     const adjacent=neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch));
-    const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,context.pedestrianAreas??[]);
+    const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,context.pedestrianAreas??[],gradeFor);
     if (!result) continue;
     buildings.push(result); points+=total;
     if (buildingPacketBytes({schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings})>L.maxCellBytes) {

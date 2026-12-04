@@ -18,6 +18,7 @@ export type RoofOrientation = 'along' | 'across';
 export const BUILDING_VERSION = 'procedural-buildings-v1';
 export const BUILDING_LIMITS = Object.freeze({
   maxOuterPoints: 64, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
+  maxBuildingHeightMeters: 350, minElevatedThicknessMeters: .12,
   maxStairCollisionTrianglesPerCell: 3072,
   maxGardenWallTrianglesPerBuilding: 54,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
@@ -50,6 +51,11 @@ interface RoofAxis {
 export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly id: string;
   readonly featureId?: string;
+  readonly parentFeatureId?: string;
+  /** Source height to the underside. The tagged height still measures the top from grade. */
+  readonly minHeightMeters?: number;
+  /** Representative perimeter points of a complete source parent. */
+  readonly gradeOutline?: readonly BuildingPoint[];
   readonly countryCode?: string;
   readonly regionCode?: string;
   /** Structural material from cadastral evidence. Cladding is chosen separately. */
@@ -69,6 +75,8 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
 
 export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly id: string;
+  readonly parentFeatureId?: string;
+  readonly minHeightMeters?: number;
   readonly sourceKey: string;
   readonly outer: readonly BuildingVertex[];
   readonly holes: readonly (readonly BuildingVertex[])[];
@@ -110,6 +118,7 @@ export function buildingSeed(value: string): number {
 
 function buildingBytes(b: GeneratedBuilding): number {
   return 512 + (b.constructionYear===undefined?0:8) + ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
+    (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
     (b.garageAccess ? 32 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
@@ -117,6 +126,7 @@ function buildingBytes(b: GeneratedBuilding): number {
 
 export function buildingFoundationBottom(building: GeneratedBuilding, ring: number, edge: number,
   ground: number, overlap: number): number {
+  if (building.minHeightMeters !== undefined) return building.baseY;
   const floor = building.foundationFloors?.[ring]?.[edge] ?? ground;
   return Math.min(building.baseY, Math.min(ground, floor) - overlap);
 }
@@ -145,6 +155,8 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
   const min=terrain.bounds.min, max=terrain.bounds.max, radius=BUILDING_LIMITS.maxFootprintSpanMeters;
   let cellPoints=0;
   for (const b of packet.buildings) {
+    const lifted=b?.minHeightMeters!==undefined;
+    const offset=b?.minHeightMeters??0;
     if (!b||typeof b.id!=='string'||!b.id||b.id.length>256||ids.has(b.id)||typeof b.sourceKey!=='string'||
       !b.sourceKey||b.sourceKey.length>320||!Array.isArray(b.outer)||!Array.isArray(b.holes)||
       b.outer.length<3||b.outer.length>BUILDING_LIMITS.maxOuterPoints||
@@ -162,9 +174,13 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
         b.partyWallEdges?.includes(b.garageAccess.edge)||!Number.isFinite(b.garageAccess.fraction)||
         b.garageAccess.fraction<=0||b.garageAccess.fraction>=1))||
       (b.venue!==undefined&&!['town-hall','hospital'].includes(b.venue))||
+      (b.parentFeatureId!==undefined&&(typeof b.parentFeatureId!=='string'||!/^\d{1,20}$/.test(b.parentFeatureId)))||
+      (lifted&&(!Number.isFinite(offset)||offset<=0||b.foundationFloors!==undefined||
+        b.garageAccess!==undefined||b.shopFrontEdges!==undefined))||
       !Number.isInteger(b.floors)||b.floors<1||b.floors>30||
-      !Number.isFinite(b.baseY)||!Number.isFinite(b.height)||b.height<1.8||b.height>350||
-      !Number.isFinite(b.roofHeight)||b.roofHeight<0||b.roofHeight>30||b.height+b.roofHeight>350+1e-8||
+      !Number.isFinite(b.baseY)||!Number.isFinite(b.height)||b.height<(lifted?BUILDING_LIMITS.minElevatedThicknessMeters:1.8)||
+      !Number.isFinite(b.roofHeight)||b.roofHeight<0||b.roofHeight>30||
+      b.height+b.roofHeight+offset>BUILDING_LIMITS.maxBuildingHeightMeters+1e-8||
       !['residential','commercial','industrial','civic'].includes(b.kind)||
       !buildingProfiles.includes(b.profile)||
       !['gable','hip','flat','terrace','shed','pyramid','mansard'].includes(b.roofStyle)||
@@ -198,9 +214,11 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
         edgeFloors.some((y: unknown) => y !== null && (typeof y !== 'number' || !Number.isFinite(y) ||
           y > b.baseY || b.baseY-y > BUILDING_LIMITS.maxFoundationDropMeters+.1)))) fail();
       for (const point of ring) {
+        const gradeDelta=b.baseY-offset-point?.[1];
         if (!Array.isArray(point)||point.length!==3||!point.every(Number.isFinite)||
           point[0]<min[0]-radius||point[0]>max[0]+radius||point[2]<min[2]-radius||point[2]>max[2]+radius||
-          b.baseY-point[1]<-.01||b.baseY-point[1]>BUILDING_LIMITS.maxFoundationDropMeters+.1) fail();
+          gradeDelta<(lifted?-BUILDING_LIMITS.maxFoundationDropMeters-.1:-.01)||
+          gradeDelta>BUILDING_LIMITS.maxFoundationDropMeters+.1) fail();
       }
     }
     cellPoints+=buildingPoints;

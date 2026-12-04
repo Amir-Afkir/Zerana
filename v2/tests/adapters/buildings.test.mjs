@@ -49,34 +49,42 @@ const id={z:16,x:32768,y:32768};
 const rect=(w,n,e,s)=>[[w,n],[e,n],[e,s],[w,s]];
 const outer=rect(1024,1024,1100,1112), hole=rect(1040,1040,1055,1070).reverse();
 
-function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad=false}={}) {
+function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad=false,parts=[]}={}) {
   const pbf=new Pbf();
-  const layer=(name,geometry,type,props)=>pbf.writeMessage(3,(_,p)=>{
+  const layer=(name,features)=>pbf.writeMessage(3,(_,p)=>{
     p.writeStringField(1,name); p.writeVarintField(15,2); p.writeVarintField(5,4096);
-    const entries=Object.entries(props);
-    for (const [k,v] of entries) {
-      p.writeStringField(3,k);
-      p.writeMessage(4,(_,q)=>typeof v==='number'?q.writeVarintField(5,v):q.writeStringField(1,v),null);
+    let offset=0;
+    for (const {id,geometry,type,props} of features) {
+      const entries=Object.entries(props);
+      for (const [k,v] of entries) {
+        p.writeStringField(3,k);
+        p.writeMessage(4,(_,q)=>typeof v==='number'?q.writeVarintField(5,v):q.writeStringField(1,v),null);
+      }
+      p.writeMessage(2,(_,q)=>{
+        q.writeVarintField(1,id); q.writePackedVarint(2,entries.flatMap((_,i)=>[offset+i,offset+i])); q.writeVarintField(3,type);
+        q.writePackedVarint(4,geometry);
+      },null);
+      offset+=entries.length;
     }
-    p.writeMessage(2,(_,q)=>{
-      q.writeVarintField(1,42); q.writePackedVarint(2,entries.flatMap((_,i)=>[i,i])); q.writeVarintField(3,type);
-      q.writePackedVarint(4,geometry);
-    },null);
   },null);
-  let x=0,y=0;
-  const commands=[];
-  for (const ring of rings) {
-    commands.push(9);
-    for (let i=0;i<ring.length;i++) {
-      if (i===1) commands.push((ring.length-1)*8+2);
-      const [u,v]=ring[i], dx=u-x, dy=v-y;
-      commands.push(dx<0?-dx*2-1:dx*2,dy<0?-dy*2-1:dy*2);
-      x=u; y=v;
+  const polygon=rings=>{
+    let x=0,y=0;
+    const commands=[];
+    for (const ring of rings) {
+      commands.push(9);
+      for (let i=0;i<ring.length;i++) {
+        if (i===1) commands.push((ring.length-1)*8+2);
+        const [u,v]=ring[i], dx=u-x, dy=v-y;
+        commands.push(dx<0?-dx*2-1:dx*2,dy<0?-dy*2-1:dy*2);
+        x=u; y=v;
+      }
+      commands.push(15);
     }
-    commands.push(15);
-  }
-  layer('road',[9,0,20,10,8192,0],2,{class:'street',type:'residential',structure:'none',layer:0});
-  layer('building',bad?[9,0,0,10000002]:commands,3,properties);
+    return commands;
+  };
+  layer('road',[{id:42,geometry:[9,0,20,10,8192,0],type:2,props:{class:'street',type:'residential',structure:'none',layer:0}}]);
+  layer('building',[{id:42,geometry:bad?[9,0,0,10000002]:polygon(rings),type:3,props:properties},
+    ...parts.map(({id,rings,props})=>({id,geometry:polygon(rings),type:3,props}))]);
   return pbf.finish();
 }
 
@@ -92,6 +100,64 @@ test('shared tile decodes a building footprint, courtyard and measured propertie
   assert.equal(b.featureId,'42');
   assert.equal(b.holes.length,1);
   assert.ok(t.decodedBytes>t.roadDecodedBytes&&t.buildingBytes>0);
+});
+
+test('raised parts inherit a parent use and leave a solid passable soffit at the mapped height',()=>{
+  const parts=[
+    {id:43,rings:[rect(1024,1024,1040,1112)],props:{type:'building:part',building_id:42,height:3}},
+    {id:44,rings:[outer,hole],props:{type:'building:part',building_id:42,min_height:3,height:10}},
+    {id:45,rings:[outer],props:{type:'building:part',building_id:42,min_height:11,height:10}},
+  ];
+  const loaded=decodeVectorSnapshot(encodeMvt([outer],{properties:{type:'school',height:14,extrude:'false'},parts}),id,metadata,true);
+  assert.equal(loaded.buildingError,null);
+  assert.deepEqual(loaded.buildings.map(b=>b.featureId),['43','44']);
+  const [lower,lifted]=loaded.buildings;
+  assert.equal(lifted.parentFeatureId,'42');
+  assert.equal(lifted.use,'education');
+  assert.equal(lifted.gradeOutline,lower.gradeOutline);
+  assert.equal(lifted.minHeightMeters,3);
+  const u=(lifted.outer[0][0]+lifted.outer[2][0])/2,v=(lifted.outer[0][1]+lifted.outer[2][1])/2;
+  const owner={scheme:'web-mercator',level:19,x:Math.floor(u*2**19),y:Math.floor(v*2**19)};
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(owner,new TerrainSampler(source),32);
+  const packet=buildBuildingPacket(terrain,loaded.buildings,source);
+  validateBuildingPacket(packet,terrain);
+  const upper=packet.buildings.find(b=>b.minHeightMeters===3);
+  assert.ok(upper);
+  assert.equal(upper.height,7);
+  assert.equal(upper.roofHeight,0);
+  const volume={...packet,buildings:[upper]};
+  const cell={root:new Group(),resources:new Set(),packet:terrain};
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const staged=view.stage(cell,volume);
+  assert.equal(staged.doors.length,0);
+  assert.equal(staged.geometry.boundingBox.min.y,Math.fround(upper.baseY));
+  const soffit=staged.soffits.get(upper.id);
+  assert.equal(soffit.length,24,'a courtyard stays open in the ceiling');
+  const physics=new TerrainPhysics([terrain],terrain.anchor);
+  const wallIndex=buildBuildingWallIndex(terrain,volume,undefined,undefined,undefined,[],staged.soffits);
+  physics.setBuildingWalls(terrain,wallIndex);
+  const [a,b,c]=soffit;
+  const x=(a[0]+b[0]+c[0])/3,z=(a[2]+b[2]+c[2])/3;
+  const foot=[x,upper.baseY-3+.02,z];
+  const capsule={foot,up:[0,1,0],height:1.8,radius:.3};
+  assert.ok(Math.abs(physics.move(capsule,[2,0,0]).position[0]-x-2)<.01);
+  assert.ok(physics.move(capsule,[0,3,0]).position[1]<upper.baseY-1.79);
+  physics.dispose();view.remove(staged);
+});
+
+test('a detailed source outline fits the cell budget while keeping its bounds and courtyard',()=>{
+  const street=Array.from({length:77},(_,i)=>[1024+i,1024+i%2]);
+  const outline=[...street,[1100,1112],[1024,1112]];
+  const tile=decodeVectorSnapshot(encodeMvt([outline,hole]),id,metadata,true);
+  assert.equal(tile.buildingError,null);
+  const [building]=tile.buildings;
+  assert.ok(building.outer.length<=64);
+  assert.equal(building.holes.length,1);
+  for (const [axis,min,max] of [[0,1024,1100],[1,1024,1112]]) {
+    const values=building.outer.map(point=>point[axis]*2**28-32768*4096);
+    assert.equal(Math.min(...values),min);
+    assert.equal(Math.max(...values),max);
+  }
 });
 
 test('survey roofs retain the mapped identity and reject competing footprint matches',()=>{

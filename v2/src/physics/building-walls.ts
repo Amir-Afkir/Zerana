@@ -32,8 +32,9 @@ function ringContact([x, , z]: Vec3, ring: readonly BuildingVertex[]): { inside:
 }
 
 function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
-  const bottom = Math.min(building.baseY, ...building.outer.map(v => v[1]),
-    ...(building.foundationFloors ?? []).flatMap(ring => ring.filter(y => y !== null)));
+  const bottom = building.minHeightMeters!==undefined ? building.baseY :
+    Math.min(building.baseY, ...building.outer.map(v => v[1]),
+      ...(building.foundationFloors ?? []).flatMap(ring => ring.filter(y => y !== null)));
   if (foot[1] >= building.baseY+building.height || foot[1]+CAPSULE_HEIGHT_METERS <= bottom) return false;
   const outside = ringContact(foot, building.outer);
   if (outside.near) return true;
@@ -45,7 +46,7 @@ function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
  * can add visual detail without changing the movement surface. */
 export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: BuildingPacket, avoidFoot?: Vec3,
   spawnFoot?: Vec3, entries?: ReadonlyMap<string, BuildingEntry | readonly BuildingEntry[]>,
-  gardenWalls: readonly Vec3[] = []): TriangleIndex | null {
+  gardenWalls: readonly Vec3[] = [], soffits?: ReadonlyMap<string, readonly Vec3[]>): TriangleIndex | null {
   if (packet.schema!==BUILDING_VERSION || packet.terrainSourceId!==terrain.sourceId ||
       packet.buildings.length>BUILDING_LIMITS.maxBuildingsPerCell || [avoidFoot,spawnFoot].some(foot => foot && !foot.every(Number.isFinite)) ||
       gardenWalls.length%3 || gardenWalls.length>3*packet.buildings.length*BUILDING_LIMITS.maxGardenWallTrianglesPerBuilding ||
@@ -78,6 +79,17 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
     // An enterable building retains an exit even when a saved player is inside.
     if (!openings.length && ((avoidFoot && wouldEncloseCapsule(building, avoidFoot)) ||
         (spawnFoot && wouldEncloseCapsule(building, spawnFoot)))) continue;
+    const soffit=soffits?.get(building.id);
+    if (soffit) {
+      // Earcut needs at most N + 2H - 2 planar triangles for N vertices and H holes.
+      const maxTriangles=rings.reduce((sum,ring)=>sum+ring.length,0)+2*building.holes.length-2;
+      if (building.minHeightMeters===undefined||soffit.length%3||soffit.length>3*maxTriangles||
+        soffit.some(p=>p.length!==3||p[1]!==building.baseY||!p.every(Number.isFinite))) throw new Error('INVALID_BUILDING_SOFFIT');
+      for (const point of soffit) {
+        indices.push(positions.length/3);
+        positions.push(...point);
+      }
+    }
     for (const [ringIndex, ring] of rings.entries()) for (let i=0; i<ring.length; i++) {
       const [ax, ay, az] = ring[i]!;
       const [bx, by, bz] = ring[(i+1)%ring.length]!;

@@ -15,7 +15,12 @@ export function minimumFacadeHeight(floors: number): number {
 
 /** Use one vertical layout for visible rows, door clearances and interior slabs.
  * A conflicting height takes precedence over a storey count that cannot fit. */
-export function facadeLevels(building: { readonly floors: number }, wallHeight: number, use: GroundFloorUse) {
+export function facadeLevels(building: { readonly floors: number; readonly minHeightMeters?: number }, wallHeight: number, use: GroundFloorUse) {
+  if (building.minHeightMeters!==undefined) {
+    const rows=Math.max(1,Math.min(30,building.floors,Math.floor(wallHeight/MIN_UPPER_STOREY+1e-8)));
+    const storey=wallHeight/rows;
+    return {rows,first:storey,upper:storey,roomHeight:0};
+  }
   const rows = Math.max(1,Math.min(30,building.floors,1+Math.floor((wallHeight-minimumFacadeHeight(1)+1e-8)/MIN_UPPER_STOREY)));
   const average = wallHeight/rows;
   const preferred = SERVICE_USES.has(use) ? 3.25 : use === 'retail' ? 3.05 : PUBLIC_USES.has(use) ? 2.85 : 2.50;

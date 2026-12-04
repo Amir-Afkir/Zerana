@@ -123,6 +123,7 @@ export function regionalAssembly(input,id){
     const outside=baseline.filter(b=>{
       const candidate=bounds(b.outer),[x,y]=center(candidate);
       if(x<box[0]||x>box[2]||y<box[1]||y>box[3])return false;
+      if(b.minHeightMeters!==undefined)return true;
       const overlaps=buildings.filter(row=>overlapsBuilding(row.footprintBounds,candidate));
       if (overlaps.length===1) {
         const row=overlaps[0];

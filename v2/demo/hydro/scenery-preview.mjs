@@ -10,7 +10,7 @@ import { meters } from '../../src/geo/units.ts';
 import { clipEnvironmentCell, environmentAt } from '../../src/generation/environment/kernel.ts';
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { surveyedStoneBankCover } from '../regional/assembly.mjs';
-import { buildBuildingPacket, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
+import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
 import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
@@ -91,7 +91,13 @@ function sectorFrame(id, relief, source) {
     const local = transformPoint(vec, transform);
     return [local[0], local[1] + lift, local[2]];
   };
-  return { id, anchor, steps, sample, toUV, geographic, atHeight, metric, base };
+  const gradeAt = ([u,v]) => {
+    const uv=toUV(u,v);
+    if (!source) return sample(uv)?.[1]??NaN;
+    const height=source.heightAt(point(...geographic(uv),0));
+    return atHeight(uv,height)[1];
+  };
+  return { id, anchor, steps, sample, toUV, geographic, atHeight, gradeAt, metric, base };
 }
 
 function layerBuilder(kind, withFacades = false, capacity = LAYER_VERTICES[kind]) {
@@ -479,6 +485,8 @@ function streetFacade(a,b,winding,roads,metric) {
 function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null) {
   const withFacades=district||!!streets;
   const buildings = layerBuilder('buildings',withFacades), seen = new Set();
+  const gradeFor=buildingGradeSampler(frame.gradeAt);
+  let elevatedBuildings=0;
   const ordered = [...footprints].sort((a,b) => (b.heightMeters??0) - (a.heightMeters??0) || a.id.localeCompare(b.id));
   for (const footprint of ordered) {
     if (!buildings.room(32)) break;
@@ -496,14 +504,21 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     if (points.some(p=>!p)) continue;
     const heights = points.map(p=>p[1]), high = Math.max(...heights), low = Math.min(...heights);
     if (high-low > BUILDING_LIMITS.maxFoundationDropMeters) continue;
-    const style = buildingVisualStyle(footprint,frame.geographic(owner),ground,high,low,Math.min(width,depth));
-    const top = high + style.height, wallColor = colorsOf(style.wallColor);
-    const levels = facadeLevels(style,style.height,style.groundFloorUse);
+    const lift=footprint.minHeightMeters;
+    const reference=gradeFor(footprint,high);
+    const grade=lift===undefined?high:reference;
+    if (Math.max(grade-low,high-grade)>BUILDING_LIMITS.maxFoundationDropMeters) continue;
+    const baseY=grade+(lift??0);
+    const soffit=lift===undefined?null:triangulate(rings).indices;
+    if (soffit&&!buildings.room(pointCount*9+soffit.length)) continue;
+    const style = buildingVisualStyle(footprint,frame.geographic(owner),ground,high,low,Math.min(width,depth),reference);
+    const top = baseY + style.height, wallColor = colorsOf(style.wallColor);
+    const levels = facadeLevels(lift===undefined?style:{...style,minHeightMeters:lift},style.height,style.groundFloorUse);
     const windowed=['residential','commercial','mixed','office'].includes(style.use)
       || style.use==='unknown'&&style.kind==='residential'&&style.floors>=2;
     const streetWindows=!!streets&&windowed;
     // The shader shares one quad for masonry windows, modern bays and shop fronts.
-    const facadeType=district?1:style.groundFloorUse==='retail'?4:
+    const facadeType=district?1:lift===undefined&&style.groundFloorUse==='retail'?4:
       (style.kind==='residential'&&(style.floors<=3||(style.constructionYear??2000)<1948))?2:3;
     const winding=streetWindows?Math.sign(rings[0].reduce((area,p,i)=>{
       const next=rings[0][(i+1)%rings[0].length];
@@ -512,18 +527,30 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     // The foundations overlap the coarse terrain and the roof uses the same height authority as the detailed model.
     for (const [index, ring] of rings.entries()) for (let i = 0; i < ring.length; i++) {
       const j = (i + 1) % ring.length, a = ground[index][i], b = ground[index][j];
-      const middle = frame.sample(interpolate(ring[i],ring[j],.5));
-      const base = Math.min(a[1],b[1],middle?.[1]??a[1])-.3;
+      const middle = lift===undefined?frame.sample(interpolate(ring[i],ring[j],.5)):null;
+      const base = lift===undefined?Math.min(a[1],b[1],middle?.[1]??a[1])-.3:baseY;
       const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/2.7));
       const windows=district||index===0&&streetWindows&&streetFacade(ring[i],ring[j],winding,streets,frame.metric);
-      const bottom=(base-high)*levels.rows/style.height;
+      const bottom=(base-baseY)*levels.rows/style.height;
       buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],top,b[2]],[a[0],top,a[2]]],
         [owner,owner,owner,owner],wallColor,false,windows?sceneryWindowGrid(bays,bottom,facadeType,levels,style.height):undefined);
     }
     roofFaces(buildings,frame,rings,ground,top,style,owner);
+    if (soffit) {
+      const underside=wallColor.map(channel=>channel*.62);
+      for (let i=0;i<soffit.length;i+=3) {
+        const face=soffit.slice(i,i+3).map(index=>[points[index][0],baseY,points[index][2]]);
+        const [a,b,c]=face;
+        const y=(b[2]-a[2])*(c[0]-a[0])-(b[0]-a[0])*(c[2]-a[2]);
+        if (y>0) face.reverse();
+        buildings.face(face,[owner,owner,owner],underside);
+      }
+      elevatedBuildings++;
+    }
     seen.add(footprint.id);
   }
-  return buildings.finish();
+  const layer=buildings.finish();
+  return layer&&{...layer,elevatedBuildings};
 }
 
 function coverClass(cover, [u,v]) {
@@ -585,7 +612,7 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const footprints = tile.buildings??[];
     const survey=landscape?.intersects(id)?landscape:null;
     const cover = urbanGround(frame,environment ? buildLandCover(environment,id,surveyedStoneBankCover(id),
-      [],profile?.footprints,undefined,survey?.surfaces) : null,footprints);
+      [],profile?.footprints,undefined,survey?.surfaces) : null,footprints.filter(b=>b.minHeightMeters===undefined));
     const ground = cover&&groundCover(frame,cover);
     const streets=footprints.length ? frontageSegments(frame,tile) : null;
     const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover,loireQuaysInCell(source,id)),waterLayer(frame,profile,ground?.map),

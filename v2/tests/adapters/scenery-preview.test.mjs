@@ -320,3 +320,17 @@ test('distant houses inherit the resolved storeys on the wall facing a mapped st
   const [plain]=buildSceneryPreview({tiles:[restricted],relief,revision:'fixture'});
   assert.equal(plain.layers.find(layer=>layer.kind==='buildings').facades,undefined);
 });
+
+test('distant raised volumes retain both mapped elevations and a downward-facing soffit',()=>{
+  const outer=rectangle(.44,.44,.49,.5).map(ll);
+  const shell={id:'volume',sourceKey:'fixture',outer,holes:[],heightMeters:10,levels:null,roofHint:'flat',kind:'civic'};
+  const make=building=>buildSceneryPreview({tiles:[roadTile([],[building])],relief,revision:'fixture'})[0]
+    .layers.find(layer=>layer.kind==='buildings');
+  const raised=make({...shell,minHeightMeters:3}), grounded=make(shell);
+  const elevations=layer=>Array.from(layer.positions).filter((_,i)=>i%3===1);
+  const top=Math.max(...elevations(grounded));
+  assert.ok(Math.abs(Math.max(...elevations(raised))-top)<.0001);
+  assert.ok(Math.abs(Math.min(...elevations(raised))-(top-7))<.0001);
+  assert.equal(raised.elevatedBuildings,1);
+  assert.ok(raised.normals.some((v,i)=>i%3===1&&v<-.99));
+});

@@ -31,6 +31,7 @@ function bakeTile({ terrain, roads, water, buildings }) {
   fillSurface(ctx, water, '#345563');
   ctx.fillStyle = '#303d44';
   for (const building of buildings?.buildings ?? []) {
+    if (building.minHeightMeters!==undefined) continue;
     ctx.beginPath();
     for (const ring of [building.outer, ...building.holes]) {
       ctx.moveTo(ring[0][0], ring[0][2]);

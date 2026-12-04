@@ -2,25 +2,21 @@ import { BUILDING_LIMITS, buildingSeed } from '../../src/generation/buildings/mo
 import { pointInRing } from '../../src/generation/environment/kernel.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { buildingSite, normalizeBuildingProperties } from './properties.mjs';
+import { gradeOutline, signedArea, simplifyOutline } from './simplify-outline.mjs';
 
 export { normalizeBuildingProperties } from './properties.mjs';
 
 const MAX_FEATURES = 6000;
 const MAX_POINTS = 24000;
+const MAX_PARENT_POINTS = 8192;
+const MAX_ELEVATED_POINTS = 12000;
 const MAX_POI_FEATURES = 4096;
 const MAX_SITE_POINTS = 512;
 const empty = (buildingError = null) => ({ buildings: [], buildingBytes: 0, buildingError });
 const normalize = p => ((p % 1) + 1) % 1;
 const exactPoint = (x,y,extent=1) => ({u:fraction(x,extent),v:fraction(y,extent)});
-
-function area2(path) {
-  let sum = 0;
-  for (let i = 0; i < path.length; i++) {
-    const [x,y] = path[i], [xx,yy] = path[(i+1)%path.length];
-    sum += x*yy-xx*y;
-  }
-  return sum;
-}
+const mappedId = value => Number.isSafeInteger(value)&&value>=0 || typeof value==='string'&&/^\d{1,20}$/.test(value)
+  ? String(value) : undefined;
 
 // Normalize the start of each ring before deriving identity from the global
 // coordinates. MVT feature indices and byte hashes can change on republishing.
@@ -74,6 +70,17 @@ function containedSiteUse(sites,outer,holes,extent,west,north,east,south) {
   return match;
 }
 
+function inheritedPartProperties(attributes, parent) {
+  return {
+    ...attributes,
+    ...(attributes.use==='unknown' ? {kind:parent.kind,use:parent.use} : {}),
+    ...(attributes.typology==='unknown' ? {typology:parent.typology} : {}),
+    ...(attributes.countryCode===undefined && parent.countryCode ? {countryCode:parent.countryCode} : {}),
+    ...(attributes.regionCode===undefined && parent.regionCode ? {regionCode:parent.regionCode} : {}),
+    ...(attributes.wallMaterial===undefined && parent.wallMaterial ? {wallMaterial:parent.wallMaterial} : {}),
+  };
+}
+
 /**
  * Reuse the already parsed Streets tile and its bounded polygon-command
  * reader. The core owner of a complete buffered footprint is unique.
@@ -85,44 +92,92 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
   if (![1,2].includes(layer.version)||!Number.isInteger(layer.extent)||layer.extent<1||
     layer.extent>65536||layer.length>MAX_FEATURES) return empty('BUILDING_MVT_LAYER');
   const buildings=[],seen=new Set(),extent=layer.extent, denominator=extent*2**id.z;
+  const metresPerUnit=2*Math.PI*6378137/(denominator*Math.cosh(Math.PI*(1-2*(id.y+.5)/2**id.z)));
   const sites=sitePoints(tile.layers.poi_label,extent);
   const sourceKey=`${metadata.providerId}/${metadata.version}/${id.z}/${id.x}/${id.y}@${metadata.digest}`;
-  let count=0, bytes=128;
+  const geo=path=>path.map(([x,y])=>[(id.x*extent+x)/denominator,(id.y*extent+y)/denominator]);
+  let count=0, elevatedPoints=0, parentPoints=0, bytes=128;
   try {
+    const features=[], potentialParents=new Map();
     for (let i=0;i<layer.length;i++) {
       const feature=layer.feature(i);
       if (feature.type!==3) continue;
       const props=feature.properties;
-      if (props.underground===true||props.underground==='true'||Number(props.min_height??0)>1.5||
-        props.extrude===false||props.extrude==='false') continue;
-      const d=readPaths(feature,MAX_POINTS-count);
-      count+=d.points;
+      if (props.underground===true||props.underground==='true') continue;
+      const featureId=mappedId(feature.id), parentFeatureId=mappedId(props.building_id);
+      if (featureId!==undefined && parentFeatureId===undefined && props.type!=='building:part') potentialParents.set(featureId,feature);
+      if (props.extrude===false||props.extrude==='false') continue;
+      features.push({feature,featureId,parentFeatureId});
+    }
+    const parents=new Map();
+    function parentFor(parentId) {
+      if (parentId===undefined) return;
+      if (parents.has(parentId)) return parents.get(parentId);
+      const source=potentialParents.get(parentId);
+      if (!source) return;
+      const parent={attributes:normalizeBuildingProperties(source.properties)};
+      parents.set(parentId,parent);
+      if (parentPoints>=MAX_PARENT_POINTS) return parent;
+      try {
+        const {paths,points}=readPaths(source,MAX_PARENT_POINTS-parentPoints);
+        parentPoints+=points;
+        // A complete parent in the source buffer supplies the same ground
+        // reference to parts whose centres fall into different render cells.
+        const shells=paths.filter(path=>path.length>=3&&signedArea(path)>0);
+        if (shells.length!==1||clipped(shells[0],extent)) return parent;
+        const shell=shells[0];
+        parent.gradeOutline=geo(gradeOutline(shell));
+        bytes+=parent.gradeOutline.length*32;
+      } catch { parentPoints=MAX_PARENT_POINTS; }
+      return parent;
+    }
+    for (const {feature,featureId,parentFeatureId} of features) {
+      const props=feature.properties;
+      const tagged=normalizeBuildingProperties(props);
+      const lift=tagged.minHeightMeters;
+      if (lift!==undefined ? tagged.heightMeters===null||tagged.heightMeters-lift<BUILDING_LIMITS.minElevatedThicknessMeters : Number(props.min_height??0)>1.5) continue;
+      let d;
+      if (lift===undefined) {
+        d=readPaths(feature,MAX_POINTS-count);
+        count+=d.points;
+      } else {
+        if (elevatedPoints>=MAX_ELEVATED_POINTS) continue;
+        try {d=readPaths(feature,MAX_ELEVATED_POINTS-elevatedPoints);}
+        catch { elevatedPoints=MAX_ELEVATED_POINTS; continue; }
+        elevatedPoints+=d.points;
+      }
       const polygons=[];
       for (const path of d.paths) {
         const deduped=path.filter(([x,y],i)=>{const [u,v]=path[(i+path.length-1)%path.length];return x!==u||y!==v;});
-        const area=area2(deduped);
+        const area=signedArea(deduped);
         if (!area||deduped.length<3) continue;
         if (area>0) polygons.push([deduped]);
         else if (polygons.length) polygons.at(-1).push(deduped);
       }
-      const attributes=normalizeBuildingProperties(props);
-      for (const [outer,...holes] of polygons) {
+      const parent=parentFor(parentFeatureId);
+      const attributes=parent ? inheritedPartProperties(tagged,parent.attributes) : tagged;
+      for (const polygon of polygons) {
+        if (clipped(polygon[0],extent)) continue;
+        const simplified=simplifyOutline(polygon,metresPerUnit);
+        if (!simplified) continue;
+        const [outer,...holes]=simplified;
         const n=outer.length+holes.reduce((sum,ring)=>sum+ring.length,0);
-        if (n>BUILDING_LIMITS.maxFootprintPoints||outer.length>BUILDING_LIMITS.maxOuterPoints||clipped(outer,extent)) continue;
-        const xs=outer.map(p=>p[0]),ys=outer.map(p=>p[1]);
+        // Ownership and stable IDs use the source outline so reductions never
+        // shift a building into another streaming cell or invalidate a saved door.
+        const xs=polygon[0].map(p=>p[0]),ys=polygon[0].map(p=>p[1]);
         const west=Math.min(...xs),north=Math.min(...ys),east=Math.max(...xs),south=Math.max(...ys);
         const x=(west+east)/2,y=(north+south)/2;
         if (x<0||x>=extent||y<0||y>=extent) continue;
-        const geo=path=>path.map(([x,y])=>[(id.x*extent+x)/denominator,(id.y*extent+y)/denominator]);
         const exterior=geo(outer),interiors=holes.map(geo);
-        const signature=[ringKey(exterior),...interiors.map(ringKey).sort()].join('/');
-        const featureId=Number.isSafeInteger(feature.id)&&feature.id>=0?String(feature.id):undefined;
-        const key=`${metadata.providerId}/building/${featureId??'geometry'}/${buildingSeed(signature).toString(36)}-${buildingSeed(signature.split('').reverse().join('')).toString(36)}`;
+        const [identity,...courts]=simplified===polygon?[exterior,...interiors]:polygon.map(geo);
+        const signature=[ringKey(identity),...courts.map(ringKey).sort()].join('/');
+        const key=`${metadata.providerId}/building/${featureId??'geometry'}/${buildingSeed(signature).toString(36)}-${buildingSeed(signature.split('').reverse().join('')).toString(36)}`+
+          (lift===undefined?'':`/${lift}-${tagged.heightMeters}`);
         if (seen.has(key)) continue;
         seen.add(key);
         // A venue's point can supply the use of a generic shell. Keep explicit
         // building and tenant tags, and decline ambiguous or courtyard matches.
-        const site=sites.length ? containedSiteUse(sites,outer,holes,extent,west,north,east,south) : undefined;
+        const site=lift===undefined && sites.length ? containedSiteUse(sites,outer,holes,extent,west,north,east,south) : undefined;
         let activity;
         if (site?.groundFloorUse && ['unknown','residential','commercial','mixed'].includes(attributes.use)
           && [undefined,'unknown'].includes(attributes.groundFloorUse)) activity={groundFloorUse:'retail'};
@@ -132,8 +187,10 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
         }
         buildings.push({id:key,sourceKey,outer:exterior,holes:interiors,...attributes,
           ...activity,
+          ...(parentFeatureId!==undefined?{parentFeatureId}:{}),
+          ...(parent?.gradeOutline?{gradeOutline:parent.gradeOutline}:{}),
           ...(featureId!==undefined?{featureId}:{})});
-        bytes+=48*n+512;
+        bytes+=48*n+512+(parentFeatureId?.length??0)*2+(lift===undefined?0:8);
       }
     }
   } catch {

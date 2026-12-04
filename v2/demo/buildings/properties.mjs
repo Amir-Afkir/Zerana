@@ -1,3 +1,5 @@
+import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
+
 const groups = [
   ['residential', 'house', 'house detached bungalow cabin hut houseboat farm maison pavillon'],
   ['residential', 'terraced', 'terrace terraced semi_detached'],
@@ -141,12 +143,14 @@ export function normalizeBuildingProperties(properties = {}) {
   const roofHeightMeters = number(properties.roof_height ?? properties['roof:height'],0,30);
   const roofOrientation = key(properties.roof_orientation ?? properties['roof:orientation']);
   const roofDirectionDegrees = direction(properties.roof_direction ?? properties['roof:direction']);
-  const heightMeters = number(properties.height ?? properties.height_meters,1.8,350);
+  const heightMeters = number(properties.height ?? properties.height_meters,1.8,BUILDING_LIMITS.maxBuildingHeightMeters);
+  const minHeightMeters = number(properties.min_height ?? properties['building:min_height'],0,BUILDING_LIMITS.maxBuildingHeightMeters);
   const levelValue = number(properties.levels ?? properties.num_floors ?? properties['building:levels'],1,30);
   return {
     ...(/^[A-Z]{2}$/.test(properties.iso_3166_1 ?? '') ? { countryCode:properties.iso_3166_1 } : {}),
     ...(/^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(properties.iso_3166_2 ?? '') ? { regionCode:properties.iso_3166_2 } : {}),
     kind, typology, use, heightMeters, levels: levelValue === null ? null : Math.round(levelValue),
+    ...(minHeightMeters ? {minHeightMeters} : {}),
     ...(venue && use === venueUse ? {venue} : {}),
     ...(groundFloorUse === undefined ? {} : {groundFloorUse}),
     ...(wallMaterial === undefined ? {} : {wallMaterial}),

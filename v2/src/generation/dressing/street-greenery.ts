@@ -544,6 +544,7 @@ export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTex
     const root=base([u,v]);
     const radius=species===3 ? .34 : species===4 ? .23 : .17;
     if (!root || !clearApproach(root,radius) || footprints.some(({building,left,right,near,far})=>
+        (building.minHeightMeters===undefined||building.baseY-root[1]<=1.3)&&
         root[0]>=left-radius-.02&&root[0]<=right+radius+.02&&root[2]>=near-radius-.02&&root[2]<=far+radius+.02&&
         buildingOccupies(root,radius+.02,building)) || blocked.some(excludes=>excludes(root,radius))) continue;
     placement.push(root[0],root[1]-.014,root[2],species+(seed>>>24)/256);
