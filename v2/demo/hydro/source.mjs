@@ -34,7 +34,7 @@ import { cutShore, mappedBanks, shoreFace } from './shore-mesh.mjs';
 import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
-import { applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches } from './loire-elevation.mjs';
+import { applyLoireBridgeSurvey, applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches } from './loire-elevation.mjs';
 import { LOIRE_CURRENT_REVISION, LOIRE_CURRENT_CREDIT } from '../regional/loire-current.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
@@ -211,13 +211,14 @@ export class HydroSource {
     const localGraph=retainHydroRoadContext(graphContext,regionId,22);
     const crossings=deferHydroCrossings(localGraph,geometry),graph=crossings.graph;
     const field=engineering?buildRealEngineeringRegion(regionId,graph,raw.source,revision):null;
-    let bridges=buildBridgeProfiles(graphContext,source,profile,regionId);
+    const bridgeSurvey=applyLoireBridgeSurvey(raw.source,graphContext);
+    let bridges=buildBridgeProfiles(bridgeSurvey.graph,source,profile,regionId);
     let roadCut=null;
     const candidateCut=buildDryRoadCuts(graphContext,source,bridges);
     if(candidateCut.cutCount){
       const cutRaw={...raw.source,heightAt:position=>meters(raw.source.heightAt(position)-candidateCut.loweringAt(position))};
       const cutSource=new HydroConditionedElevationSource(cutRaw,profile);
-      const revised=new Map(buildBridgeProfiles(graphContext,cutSource,profile,regionId,candidateCut.bridgeKeys).map(bridge=>[bridge.key,bridge]));
+      const revised=new Map(buildBridgeProfiles(bridgeSurvey.graph,cutSource,profile,regionId,candidateCut.bridgeKeys).map(bridge=>[bridge.key,bridge]));
       // Adopt excavation and both levels together, with the original bridge topology intact.
       if([...candidateCut.bridgeKeys].every(key=>revised.has(key))){
         roadCut=candidateCut;source=cutSource;
@@ -228,7 +229,7 @@ export class HydroSource {
     try{withRamps=attachBridgeRamps(bridges,graphContext,source,roadCut?.bridgeKeys);}catch(error){
       if(!(error instanceof RangeError)&&!['HYDRO_CONTEXT_INCOMPLETE','RASTER_SAMPLE_UNAVAILABLE'].includes(error.message))throw error;
     }
-    const bridgeCandidates=bridgesForRegion(withRamps,regionId);
+    const bridgeCandidates=bridgesForRegion([...withRamps,...bridgeSurvey.profiles],regionId);
     // Geometry, numeric views, decoded DEM and nodal cache are all charged.
     const pointCount=geometry.reduce((s,g)=>s+g.primitives.reduce((n,p)=>n+p.polygon.length,0),0);
     const owner=completeTiles[ownerIndex];
@@ -322,7 +323,8 @@ export class HydroSource {
       // does not depend on the player crossing into that sector first.
       const available=tiles.some(tile=>tile.features.some(feature=>feature.attributes.structure==='bridge'));
       const graph=available?buildRoadGraph(tiles):null;
-      const profiles=graph?buildBridgeProfiles(region.basinSurvey?surveyBasinCrossing(graph):graph,region.source,region.profile):[];
+      const survey=graph?applyLoireBridgeSurvey(region.raw,region.basinSurvey?surveyBasinCrossing(graph):graph):null;
+      const profiles=survey?[...buildBridgeProfiles(survey.graph,region.source,region.profile),...survey.profiles]:[];
       const merged=new Map([...profiles,...region.bridgeProfiles].map(bridge=>[bridge.key,bridge]));
       const preview=[...merged.values()].map(({widthMeters,thicknessMeters,stations})=>({
         widthMeters,thicknessMeters,stations:stations.map(({u,v,heightMeters})=>({u,v,heightMeters})),

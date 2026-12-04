@@ -803,3 +803,50 @@ test('Loire terrain corrects a high river ramp with the same datum fit in neighb
     }
   }
 });
+
+test('Combleux shares the measured embankment, quays and bridge deck across nearby regions',async t=>{
+  const {applyLoireBridgeSurvey,applyLoireElevation,loireQuaysInCell,loireReliefTouches}=await import('../../demo/hydro/loire-elevation.mjs');
+  const {fraction}=await import('../../src/generation/roads/exact.ts');
+  const {default:combleux}=await import('../../demo/regional/catalog/combleux-elevation.json');
+  const fetch=t.mock.method(globalThis,'fetch',async asset=>{
+    assert.match(String(asset),/combleux-elevation\.json$/);
+    return Response.json(combleux);
+  });
+  const elevation=(x,y)=>({layer:'elevation',tile:`15/${x}/${y}`,sha256:'c'.repeat(64)});
+  const center=elevation(16564,11404),east=elevation(16565,11404),north=elevation(16564,11403);
+  const raw={...sourceHeight,heightAt:()=>98,heightBounds:()=>({minimumMeters:98,maximumMeters:98})};
+  assert.equal(loireReliefTouches([east]),true);
+  assert.equal(await applyLoireElevation(raw,[east]),raw);
+  const [a,b]=await Promise.all([applyLoireElevation(raw,[center,east]),applyLoireElevation(raw,[center,north])]);
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(a.evidenceId,b.evidenceId);
+  assert.match(a.evidenceId,/combleux-lidar/);
+  assert.ok(a.refinedReliefTiles.has(center.tile));
+  const high=geodeticDegrees(1.9869,47.89870,0), low=geodeticDegrees(1.9869,47.89890,0);
+  assert.ok(a.heightAt(high)-a.heightAt(low)>1.5);
+  assert.equal(a.heightAt(high),b.heightAt(high));
+  assert.equal(a.heightAt(geodeticDegrees(1.9822,47.89870,0)),98);
+  const quayCell={level:16,x:33129,y:22808};
+  const quays=loireQuaysInCell(a,quayCell);
+  assert.equal(quays.length,4);
+  assert.deepEqual(quays,loireQuaysInCell(b,quayCell));
+  assert.ok(quays.every(wall=>wall.stations.length>=4&&wall.stations.every(station=>station.topMeters-station.bottomMeters>2)));
+  assert.equal(loireQuaysInCell(a,{level:16,x:33128,y:22808}).length,0);
+  const point=(lon,lat)=>{
+    const p=geodeticDegrees(lon,lat,0),{u,v}=projectMercator(p.longitudeRad,p.latitudeRad);
+    const scale=2**42;
+    return {u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
+  };
+  const mapped={key:'patache',attributes:{structure:'bridge'},a:point(1.98540732,47.89889284),b:point(1.98541135,47.89902052)};
+  const ground={...mapped,key:'ground',attributes:{structure:'ground'}};
+  const graph={edges:[mapped,ground]};
+  const surveyed=applyLoireBridgeSurvey(a,graph);
+  assert.deepEqual(surveyed.graph.edges,[ground]);
+  assert.equal(surveyed.profiles.length,1);
+  assert.deepEqual(surveyed.profiles,applyLoireBridgeSurvey(b,graph).profiles);
+  const [deck]=surveyed.profiles;
+  assert.ok(deck.spanStartMeters>0&&deck.spanEndMeters>deck.spanStartMeters);
+  assert.ok(deck.stations.at(-1).distanceMeters>deck.spanEndMeters);
+  assert.equal(applyLoireBridgeSurvey(raw,graph).graph,graph);
+  assert.deepEqual(applyLoireBridgeSurvey(a,{edges:[mapped,{...mapped,key:'duplicate'}]}).profiles,[]);
+});
