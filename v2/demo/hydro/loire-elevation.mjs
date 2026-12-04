@@ -27,6 +27,39 @@ export function loireQuaysInCell(source,{level,x,y}){
     stations.every(({v})=>v>(y+1)/scale+margin)));
 }
 
+export function withQuayWaterlines(source,hydrology){
+  if(!source.quayWalls?.length)return source;
+  const quayWalls=source.quayWalls.map(wall=>({...wall,stations:wall.stations.map((station,i,stations)=>{
+    const {u,v,bottomMeters,topMeters}=station;
+    const previous=stations[Math.max(0,i-1)],next=stations[Math.min(i+1,stations.length-1)];
+    const [mx,my]=metricAt([u,v]);
+    const east=(next.u-previous.u)*mx,south=(next.v-previous.v)*my;
+    const length=Math.hypot(east,south);
+    if(length<.01)return station;
+    const reach=wall.thicknessMeters*.5+.65;
+    const du=-south/length*reach/mx,dv=east/length*reach/my;
+    const waterAt=(x,y)=>{
+      try{
+        const {waterHeightMeters:height,distanceToShoreMeters:distance,kind}=hydrology.sampleUV(x,y,bottomMeters);
+        if(kind!=='LINEAR_WATERWAY'&&height!==null&&height>=bottomMeters-.24&&height<=topMeters+.15&&
+          distance!==null&&distance>=-1.10&&distance<=2.4)return {height,distance};
+      }catch(error){
+        if(!['HYDRO_CONTEXT_INCOMPLETE','HYDRO_CLEARANCE_LIMIT','HYDRO_SAMPLE_BUDGET'].includes(error.message))throw error;
+      }
+      return null;
+    };
+    const left=waterAt(u-du,v-dv),right=waterAt(u+du,v+dv);
+    // At a lock divider both sides may genuinely be wet. On a bank the
+    // closer side owns the stain, including when both probes are just dry.
+    const both=left?.distance>=0&&right?.distance>=0;
+    if(left&&(both||!right||left.distance>right.distance+.12))return {...station,leftWaterlineMeters:left.height,
+      ...(both?{rightWaterlineMeters:right.height}:{})};
+    if(right&&(!left||right.distance>left.distance+.12))return {...station,rightWaterlineMeters:right.height};
+    return station;
+  })}));
+  return {...source,quayWalls};
+}
+
 function compileLoireSurvey(document,site){
   const elevation=compileElevationSurvey(document,site);
   const quays=(document.quayWalls??[]).slice(0,32).map(([id,rows])=>({

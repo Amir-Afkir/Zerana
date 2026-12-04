@@ -1,8 +1,10 @@
 import type { RoadAttributes, RoadCategory } from './model.js';
 
 /** Versioned visual defaults, not observations and not lane-count inference. */
-export const ROAD_STYLE_VERSION = 'road-surface-style-v6';
-export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13, compactedTrail: 14 } as const;
+export const ROAD_STYLE_VERSION = 'road-surface-style-v7';
+export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13, compactedTrail: 14, wetQuay: 15 } as const;
+/** Distant masonry packs metres above water beside the legacy 1–2 range. */
+export const QUAY_WATERLINE_OFFSET=64;
 export type SurfaceMaterial = 'asphalt' | 'paved-path' | 'earth';
 export interface RoadSurfaceStyle {
   readonly widthMeters: number;

@@ -18,7 +18,7 @@ import { districtStreetDressing, streetTreeShape, treePlotCandidates, woodlandTr
 import { canopyPreview } from './canopy-preview.mjs';
 import { metricFactors } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { haramPavingAt, makkahClockBaseAt, nearMakkah } from '../../src/generation/landmarks/catalog.ts';
-import { DEFAULT_ROAD_WIDTHS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
+import { DEFAULT_ROAD_WIDTHS, QUAY_WATERLINE_OFFSET, ROAD_MATERIAL_MODE, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { ROAD_SIDEWALK_WIDTH_METERS } from '../../src/generation/roads/street-layout.ts';
 import { buildRetainingWallGeometry } from '../../src/generation/bridges/retaining-wall-mesh.ts';
@@ -270,7 +270,8 @@ function roadLayer(frame, tile, bridgeProfiles, cover, quays) {
     const quay=new Float32Array(layer.positions.length/3*2);
     for(let i=0;i<wallVertices;i++){
       quay[2*i]=walls.paintCoordinates[3*i];
-      quay[2*i+1]=1+walls.paintCoordinates[3*i+1];
+      const wet=walls.paintCoordinates[3*i+2]===ROAD_MATERIAL_MODE.wetQuay;
+      quay[2*i+1]=(wet?QUAY_WATERLINE_OFFSET:1)+walls.paintCoordinates[3*i+1];
     }
     return {...layer,quay};
   };

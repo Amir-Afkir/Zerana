@@ -35,7 +35,7 @@ import { isOnWaterGeometry, reconcilePondRoadEdges } from './pond-roads.mjs';
 import { applyBasinSurvey, BASIN_SURVEY_CREDIT, surveyedBasin, surveyBasinCrossing } from './basin-survey.mjs';
 import { applyCombleuxWater, COMBLEUX_WATER_REVISION } from './combleux-water-survey.mjs';
 import { applyPasteurElevation, PASTEUR_ELEVATION_CREDIT, pasteurReliefTouches } from './pasteur-elevation.mjs';
-import { applyLoireBridgeSurvey, applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches, preloadLoireElevation } from './loire-elevation.mjs';
+import { applyLoireBridgeSurvey, applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches, preloadLoireElevation, withQuayWaterlines } from './loire-elevation.mjs';
 import { LOIRE_CURRENT_REVISION, LOIRE_CURRENT_CREDIT } from '../regional/loire-current.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
@@ -69,7 +69,7 @@ function regionAddress(id,includeBuildings,engineering){
   const address=hydroSourceRegion(id);
   return {...address,cacheKey:`${address.key}:${Number(includeBuildings)}:${Number(engineering)}`};
 }
-const BRIDGE_VERSION='procedural-bridges-v11';
+const BRIDGE_VERSION='procedural-bridges-v12';
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(v=>v.toString(16).padStart(2,'0')).join('');
 const readset = rows => {
   assertWaterReadSets(rows,[]);
@@ -212,6 +212,7 @@ export class HydroSource {
       ...(engineering?[REAL_ENGINEERING_VERSION]:[])]);abort(signal);
     const profile=buildWaterSurfaceProfile(tiles,geometry,raw.source,revision,surveyUsed ? surveyedBasin : undefined);
     let source=new HydroConditionedElevationSource(raw.source,profile);
+    const quaySource=withQuayWaterlines(raw.source,source);
     const region=regionFromProfile(geometry[ownerIndex],profile,tiles.map(t=>t.sourceKey));
     const localGraph=retainHydroRoadContext(graphContext,regionId,22);
     const crossings=deferHydroCrossings(localGraph,geometry),graph=crossings.graph;
@@ -244,7 +245,8 @@ export class HydroSource {
     const engineeringBytes=field?field.diagnostics.segments*256+field.diagnostics.indexReferences*16+262144:0;
     const surveyedBytes=[...surveyedWater.values()].reduce((sum,t)=>sum+(t===owner?0:t.features.filter(f=>f.openWater)
       .reduce((n,f)=>n+f.paths.reduce((p,path)=>p+path.length*192,0),0)),0);
-    const baseBytes=(raw.decodedHeightBytes||0)+region.levels.byteLength+pointCount*256+tiles.reduce((s,t)=>s+t.pointCount*192,0)+owner.pointCount*192+graph.edges.length*1200+graph.nodes.length*256+786432+engineeringBytes+surveyedBytes+
+    const quayBytes=(quaySource.quayWalls??[]).reduce((sum,wall)=>sum+128+wall.stations.length*112,0);
+    const baseBytes=(raw.decodedHeightBytes||0)+region.levels.byteLength+pointCount*256+tiles.reduce((s,t)=>s+t.pointCount*192,0)+owner.pointCount*192+graph.edges.length*1200+graph.nodes.length*256+786432+engineeringBytes+surveyedBytes+quayBytes+
       crossingsPoints.length*128+(footprintTile?.structureBytes||0)+(roadCut?.bytes||0);
     const bridgeBytes=bridgeCandidates.reduce((sum,b)=>sum+512+b.stations.length*96+b.supports.length*112+
       (b.rampSourceKeys?.reduce((bytes,key)=>bytes+key.length*2+32,0)||0),0);
@@ -254,7 +256,7 @@ export class HydroSource {
     const drapedGraph=rampEdges.size?{...graph,edges:graph.edges.filter(edge=>!rampEdges.has(edge.key))}:graph;
     const bridgeEstimate=baseBytes+(bridgeProfiles.length?bridgeBytes:0);
     const wallCandidates=[...planRetainingWalls(bridgeProfiles,graphContext,source,roadCut?.shoulders),
-      ...loireQuaysInCell(raw.source,regionId)];
+      ...loireQuaysInCell(quaySource,regionId)];
     const wallBytes=wallCandidates.reduce((bytes,wall)=>bytes+128+wall.key.length*2+wall.stations.length*96,0);
     const retainingWalls=bridgeEstimate+wallBytes<=WATER_LIMITS.regionBytes?wallCandidates:[];
     const estimate=bridgeEstimate+(retainingWalls.length?wallBytes:0);
@@ -270,7 +272,7 @@ export class HydroSource {
     const requiredBytes=estimate+buildingsBytes+(keepInferred?inferredBytes:0), visualBytes=waterVisualContextBytes(region.geometry);
     const keepWaterVisuals=requiredBytes+visualBytes<=WATER_LIMITS.regionBytes;
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
-    const result={key,revision,reads,source,raw:raw.source,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
+    const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
@@ -318,7 +320,7 @@ export class HydroSource {
       const revision=`${HYDRO_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}${visualRevisions}${waterSurvey}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
-    return {source:region.raw,attributions:region.attributions,profile:region.profile,landscape:region.landscape,
+    return {source:region.quaySource,attributions:region.attributions,profile:region.profile,landscape:region.landscape,
       bridges:()=>this.previewBridges(region,()=>tiles.map(tile=>readTile(sourceTileKey(tile)))),sectors};
   }
   previewBridges(region,readTiles){

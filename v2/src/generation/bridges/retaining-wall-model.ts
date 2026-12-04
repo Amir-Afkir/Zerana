@@ -25,6 +25,8 @@ export interface RetainingWallStation {
   readonly bottomMeters: number;
   readonly topMeters: number;
   readonly guardHeightMeters: number;
+  readonly leftWaterlineMeters?: number;
+  readonly rightWaterlineMeters?: number;
 }
 
 export interface RetainingWall {

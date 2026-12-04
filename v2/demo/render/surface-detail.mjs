@@ -7,6 +7,7 @@ import { roadRepair,roadWear,roadWetness } from './road-weathering.mjs';
 import { sportPaint, sportPaintFunctions } from './sport-paint.mjs';
 import { randomSample, seamlessNoise } from './tile-noise.mjs';
 import { COVER_EDGE_BIT, COVER_ID_MASK } from './ground-cover.mjs';
+import { bankWeathering } from './bank-weathering.mjs';
 
 const PERIOD_METERS = 16;
 const TEXTURE_SIZE = 256;
@@ -45,11 +46,8 @@ const GROUND = /* glsl */`
   diffuseColor.rgb *= mix(vec3(1.0), variation, 1.0 - smoothstep(32.0, 115.0, distanceMeters));
 `;
 const SHORE_WALL = /* glsl */`
-  float waterline=vZeranaTileUv.y;
-  float damp=1.-smoothstep(.06+.16*zeranaDetail.r,.29+.22*zeranaDetail.r,waterline);
-  float deposit=smoothstep(.42,.76,zeranaDetail.b)*damp;
-  diffuseColor.rgb*=mix(vec3(1.),vec3(.57,.62,.48),damp)*mix(.83,1.18,zeranaDetail.g);
-  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.075,.088,.045),deposit*.24);
+  vec2 weathering=zeranaBankWeathering(vZeranaTileUv.y,.68*zeranaDetail.r+.32*zeranaDetail.b);
+  diffuseColor.rgb*=zeranaBankTint(weathering)*mix(.83,1.18,zeranaDetail.g);
 `;
 const id = cover => `${LAND_SURFACE_IDS[cover]}.0`;
 const COVER_FUNCTIONS = /* glsl */`
@@ -254,8 +252,16 @@ const ROAD = district => /* glsl */`
     float use=smoothstep(.31,.70,.65*zeranaDetail.r+.35*zeranaDetail.g);
     diffuseColor.rgb*=mix(vec3(.86+.20*use),vec3(.62,.67,.47),verge*.55);
   } else if (stoneWall) {
-    float dampStone=1.-smoothstep(.20+.08*zeranaDetail.r,.63+.12*zeranaDetail.g,vZeranaRoad.y);
-    diffuseColor.rgb*=mix(vec3(1.),vec3(.67,.69,.59),dampStone)*mix(.91,1.08,zeranaDetail.g);
+    if(wetQuay){
+      float runoff=zeranaQuayRunoff(vZeranaRoad.x,vZeranaRoad.y);
+      vec2 weathering=zeranaBankWeathering(vZeranaRoad.y,runoff);
+      quayFilm=weathering.x;
+      diffuseColor.rgb*=zeranaBankTint(weathering)*mix(.84,1.13,zeranaDetail.r);
+    }else{
+      float footing=1.-smoothstep(.20+.08*zeranaDetail.r,.63+.12*zeranaDetail.g,vZeranaRoad.y);
+      diffuseColor.rgb*=mix(vec3(1.),vec3(.67,.69,.59),footing);
+    }
+    diffuseColor.rgb*=mix(.91,1.09,zeranaDetail.g);
   } else if (mode == ${ROAD_MATERIAL_MODE.steppingStones}.) {
     float station=vZeranaRoad.x/.77;
     float joint=1.-smoothstep(.078,.078+clamp(fwidth(station),.006,.17),abs(fract(station+.5)-.5));
@@ -318,7 +324,9 @@ const ROAD_CLASSIFICATION = district => /* glsl */`
   float mode = floor(vZeranaRoad.z+.5);
   bool compactedTrail = mode==${ROAD_MATERIAL_MODE.compactedTrail}.;
   bool earth = mode==${ROAD_MATERIAL_MODE.earth}. || compactedTrail;
-  bool stoneWall = mode==${ROAD_MATERIAL_MODE.stoneWall}.;
+  bool wetQuay=mode==${ROAD_MATERIAL_MODE.wetQuay}.;
+  bool stoneWall = mode==${ROAD_MATERIAL_MODE.stoneWall}.||wetQuay;
+  float quayFilm=0.;
   // Mode zero also carries the structure-only bridge faces.
   bool concrete = mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}. || mode==${ROAD_MATERIAL_MODE.steppingStones}.
     || (mode<.5 && dot(diffuseColor.rgb,vec3(.333))>.14) ${district ? '' : '|| (mode==3. && abs(vZeranaRoad.y)>.76)'};
@@ -406,7 +414,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const roadOffset=road ? new THREE.Vector3(
     wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v15/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v16/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);
@@ -451,6 +459,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     shader.fragmentShader = /* glsl */`
       ${scanned ? scanUniforms : ''}
       ${wetRoad ? skySampling : ''}
+      ${road||shore ? bankWeathering : ''}
       uniform sampler2D zeranaDetailMap;
       varying vec3 vZeranaPosition;
       varying vec3 vZeranaNormal;
@@ -500,9 +509,9 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       shader.fragmentShader=shader.fragmentShader.replace(rough,rough+'\nroughnessFactor=mix(roughnessFactor,max(.45,scanSurface.b),scanWeight*.8);')
         .replace(normals,normals+'\n'+scanNormal);
     }
-    if(shore)shader.fragmentShader=shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
+    if(shore||road)shader.fragmentShader=shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
       #include <metalnessmap_fragment>
-      roughnessFactor=mix(roughnessFactor,.58,damp*.64);
+      roughnessFactor=mix(roughnessFactor,.53,${shore?'weathering.x':'quayFilm'}*.68);
     `);
     if(wetRoad){
       const currentNormals=scanned ? scanNormal : '#include <normal_fragment_maps>';

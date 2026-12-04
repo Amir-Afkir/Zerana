@@ -14,6 +14,8 @@ import { loadLandscapeSurvey } from '../../demo/regional/landscape-survey.mjs';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { buildRetainingWallGeometry } from '../../src/generation/bridges/retaining-wall-mesh.ts';
+import { QUAY_WATERLINE_OFFSET, ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts';
+import { withQuayWaterlines } from '../../demo/hydro/loire-elevation.mjs';
 import pasteur from '../../demo/regional/catalog/pasteur-landscape.json';
 import loire from '../../demo/regional/catalog/loire-landscape.json';
 import combleux from '../../demo/regional/catalog/combleux-landscape.json';
@@ -109,15 +111,23 @@ test('a surveyed quay shares wall geometry with the street layer and the road co
     const [u,v]=ll(uv);
     return {u,v,bottomMeters:31,topMeters:35,guardHeightMeters:0};
   })};
-  const [sector]=buildSceneryPreview({tiles:[roadTile([])],revision:'quay',source:{...source,quayWalls:[wall]},relief});
+  const fitted=withQuayWaterlines({...source,quayWalls:[wall]},{sampleUV(_u,v){
+    return v<wall.stations[0].v?{waterHeightMeters:32,distanceToShoreMeters:.1,kind:'FLOWING_WATER'}:
+      {waterHeightMeters:32,distanceToShoreMeters:-2.3,kind:'FLOWING_WATER'};
+  }});
+  assert.ok(fitted.quayWalls[0].stations.every(point=>point.leftWaterlineMeters===32&&point.rightWaterlineMeters===undefined));
+  const [sector]=buildSceneryPreview({tiles:[roadTile([])],revision:'quay',source:fitted,relief});
   const [layer]=sector.layers;
   assert.equal(layer.kind,'road');
-  const shared=buildRetainingWallGeometry(sector,[wall]);
+  const shared=buildRetainingWallGeometry(sector,fitted.quayWalls);
   assert.ok(shared.indices.length>0);
   assert.deepEqual(layer.positions,Float32Array.from(shared.positions));
   assert.deepEqual(layer.indices,Uint16Array.from(shared.indices));
   assert.ok(layer.uvs.every((v,i)=>Math.abs(v-(i%2===0?shared.uvs[i]:1-shared.uvs[i]))<1e-6));
   assert.ok(layer.quay.some((v,i)=>i%2===0&&v>0));
+  const waterline=shared.paintCoordinates.flatMap((mode,i)=>i%3===2&&mode===ROAD_MATERIAL_MODE.wetQuay?[Math.floor(i/3)]:[]);
+  assert.ok(waterline.length>0&&waterline.length<shared.positions.length/3);
+  for(const i of waterline)assert.equal(layer.quay[i*2+1],Math.fround(QUAY_WATERLINE_OFFSET+shared.paintCoordinates[i*3+1]));
   assert.ok(sceneryTransfer([sector]).includes(layer.quay.buffer));
 });
 

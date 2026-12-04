@@ -116,7 +116,7 @@ export function buildRetainingWallGeometry(terrain: Pick<TerrainCellPacket, 'id'
       for (const j of [0, i, i + 1]) {
         const p = points[j]!, vertex = polygon[j]!;
         const uv = [clamp01(vertex.u * n - x), clamp01(1 - (vertex.v * n - y))];
-        const paint = material === ROAD_MATERIAL_MODE.stoneWall ? [vertex.distanceMeters, vertex.wallHeight, material] : [0, 0, 0];
+        const paint = material ? [vertex.distanceMeters, vertex.wallHeight, material] : [0, 0, 0];
         const key = [...p, ...unit, ...color, ...uv, ...paint].join(',');
         let index = vertices.get(key);
         if (index === undefined) {
@@ -156,17 +156,26 @@ export function buildRetainingWallGeometry(terrain: Pick<TerrainCellPacket, 'id'
       return section(stations, i, wall.thicknessMeters, distance);
     });
     const body = stone ? QUAY_STONE : CONCRETE, cap = stone ? QUAY_COPING : CAP;
-    const quad = (a: Vertex, b: Vertex, c: Vertex, d: Vertex, color: Vec3): void => {
-      triangle([a, b, c], color, material);
-      triangle([a, c, d], color, material);
+    const quad = (a: Vertex, b: Vertex, c: Vertex, d: Vertex, color: Vec3, faceMaterial:number=material): void => {
+      triangle([a, b, c], color, faceMaterial);
+      triangle([a, c, d], color, faceMaterial);
     };
     const band = (a: WallEdges, b: WallEdges, baseA: number, baseB: number, headA: number, headB: number,
       color: Vec3, foot = 0): void => {
       const p = a.distanceMeters, q = b.distanceMeters;
-      quad(altitude(a.left, baseA, foot, p), altitude(a.left, headA, 1, p),
-        altitude(b.left, headB, 1, q), altitude(b.left, baseB, foot, q), color);
-      quad(altitude(a.right, baseA, foot, p), altitude(b.right, baseB, foot, q),
-        altitude(b.right, headB, 1, q), altitude(a.right, headA, 1, p), color);
+      for (const side of ['left','right'] as const) {
+        const waterA=foot===0?a.station[`${side}WaterlineMeters`]:undefined;
+        const waterB=foot===0?b.station[`${side}WaterlineMeters`]:undefined;
+        // A single face must not interpolate between separate lock levels.
+        const wet=stone&&waterA!==undefined&&waterB!==undefined&&Math.abs(waterB-waterA)<.45;
+        const lowA=altitude(a[side],baseA,wet?baseA-waterA:foot,p);
+        const highA=altitude(a[side],headA,wet?headA-waterA:1,p);
+        const lowB=altitude(b[side],baseB,wet?baseB-waterB:foot,q);
+        const highB=altitude(b[side],headB,wet?headB-waterB:1,q);
+        const mode=wet?ROAD_MATERIAL_MODE.wetQuay:material;
+        if(side==='left')quad(lowA,highA,highB,lowB,color,mode);
+        else quad(lowA,lowB,highB,highA,color,mode);
+      }
     };
     for (let i = 1; i < sections.length; i++) {
       const a = sections[i - 1]!, b = sections[i]!;

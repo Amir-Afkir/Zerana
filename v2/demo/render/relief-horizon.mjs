@@ -4,8 +4,10 @@ import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { projectMercator } from '../../src/geo/mercator.ts';
 import { nearMakkah } from '../../src/generation/landmarks/catalog.ts';
+import { QUAY_WATERLINE_OFFSET } from '../../src/generation/roads/surface-style.ts';
 import { MAX_RELIEF_TILES } from '../hydro/relief-preview.mjs';
 import { setWaterLighting, waterLightingUniforms, waterMaterial, waterOptics } from './water-surface-view.mjs';
+import { bankWeathering } from './bank-weathering.mjs';
 import { CANOPY_CARD_BYTES,CANOPY_INSTANCE_BYTES,distantCanopyMesh } from './distant-canopy.mjs';
 import { CANOPY_STRIDE } from '../hydro/canopy-preview.mjs';
 
@@ -103,7 +105,7 @@ function addWaterReflection(shader, water, weight) {
 
 function maskMaterial(material, coverage, facades = false, water, quayElevation) {
   material.customProgramCacheKey = () => water ? `scenery-water-cover/${Number(!!water.sky)}` :
-    facades ? 'scenery-window-grid' : quayElevation!==undefined ? 'scenery-quay-stone' : 'relief-coverage';
+    facades ? 'scenery-window-grid' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
     shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
@@ -139,7 +141,7 @@ function maskMaterial(material, coverage, facades = false, water, quayElevation)
       shader.vertexShader='attribute vec2 sceneryQuay; uniform float quayElevation; varying vec3 vSceneryQuay;\n'+shader.vertexShader
         .replace('#include <begin_vertex>',`#include <begin_vertex>
           vSceneryQuay=vec3(sceneryQuay.x,position.y+quayElevation,sceneryQuay.y*(1.-step(.65,abs(normal.y))));`);
-      shader.fragmentShader='varying vec3 vSceneryQuay;\n'+shader.fragmentShader
+      shader.fragmentShader='varying vec3 vSceneryQuay;\n'+bankWeathering+shader.fragmentShader
         .replace('#include <color_fragment>',`#include <color_fragment>
           vec2 course=vSceneryQuay.xy/vec2(.88,.39);
           vec2 phaseWidth=fwidth(course);
@@ -150,8 +152,15 @@ function maskMaterial(material, coverage, facades = false, water, quayElevation)
             vec2 joint=smoothstep(vec2(.025),vec2(.025)+clamp(phaseWidth,vec2(.004),vec2(.2)),edge);
             float grain=fract(sin(dot(floor(course),vec2(17.37,61.29)))*4199.7);
             float detail=1.-smoothstep(.20,.65,max(phaseWidth.x,phaseWidth.y));
-            float footing=1.-smoothstep(0.,.68,vSceneryQuay.z-1.);
-            diffuseColor.rgb*=mix(1.,mix(.69,.88+.23*grain,joint.x*joint.y),detail)*mix(1.,.86,footing);
+            vec3 tint;
+            if(vSceneryQuay.z>${QUAY_WATERLINE_OFFSET/2}.){
+              float waterline=vSceneryQuay.z-${QUAY_WATERLINE_OFFSET}.;
+              tint=zeranaBankTint(zeranaBankWeathering(waterline,zeranaQuayRunoff(vSceneryQuay.x,waterline)));
+            }else{
+              float footing=1.-smoothstep(0.,.68,vSceneryQuay.z-1.);
+              tint=vec3(mix(1.,.86,footing));
+            }
+            diffuseColor.rgb*=mix(1.,mix(.69,.88+.23*grain,joint.x*joint.y),detail)*tint;
           }
         `);
     }
