@@ -2,6 +2,7 @@ import { regionalMercator } from '../regional/contract.mjs';
 import { compileElevationSurvey, elevationSurveyTiles } from './elevation-survey.mjs';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { value } from '../../src/generation/roads/exact.ts';
+import { fetchSurveyAsset } from '../regional/survey-download.mjs';
 
 function surveySite(key,asset,[west,south,east,north],featherMeters,refinements,wallThicknessMeters){
   const tiles=elevationSurveyTiles([...regionalMercator([west,north]),...regionalMercator([east,south])]);
@@ -44,14 +45,7 @@ function compileLoireSurvey(document,site){
 }
 
 function loadSurvey(site){
-  site.loading??=(async()=>{
-    for(let attempt=0;attempt<2;attempt++)try{
-      const response=await fetch(site.asset,{signal:AbortSignal.timeout(4200)});
-      if(response.ok)return compileLoireSurvey(await response.json(),site);
-      if(response.status<500&&response.status!==429)break;
-    }catch{/* Retry a failed download before selecting the fallback for this worker. */}
-    return null;
-  })();
+  site.loading??=fetchSurveyAsset(site.asset,document=>compileLoireSurvey(document,site));
   return site.loading;
 }
 

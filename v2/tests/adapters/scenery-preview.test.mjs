@@ -16,6 +16,7 @@ import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts
 import { buildRetainingWallGeometry } from '../../src/generation/bridges/retaining-wall-mesh.ts';
 import pasteur from '../../demo/regional/catalog/pasteur-landscape.json';
 import loire from '../../demo/regional/catalog/loire-landscape.json';
+import combleux from '../../demo/regional/catalog/combleux-landscape.json';
 
 const z = 16, scale = 2 ** z, x = 33196, y = 22545, extent = 4096;
 const ll = ([u,v]) => [(u+x)/scale,(v+y)/scale];
@@ -200,6 +201,29 @@ test('Loire sand and woodland survive the handoff between a neighbouring sector 
   assert.ok(crowns.some(plant=>plant.variant==='scrub'));
   assert.deepEqual(approach.featuresAt(riverTile),crowns);
   assert.equal(fetch.mock.calls.filter(call=>call.arguments[0].pathname.endsWith('/loire-landscape.json')).length,1);
+});
+
+test('Combleux shares surveyed river plants across tiles and retries transient delivery errors', async t => {
+  const fetch=t.mock.method(globalThis,'fetch',async url=>{
+    assert.ok(url.pathname.endsWith('/combleux-landscape.json'));
+    return fetch.mock.callCount()===0?new Response(null,{status:503}):Response.json(combleux);
+  });
+  const west=loadLandscapeSurvey({z:16,x:33129,y:22808});
+  const east=loadLandscapeSurvey({z:16,x:33130,y:22808});
+  assert.equal(west,east);
+  const landscape=await west;
+  assert.equal(fetch.mock.callCount(),2);
+  assert.equal(landscape.revision,'ign-combleux-landscape-v1');
+  const tiles=[33129,33130].map(x=>landscape.featuresAt({level:16,x,y:22808}).filter(plant=>plant.kind==='tree'));
+  for(const plants of tiles){
+    assert.ok(plants.some(plant=>plant.variant==='scrub'));
+    const tree=plants.find(plant=>plant.heightMeters>8);
+    assert.ok(tree);
+    const [u,v]=tree.coordinates[0];
+    const fromStreet=landscape.featuresAt({level:19,x:Math.floor(u*2**19),y:Math.floor(v*2**19)});
+    assert.ok(fromStreet.includes(tree));
+  }
+  assert.equal(new Set(tiles.flat().map(plant=>plant.id)).size,tiles.flat().length);
 });
 
 test('district horizon continues the ground, roads and settled vegetation between sectors', () => {

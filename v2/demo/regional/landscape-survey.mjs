@@ -1,6 +1,7 @@
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { regionalMercator } from './contract.mjs';
 import { coversSemoySurvey } from './roof-survey.mjs';
+import { fetchSurveyAsset } from './survey-download.mjs';
 
 const lidarCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD et CoSIA</a>';
 const semoyCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
@@ -19,6 +20,8 @@ const surveys=[
     credit:lidarCredit,covers:coversRectangle([1.90968,47.90864],[1.91297,47.90571])},
   {asset:new URL('./catalog/loire-landscape.json',import.meta.url),revision:'ign-loire-orleans-landscape-v2',
     credit:loireCredit,covers:coversRectangle([1.9000,47.89885],[1.9142,47.89360])},
+  {asset:new URL('./catalog/combleux-landscape.json',import.meta.url),revision:'ign-combleux-landscape-v1',
+    credit:loireCredit,covers:coversRectangle([1.98232,47.90294],[1.99298,47.89570])},
 ];
 const loads=new Map();
 
@@ -84,10 +87,7 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
 
 function loadSurvey(survey){
   if(!loads.has(survey.revision)){
-    const pending=fetch(survey.asset,{signal:AbortSignal.timeout(2400)})
-      .then(async response=>response.ok?compileLandscapeSurvey(await response.json(),survey):null)
-      .catch(()=>null);
-    loads.set(survey.revision,pending);
+    loads.set(survey.revision,fetchSurveyAsset(survey.asset,document=>compileLandscapeSurvey(document,survey)));
   }
   return loads.get(survey.revision);
 }

@@ -1,7 +1,8 @@
 """Compile an IGN LiDAR / CoSIA excerpt into ground classes and vegetation.
 
 Run with the MNS, MNT, LiDAR class GeoTIFF and CoSIA PNG from the same WMS
-grid, the BD TOPO hedges and buildings, and the cadastral parcels. Requires
+grid, the BD TOPO hedges and buildings, and the cadastral parcels. Optional
+BD TOPO paths and water keep foliage roots out of mapped openings. Requires
 numpy, scipy, rasterio, pyproj and shapely. Only the compiled result ships.
 """
 import argparse
@@ -79,6 +80,26 @@ def river_surfaces(orthophoto, labels, above, below, resolution):
     patches=np.bincount(groups.ravel())*resolution**2
     patches[0]=0
     return patches[groups]>=25,floodplain
+
+
+def plant_exclusions(roads, water, extent, lambert):
+    regions = []
+    for path in (roads, water):
+        if not path:
+            continue
+        for feature in json.loads(path.read_text())['features']:
+            attributes = feature['properties']
+            if str(attributes.get('position_par_rapport_au_sol') or 0) != '0':
+                continue
+            geometry = transform(shape(feature['geometry']), lambert.transform, interleaved=False)
+            if path == roads:
+                if attributes.get('etat_de_l_objet') != 'En service':
+                    continue
+                narrow = attributes.get('nature') in ('Sentier', 'Chemin')
+                width = attributes.get('largeur_de_chaussee') or (1.8 if narrow else 4.4)
+                geometry = geometry.buffer(width * .5 + .22)
+            regions.append(geometry.intersection(extent))
+    return unary_union(regions)
 
 
 def hedgerows(path, extent):
@@ -277,6 +298,8 @@ def main():
     for name in ['surface','terrain','classes','cosia','hedges','buildings','parcels','out']:
         parser.add_argument(name,type=Path)
     parser.add_argument('--river-orthophoto',type=Path,help='IGN RGB image on the same Lambert-93 grid for river sediment')
+    parser.add_argument('--roads',type=Path,help='BD TOPO road and trail axes to keep clear of vegetation roots')
+    parser.add_argument('--water',type=Path,help='BD TOPO water polygons to keep clear of vegetation roots')
     args = parser.parse_args()
     latlon = Transformer.from_crs('EPSG:2154','EPSG:4326',always_xy=True).transform
     lambert = Transformer.from_crs('EPSG:4326','EPSG:2154',always_xy=True)
@@ -289,6 +312,11 @@ def main():
         seen = (rgb[3]==255) & (above>0) & (below>0)
         height = np.where(seen,np.maximum(0,above-below),0)
         green = (rgb[0]==70) & (rgb[1]==150) & (rgb[2]==60) & seen
+        exclusions = plant_exclusions(args.roads,args.water,box(*surface.bounds),lambert)
+        if not exclusions.is_empty:
+            row,col = np.nonzero(green)
+            x,y = surface.transform * (col+.5,row+.5)
+            green[row,col] &= ~contains_xy(exclusions,x,y)
         tree_mask = green & (height>=3) & (height<=44)
         shrub_mask = green & (height>=.85) & (height<3) & (ndimage.distance_transform_edt(~tree_mask)*surface.res[0]>.75)
         ground,cover_labels = load_cosia(args.cosia,surface.shape)
@@ -320,6 +348,10 @@ def main():
                 col,row=inverse*lambert.transform(plant[0]/1e6,plant[1]/1e6)
                 if plant[4]==0 and 0<=col<surface.width and 0<=row<surface.height and floodplain[int(row),int(col)]:
                     plant[4]=3
+        # A rounded or averaged crown centre can move back over a path edge.
+        if not exclusions.is_empty:
+            plants = [plant for plant in plants
+                      if not contains_xy(exclusions,*lambert.transform(plant[0]/1e6,plant[1]/1e6))]
         plants = thin_crowns(plants)
         mask = mercator_grid(ground,seen,surface)
     data = dict(version=2,classes=CLASSES,hedges=hedges,**mask,**pack_crowns(plants))
