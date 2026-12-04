@@ -137,6 +137,7 @@ export function regionalAssembly(input,id){
       const canShareUse=row.use==='unknown' || row.use===venue.use;
       const canShareRetail=venue.groundFloorUse==='retail' && ['unknown','residential','commercial','mixed'].includes(row.use);
       return {...row, countryCode:row.countryCode ?? venue.countryCode, regionCode:row.regionCode ?? venue.regionCode,
+        ...(venue.neighborhood ? {neighborhood:venue.neighborhood} : {}),
         ...(canShareUse && venue.use!=='unknown' && venue.use ? {use:venue.use,kind:venue.kind} : {}),
         ...(canShareUse && venue.venue && !row.venue ? {venue:venue.venue} : {}),
         ...(canShareRetail && !row.groundFloorUse ? {groundFloorUse:'retail'} : {})};

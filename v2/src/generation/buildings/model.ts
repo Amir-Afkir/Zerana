@@ -5,6 +5,10 @@ export type BuildingVertex = readonly [x: number, groundY: number, z: number];
 export type BuildingKind = 'residential' | 'commercial' | 'industrial' | 'civic';
 const buildingProfiles = ['masonry', 'coastal', 'temperate', 'modern', 'loire', 'maghreb', 'japanese', 'alpine', 'makkah'] as const;
 export type BuildingProfile = typeof buildingProfiles[number];
+const buildingNeighborhoods = ['compact','residential','industrial','commercial'] as const;
+export type BuildingNeighborhood = typeof buildingNeighborhoods[number];
+export const neighborhoodBaySpacing = (neighborhood?: BuildingNeighborhood): number =>
+  neighborhood==='compact' ? .88 : neighborhood==='residential' ? 1.12 : neighborhood==='industrial' ? 1.25 : 1;
 export type BuildingUse = 'residential' | 'commercial' | 'industrial' | 'religious' | 'education' |
   'healthcare' | 'civic' | 'transport' | 'recreation' | 'agricultural' | 'cultural' | 'utility' | 'mixed' | 'unknown';
 export type BuildingTypology = 'house' | 'terraced' | 'apartment' | 'shop' | 'office' | 'hotel' | 'warehouse' |
@@ -59,6 +63,7 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly gradeOutline?: readonly BuildingPoint[];
   readonly countryCode?: string;
   readonly regionCode?: string;
+  readonly neighborhood?: BuildingNeighborhood;
   /** Structural material from cadastral evidence. Cladding is chosen separately. */
   readonly wallStructure?: BuildingWallMaterial;
   readonly sourceKey: string;
@@ -90,6 +95,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly windowlessShaft?: true;
   readonly kind: BuildingKind;
   readonly profile: BuildingProfile;
+  readonly neighborhood?: BuildingNeighborhood;
   readonly roofStyle: RoofStyle;
   readonly roofAuthority?: 'tagged' | 'estimated' | 'surveyed' | 'simplified';
   readonly wallColor: number;
@@ -197,6 +203,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       b.height+b.roofHeight+offset>BUILDING_LIMITS.maxBuildingHeightMeters+1e-8||
       !['residential','commercial','industrial','civic'].includes(b.kind)||
       !buildingProfiles.includes(b.profile)||
+      (b.neighborhood!==undefined&&!buildingNeighborhoods.includes(b.neighborhood))||
       !['gable','hip','flat','terrace','shed','pyramid','mansard'].includes(b.roofStyle)||
       !['mapped','levels','estimated'].includes(b.heightAuthority)||
       (b.roofAuthority!==undefined&&!['tagged','estimated','surveyed','simplified'].includes(b.roofAuthority))||

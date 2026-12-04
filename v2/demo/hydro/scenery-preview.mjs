@@ -11,7 +11,7 @@ import { clipEnvironmentCell, environmentAt } from '../../src/generation/environ
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { surveyedStoneBankCover } from '../regional/assembly.mjs';
 import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
-import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise } from '../../src/generation/buildings/model.ts';
+import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise, neighborhoodBaySpacing } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
@@ -520,6 +520,7 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     const windowed=['residential','commercial','mixed','office'].includes(style.use)
       || style.use==='unknown'&&style.kind==='residential'&&style.floors>=2;
     const streetWindows=!!streets&&windowed;
+    const baySpacing=2.7*(levels.rows>1 ? neighborhoodBaySpacing(style.neighborhood) : 1);
     // The shader shares one quad for masonry windows, modern bays and shop fronts.
     const facadeType=district?1:lift===undefined&&style.groundFloorUse==='retail'?4:
       (style.kind==='residential'&&(style.floors<=3||(style.constructionYear??2000)<1948))?2:3;
@@ -532,7 +533,7 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       const j = (i + 1) % ring.length, a = ground[index][i], b = ground[index][j];
       const middle = lift===undefined?frame.sample(interpolate(ring[i],ring[j],.5)):null;
       const base = lift===undefined?Math.min(a[1],b[1],middle?.[1]??a[1])-.3:baseY;
-      const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/2.7));
+      const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/baySpacing));
       const windows=!style.windowlessShaft&&(district||index===0&&(highRise||streetWindows&&streetFacade(ring[i],ring[j],winding,streets,frame.metric)));
       const bottom=(base-baseY)*levels.rows/style.height;
       buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],top,b[2]],[a[0],top,a[2]]],

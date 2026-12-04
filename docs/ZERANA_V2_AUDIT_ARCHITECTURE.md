@@ -96,6 +96,16 @@ Le banc de comparaison retrouve les mêmes résultats sur 23 995 calculs de g�
 
 Au même départ à Tokyo, deux marches instrumentées de 18 s ont affiché 25 cellules et gardé le joueur au sol. Dans cet essai, le p95 passe de 50 à 33,3 ms, le p99 de 250 à 66,7 ms et la trame la plus longue de 400 à 100 ms. La distance parcourue passe de 52 à 67 m. Les 40 cellules communes produisent les mêmes données de bâtiments.
 
+## Forme du quartier et finitions
+
+L’analyse de 152 tuiles déjà téléchargées montre que la couverture des usages varie fortement. Les emprises industrielles et commerciales sont présentes dans les secteurs étudiés. Les types des bâtiments restent souvent génériques à Tokyo et Tétouan. Les exports de la couche des bâtiments n’offrent qu’une marge de 33 unités MVT autour du cœur de la tuile. Cette marge représente environ trois à cinq mètres dans ces échantillons.
+
+Le contexte est calculé dans la tuile propriétaire à partir de la surface au sol, des gabarits bas et hauts, de la longueur des rues et de l’occupation des sols. Les statistiques agrégées sont interpolées à partir de mailles d’environ 48 m. Un bâtiment industriel renseigné ou un gabarit compatible au sein d’une emprise industrielle peut recevoir un bardage. Les îlots serrés reprennent des travées plus rapprochées aux étages et les maisons plus espacées utilisent des finitions plus claires. Le modelé des pierres de taille en maçonnerie dense réutilise la texture fine existante et des joints à l’échelle métrique.
+
+La façade et le décor de fond reprennent le même contexte de la source. Une palette interpolée dans le repère mondial corrèle les teintes des bâtiments voisins. Les finitions renseignées passent avant les déductions. Le gabarit, le plan du rez-de-chaussée, la position des seuils et les matériaux explicitement renseignés conservent leurs données d’origine. La classification s’appuie sur les observations disponibles dans chaque tuile. La transition des teintes est continue au sein d’une même catégorie.
+
+Les 152 tuiles ont gardé les mêmes empreintes, hauteurs, identifiants et autres propriétés de source. Parmi les bâtiments décodés sur ces échantillons, 3 567 à Paris, 1 467 à Tétouan et 5 937 à Tokyo sont classés en tissu compact. Semoy compte 1 303 bâtiments de contexte résidentiel et Lyon sud 298 de contexte industriel. Le calcul du contexte, isolé sur 80 tuiles, atteint une médiane de 0,86 ms par tuile et un p95 de 4,96 ms sur la machine de test. Il intervient au décodage de la tuile dans le worker, sans requête cartographique ni texture supplémentaire.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

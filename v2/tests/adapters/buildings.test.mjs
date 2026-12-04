@@ -49,7 +49,7 @@ const id={z:16,x:32768,y:32768};
 const rect=(w,n,e,s)=>[[w,n],[e,n],[e,s],[w,s]];
 const outer=rect(1024,1024,1100,1112), hole=rect(1040,1040,1055,1070).reverse();
 
-function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad=false,parts=[]}={}) {
+function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad=false,parts=[],zones=[],streetY=10}={}) {
   const pbf=new Pbf();
   const layer=(name,features)=>pbf.writeMessage(3,(_,p)=>{
     p.writeStringField(1,name); p.writeVarintField(15,2); p.writeVarintField(5,4096);
@@ -82,9 +82,10 @@ function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad
     }
     return commands;
   };
-  layer('road',[{id:42,geometry:[9,0,20,10,8192,0],type:2,props:{class:'street',type:'residential',structure:'none',layer:0}}]);
+  layer('road',[{id:42,geometry:[9,0,2*streetY,10,8192,0],type:2,props:{class:'street',type:'residential',structure:'none',layer:0}}]);
   layer('building',[{id:42,geometry:bad?[9,0,0,10000002]:polygon(rings),type:3,props:properties},
     ...parts.map(({id,rings,props})=>({id,geometry:polygon(rings),type:3,props}))]);
+  if(zones.length)layer('landuse',zones.map(({id,rings,use})=>({id,geometry:polygon(rings),type:3,props:{class:use}})));
   return pbf.finish();
 }
 
@@ -100,6 +101,34 @@ test('shared tile decodes a building footprint, courtyard and measured propertie
   assert.equal(b.featureId,'42');
   assert.equal(b.holes.length,1);
   assert.ok(t.decodedBytes>t.roadDecodedBytes&&t.buildingBytes>0);
+});
+
+test('one vector tile resolves compact streets, houses and industrial land use without changing tagged geometry',()=>{
+  const parcels=(x,y,step,width,props,start)=>Array.from({length:16},(_,i)=>{
+    const east=x+step*(i%4),south=y+step*Math.floor(i/4);
+    return {id:start+i,rings:[rect(east,south,east+width,south+width)],props};
+  });
+  const dense=parcels(770,780,150,128,{type:'apartments',height:21},100);
+  const houses=parcels(2390,750,210,76,{type:'detached',height:7},200);
+  const depot=[rect(2800,2800,3140,3100)];
+  const industrial={id:300,rings:[rect(2640,2620,3600,3400)],use:'industrial'};
+  const t=decodeVectorSnapshot(encodeMvt(depot,{properties:{type:'building',height:10,'building:material':'brick'},
+    parts:[...dense,...houses],zones:[industrial],streetY:1110}),id,metadata,true);
+  assert.equal(t.environmentError,null);
+  assert.equal(t.buildingError,null);
+  const byId=new Map(t.buildings.map(b=>[b.featureId,b]));
+  assert.equal(byId.get('105').neighborhood,'compact');
+  assert.equal(byId.get('205').neighborhood,'residential');
+  const warehouse=byId.get('42');
+  assert.equal(warehouse.neighborhood,'industrial');
+  assert.equal(warehouse.wallMaterial,'brick');
+  assert.equal(warehouse.heightMeters,10);
+  const local=[[[0,0,0],[44,0,0],[44,0,40],[0,0,40]]];
+  const generated=buildingVisualStyle(warehouse,warehouse.outer[0],local,0,0,40);
+  const baseline=buildingVisualStyle({...warehouse,neighborhood:undefined},warehouse.outer[0],local,0,0,40);
+  assert.equal(generated.wallColor,baseline.wallColor);
+  assert.equal(generated.wallMaterial,'brick');
+  for(const field of ['height','floors','roofHeight','roofStyle','groundFloorUse'])assert.equal(generated[field],baseline[field]);
 });
 
 test('raised parts inherit a parent use and leave a solid passable soffit at the mapped height',()=>{
@@ -949,6 +978,11 @@ test('high-rise panels retain the row count and reveal windows over the adjoinin
   const podium=view.stage(cell,{terrainSourceId:'fixture',buildings:[{...tower,height:32,floors:10,partyWallHeights:undefined}]});
   assert.deepEqual(staged.doors[0].hinge,podium.doors[0].hinge);
   assert.equal(staged.doors[0].width,podium.doors[0].width);
+  const compact=view.stage(cell,{terrainSourceId:'fixture',buildings:[{...tower,neighborhood:'compact'}]});
+  assert.notDeepEqual(compact.geometry.attributes.buildingGrid.array,buildingGrid.array);
+  assert.deepEqual(compact.doors[0].hinge,staged.doors[0].hinge);
+  assert.equal(compact.doors[0].width,staged.doors[0].width);
+  view.remove(compact);
   view.remove(podium);
   view.remove(staged);
 });
@@ -962,6 +996,12 @@ test('regional facades vary by stable building ID while dense streets keep the m
     use:'residential',groundFloorUse:'residential',wallMaterial:'stone',roofStyle:'flat',profile:'masonry',
     wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0,entryFraction:.72};
   const stage = buildings => view.stage(cell,{terrainSourceId:'fixture',buildings});
+  const cutStone=stage([{...base,id:'compact-stone',neighborhood:'compact'}]);
+  const taggedStone=stage([{...base,id:'tagged-stone',neighborhood:'compact',wallMaterialAuthority:'tagged'}]);
+  assert.ok(cutStone.geometry.getAttribute('buildingFinish').array.some(finish=>finish>HOUSE_GLASS));
+  assert.ok(taggedStone.geometry.getAttribute('buildingFinish').array.every(finish=>finish<=HOUSE_GLASS));
+  view.remove(cutStone);
+  view.remove(taggedStone);
   const shapes = new Set();
   for (let i=0;i<16;i++) {
     const building = {...base,id:`paris-${i}`};

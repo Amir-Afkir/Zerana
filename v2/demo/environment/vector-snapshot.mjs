@@ -6,6 +6,7 @@ import { canonicalizeEnvironmentTile } from '../../src/generation/environment/ke
 import { ENV_LAYERS, ENV_LIMITS as L } from '../../src/generation/environment/model.ts';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { decodeBuildingLayer } from '../buildings/mapbox-buildings.mjs';
+import { withBuildingNeighborhoods } from '../buildings/neighborhood.mjs';
 
 // Buffered point labels can represent a neighbouring cell. Use global coordinates for identity.
 function mappedSigns(tile, id) {
@@ -146,7 +147,12 @@ export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
     }
     const decodedBytes=road.decodedBytes+points*192+features*1024+1024;
     if(decodedBytes>16*1048576)throw new Error('ENV_SOURCE_CACHE_BUDGET');
-    return {...road,...buildings,...structure,roadDecodedBytes:road.decodedBytes,environment:canonicalizeEnvironmentTile({...metadata,...id,layers}),environmentError:null,ignoredEnvironmentGeometries:ignored,
+    const environment=canonicalizeEnvironmentTile({...metadata,...id,layers});
+    let neighborhoodBuildings=buildings;
+    if(buildings?.buildings?.length)try{
+      neighborhoodBuildings={...buildings,buildings:withBuildingNeighborhoods(buildings.buildings,road,layers)};
+    }catch{ /* Optional architecture cannot invalidate the shared environment. */ }
+    return {...road,...neighborhoodBuildings,...structure,roadDecodedBytes:road.decodedBytes,environment,environmentError:null,ignoredEnvironmentGeometries:ignored,
       decodedBytes:decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0)};
   }catch(error){
     return {...road,...buildings,...structure,decodedBytes:road.decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0),roadDecodedBytes:road.decodedBytes,environment:null,environmentError:/^ENV_[A-Z_]+$/.test(error.message)?error.message:'ENV_DECODE_FAILED'};

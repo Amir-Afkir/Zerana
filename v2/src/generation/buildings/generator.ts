@@ -15,7 +15,7 @@ import { sampleTerrainPoint, terrainSegmentParameters } from '../terrain/surface
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
   buildingBytes, buildingSeed, isHighRise } from './model.js';
-import type { BuildingFootprint, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
+import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle } from './model.js';
 import { compactRoofAxis, pitchedRoofFrame } from './roof.js';
 import { minimumFacadeHeight } from './storeys.js';
@@ -70,8 +70,28 @@ const roofsByMaterial: Readonly<Partial<Record<BuildingRoofMaterial, readonly nu
   tile: [0x985e4b, 0x825443, 0xad7056], slate: [0x4d5058, 0x555363, 0x565b61],
   metal: [0x707981, 0x7a8388, 0x687578], concrete: [0x85837a, 0x787b75],
 };
+const neighborhoodWallColors = {
+  compact:[0xd6c6b5,0xc3aa98,0xb49682,0xd7d0bc,0xc5c0b3],
+  residential:[0xe6dcc4,0xded2ba,0xe2ddd1,0xd4c7b5,0xd8d1b3],
+  industrial:[0xb6b8af,0x89979b,0xa18b82,0x9ca5a3,0xc5c4ba],
+  commercial:[0xd3c5b4,0xadada5,0x8b9b9c,0xc0ad9e,0xd4d3c7],
+} as const;
 const wrap = (value: number): number => ((value % 1) + 1) % 1;
 const unwrap = (value: number, near: number): number => value + Math.round(near - value);
+
+function mixColor(a: number,b: number,t: number): number {
+  const channel=(shift: number)=>Math.round(((a>>>shift)&255)*(1-t)+((b>>>shift)&255)*t);
+  return (channel(16)<<16)|(channel(8)<<8)|channel(0);
+}
+
+function blockColor(owner: BuildingPoint, neighborhood: BuildingNeighborhood, seed: number, base: number): number {
+  const n=2**18, u=wrap(owner[0])*n,v=owner[1]*n, x=Math.floor(u),y=Math.floor(v);
+  const curve=(a: number)=>a*a*(3-2*a);
+  const east=curve(u-x),south=curve(v-y),colors=neighborhoodWallColors[neighborhood];
+  const at=(i: number,j: number)=>colors[buildingSeed(`${neighborhood}/${i%n}/${j}`)%colors.length]!;
+  const tone=mixColor(mixColor(at(x,y),at(x+1,y),east),mixColor(at(x,y+1),at(x+1,y+1),east),south);
+  return mixColor(base,mixColor(tone,colors[seed%colors.length]!,.18),neighborhood==='industrial'?.7:.55);
+}
 const vehicleRoutes = new Set<RoadCategory>(['MOTORWAY','TRUNK','PRIMARY','SECONDARY','TERTIARY','STREET','SERVICE','TRACK']);
 const UV_DENOMINATOR = 2 ** 49;
 const FOUNDATION_GAP_METERS = .08;
@@ -613,6 +633,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const groundFloorUse=groundUse(footprint,use,typology);
   const limewash=buildingRoof!==baselineRoof && profile==='masonry' && footprint.kind==='residential' && (seed>>>6)%5<2;
   const {wallStructure,constructionYear}=footprint;
+  const neighborhood=windowlessShaft?undefined:footprint.neighborhood;
   const traditional=constructionYear===undefined||constructionYear<1948;
   let regionalFinish:BuildingWallMaterial|undefined;
   if(wallStructure){
@@ -623,25 +644,31 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     else if(wallStructure==='concrete')regionalFinish=use==='residential'?'plaster':'concrete';
     else regionalFinish=wallStructure;
   }
-  const wallMaterial=footprint.wallMaterial??regionalFinish??(windowlessShaft?'metal':profile==='masonry'&&!limewash?'stone':
+  const contextualFinish=neighborhood==='industrial'&&(use==='unknown'||use==='industrial')
+    ? (seed%4===0?'concrete':'metal') : neighborhood==='residential'&&profile==='masonry'&&traditional ? 'plaster' : undefined;
+  const wallMaterial=footprint.wallMaterial??regionalFinish??contextualFinish??(windowlessShaft?'metal':profile==='masonry'&&!limewash?'stone':
     profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
-  const roofMaterial=footprint.roofMaterial??(buildingRoof.roofStyle==='flat'||buildingRoof.roofStyle==='terrace'?'gravel':
+  const workRoof=neighborhood==='industrial'&&contextualFinish==='metal'&&['flat','shed','gable'].includes(buildingRoof.roofStyle);
+  const roofMaterial=footprint.roofMaterial??(workRoof?'metal':buildingRoof.roofStyle==='flat'||buildingRoof.roofStyle==='terrace'?'gravel':
     buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||buildingRoof!==baselineRoof&&(seed>>>11)%5===0?'slate':
       profile==='japanese'&&seed%3===0?'metal':'tile');
-  const wallColors=footprint.wallMaterial||regionalFinish||windowlessShaft ? wallsByMaterial[wallMaterial]??colors.walls :
+  const wallColors=footprint.wallMaterial||regionalFinish||contextualFinish||windowlessShaft ? wallsByMaterial[wallMaterial]??colors.walls :
     limewash ? palette.loire.walls : colors.walls;
-  const roofColors=footprint.roofMaterial || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
+  const roofColors=footprint.roofMaterial || workRoof || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
     ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;
+  const wallColor=wallColors[seed%wallColors.length]!;
   return {
     ...buildingRoof, floors,...(windowlessShaft?{windowlessShaft:true as const}:{}),
     kind:footprint.kind, use, typology, groundFloorUse, roofMaterial, wallMaterial, profile, heightAuthority,
+    ...(neighborhood===undefined?{}:{neighborhood}),
     wallMaterialAuthority:footprint.wallMaterial ? 'tagged' : 'estimated',
     roofMaterialAuthority:footprint.roofMaterial ? 'tagged' : 'estimated',
     ...(constructionYear===undefined?{}:{constructionYear}),
     ...(footprint.roofOrientation===undefined?{}:{roofOrientation:footprint.roofOrientation}),
     ...(footprint.roofDirectionDegrees===undefined?{}:{roofDirectionDegrees:footprint.roofDirectionDegrees}),
     ...(roofSection?{roofSection}:{}),
-    wallColor:wallColors[seed%wallColors.length]!, roofColor:roofColors[(seed>>>8)%roofColors.length]!, trimColor:colors.trim,
+    wallColor:neighborhood&&!footprint.wallMaterial&&!wallStructure ? blockColor(owner,neighborhood,seed,wallColor) : wallColor,
+    roofColor:roofColors[(seed>>>8)%roofColors.length]!, trimColor:colors.trim,
     ...(footprint.venue ? {venue:footprint.venue} : {}),
   } as const;
 }

@@ -2,7 +2,8 @@ import { skySampling } from './day-sky.mjs';
 import { SCAN, scanUniforms, sampleScan, scanNormal } from './scanned-materials.mjs';
 import * as THREE from 'three';
 import earcut from 'earcut';
-import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildingSeed, isHighRise } from '../../src/generation/buildings/model.ts';
+import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildingSeed, isHighRise,
+  neighborhoodBaySpacing } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame, roofDownhill } from '../../src/generation/buildings/roof.ts';
 import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
 import { doorKey, entryRamp, facadeDoorBand, facadeLevels, facadeWindowBand, planInterior, portalDimensions, validDoorKey } from '../buildings/portal-plan.mjs';
@@ -23,7 +24,7 @@ const WINDOW_PARITY_GRID_STRIDE = 16;
 const ATLAS_SLOT = { window: 1, door: 2, surround: 3, cornice: 4 };
 const FINISH = { smooth: 0, plaster: 1, stone: 2, tile: 3, gravel: 4, glass: 5, brick: 6,
   wood: 7, metal: 8, slate: 9, concrete: 10, shutter: 11, curtainedGlass: 12, aluminium: 13, floorboards: 14,
-  paintedBoards: 15, paintedRails: 16 };
+  paintedBoards: 15, paintedRails: 16, cutStone: HOUSE_GLASS+1 };
 const REGIONAL_SHOP_ACCENTS={
   maghreb:[0x367675,0x426b94,0x805a39,0x994e39],
   japanese:[0x334862,0x594137,0x823e38,0x5e6552],
@@ -729,7 +730,10 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     }
   }
   const bayWidth = edge.length / bays;
-  const upperBays=palette.highRise ? Math.max(bays,Math.min(MAX_TOWER_BAYS_PER_EDGE,desiredBays)) : bays;
+  const upperSpacing=neighborhoodBaySpacing(building.neighborhood);
+  const desiredUpperBays=Math.round(edge.length/(spacing*upperSpacing));
+  const upperBays=palette.highRise ? Math.max(bays,Math.min(MAX_TOWER_BAYS_PER_EDGE,desiredUpperBays)) :
+    upperSpacing===1 ? bays : Math.max(1,Math.min(MAX_BAYS_PER_EDGE,desiredUpperBays));
   const upperBayWidth=edge.length/upperBays;
   const use = groundFloorUse(building);
   const shop = use === 'retail' && (edge.isEntrance || edge.shopFront);
@@ -1077,7 +1081,10 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     const traditionalWindow=building.constructionYear===undefined
       ? building.profile==='loire'&&building.wallMaterial==='stone' : building.constructionYear<1948;
     const wallTint = showUses ? BUILDING_USE_COLORS[building.use ?? building.kind] : building.wallColor;
-    const wallFinish = FINISH[building.wallMaterial] ?? (building.profile === 'masonry' ? FINISH.stone : FINISH.plaster);
+    const cutStone=building.neighborhood==='compact'&&building.profile==='masonry'&&building.wallMaterial==='stone'&&
+      building.wallMaterialAuthority!=='tagged';
+    const wallFinish = cutStone ? FINISH.cutStone : FINISH[building.wallMaterial] ??
+      (building.profile === 'masonry' ? FINISH.stone : FINISH.plaster);
     const roofFinish = FINISH[building.roofMaterial] ??
       (['flat','terrace'].includes(building.roofStyle) ? FINISH.gravel : FINISH.tile);
     const shopColors=REGIONAL_SHOP_ACCENTS[building.profile]??SHOP_ACCENTS;
@@ -1242,7 +1249,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v17/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v18/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
@@ -1297,28 +1304,30 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
     `.replace('#include <color_fragment>', /* glsl */`
       #include <color_fragment>
       float finish = floor(vBuildingFinish + 0.5);
+      bool cutStone = finish==${FINISH.cutStone}.;
       vec2 meters = vBuildingMetricUv;
       vec2 pixelWidth = max(fwidth(meters), vec2(.001));
       float closeDetail = 1.0 - smoothstep(18.0, 75.0, length(vViewPosition));
       ${interiors ? `
       bool interiorWall = !gl_FrontFacing && vBuildingGroundHeights.y<99. && vBuildingGroundHeights.y>.015 &&
-        (finish==0. || finish==1. || finish==2. || finish==6. || finish==10.);
+        (finish==0. || finish==1. || finish==2. || finish==6. || finish==10. || cutStone);
       if(interiorWall){
         float wood = 1.-smoothstep(.085,.104,vBuildingGroundHeights.y);
         vec2 condition=texture2D(zeranaBuildingGrain,meters*.37).rb;
         vec3 plaster=mix(vec3(.46,.416,.355),vec3(.56,.51,.445),smoothstep(.19,.71,condition.x));
         diffuseColor.rgb=mix(plaster,vec3(.135,.082,.043)*(.82+.28*condition.y),wood);
         finish=wood>.52 ? ${FINISH.wood}. : ${FINISH.plaster}.;
+        cutStone=false;
       }` : 'bool interiorWall=false;'}
       float plinth = 1.0 - smoothstep(.15,.37,vBuildingGroundHeights.y);
-      float masonryBase = float(finish==0. || finish==1. || finish==2. || finish==6. || finish==10.);
+      float masonryBase = float(finish==0. || finish==1. || finish==2. || finish==6. || finish==10. || cutStone);
       plinth *= interiorWall ? 0. : masonryBase;
       float contact = 1.0 - smoothstep(.015,.72,interiorWall ? vBuildingGroundHeights.y : vBuildingGroundHeights.x);
       diffuseColor.rgb *= mix(vec3(1.),vec3(.87,.83,.76),plinth);
       ${scans ? facadeWeathering : 'float facadeDamp=0.;'}
       ${scans ? `
       float scanLayer=-1., period=1.;
-      if (finish==1.) scanLayer=${SCAN.plaster}.;
+      if (finish==1. || cutStone) scanLayer=${SCAN.plaster}.;
       if (finish==2.) {scanLayer=${SCAN.stone}.; period=2.;}
       if (finish==3.) {scanLayer=${SCAN.tile}.; period=2.;}
       if (finish==4.) {scanLayer=${SCAN.gravel}.; period=2.;}
@@ -1339,15 +1348,17 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       } else if (finish > .5 && closeDetail > .001) {
         vec2 grain = texture2D(zeranaBuildingGrain, meters * vec2(.54, .41)).rg - .5;
         float contrast = .22 * grain.r + .13 * grain.g;
-        if (finish == 2.0 || finish == 6.0) {
-          vec2 moduleSize = finish == 2.0 ? vec2(.64, .29) : vec2(.235, .078);
+        if (finish == 2.0 || finish == 6.0 || cutStone) {
+          vec2 moduleSize = cutStone ? vec2(.78,.385) : (finish == 2.0 ? vec2(.64, .29) : vec2(.235, .078));
           vec2 course = meters / moduleSize;
           course.x += .5 * mod(floor(course.y), 2.0);
           vec2 gap = abs(fract(course + .5) - .5);
           vec2 aa = clamp(pixelWidth / moduleSize, vec2(.004), vec2(.12));
-          float mortar = 1.0 - min(smoothstep(.018, .018 + aa.x, gap.x),
-            smoothstep(.028, .028 + aa.y, gap.y));
-          contrast -= .17 * mortar * (1.0 - smoothstep(.2, .65, max(aa.x, aa.y) / .16));
+          vec2 joint = cutStone ? vec2(.009,.014) : vec2(.018,.028);
+          float mortar = (1.0 - min(smoothstep(joint.x, joint.x + aa.x, gap.x),
+            smoothstep(joint.y, joint.y + aa.y, gap.y))) * (1.0 - smoothstep(.2, .65, max(aa.x, aa.y) / .16));
+          if(cutStone)diffuseColor.rgb*=1.-.15*closeDetail*mortar;
+          else contrast-=.17*mortar;
           materialRoughness = .89 + .08 * grain.g;
         } else if (finish == 3.0 || finish == 9.0) {
           float pitch = finish == 3.0 ? .26 : .19;
