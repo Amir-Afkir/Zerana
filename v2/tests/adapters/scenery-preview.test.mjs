@@ -7,6 +7,8 @@ import { MercatorCellScheme,cellId } from '../../src/geo/mercator-cell-scheme.ts
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { DISTRICT_SCENERY_LEVEL } from '../../src/generation/buildings/synthetic.ts';
+import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
+import { BAY_SCALE, GROUND_SCALE, STYLE_SCALE } from '../../demo/buildings/scenery-grid.mjs';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 import { CANOPY_STRIDE, SECTOR_CANOPY_LIMIT } from '../../demo/hydro/canopy-preview.mjs';
@@ -268,7 +270,8 @@ test('district horizon continues the ground, roads and settled vegetation betwee
     }
     const walls=sector.layers.find(layer=>layer.kind==='buildings');
     assert.equal(walls.facades.length,walls.positions.length);
-    assert.ok(walls.facades.some((enabled,i)=>i%3===2&&enabled===1));
+    assert.ok(walls.facades instanceof Int16Array);
+    assert.ok(walls.facades.some((enabled,i)=>i%3===2&&Math.floor(enabled/STYLE_SCALE)===1));
     assert.ok(sceneryTransfer([sector]).reduce((total,buffer)=>total+buffer.byteLength,0)<700*1024);
   }
   const edge=(sector,side)=>{
@@ -296,17 +299,24 @@ test('dense blocks tint only adjacent unknown ground, preserving mapped wood and
   assert.deepEqual(pixel(surveyed.layers[0].map,31,31),[78,101,65]);
 });
 
-test('surveyed distant houses draw windows on the wall facing a mapped street',()=>{
+test('distant houses inherit the resolved storeys on the wall facing a mapped street',()=>{
   const house={id:'quay-house',sourceKey:'fixture',outer:rectangle(.44,.44,.49,.5).map(ll),holes:[],
-    heightMeters:7,levels:2,kind:'residential',use:'residential'};
-  const south=roadTile([{attributes:ground,lines:[[[1600,2165],[2200,2165]]]}],[house]);
-  const survey={...south,roofSurveyRevision:'loire-fixture'};
-  const [sector]=buildSceneryPreview({tiles:[survey],relief,revision:'fixture'});
+    heightMeters:7,levels:6,roofHint:'flat',kind:'residential',use:'residential'};
+  const line=[[1600,2165],[2200,2165]];
+  const south=roadTile([{attributes:ground,lines:[line]}],[house]);
+  const [sector]=buildSceneryPreview({tiles:[south],relief,revision:'fixture'});
   const walls=sector.layers.find(layer=>layer.kind==='buildings');
-  const painted=Array.from(walls.facades).filter((value,i)=>i%3===2&&value>0);
+  const painted=Array.from(walls.facades.keys()).filter(i=>i%3===0&&walls.facades[i+2]>0);
   assert.equal(painted.length,4,'a single street-facing wall receives windows');
-  assert.ok(painted.every(style=>style===2),'a low residential building has tall masonry openings');
-  assert.ok(walls.facades.some((value,i)=>i%3===1&&value<0),'the window grid starts on the ground floor');
-  const [plain]=buildSceneryPreview({tiles:[south],relief,revision:'fixture'});
+  const levels=facadeLevels({floors:house.levels},house.heightMeters,'residential');
+  assert.equal(levels.rows,3);
+  for(const i of painted){
+    assert.equal(Math.floor(walls.facades[i]/BAY_SCALE),levels.rows);
+    const first=(walls.facades[i+2]%STYLE_SCALE)/GROUND_SCALE*house.heightMeters/levels.rows;
+    assert.ok(Math.abs(first-levels.first)<.001);
+  }
+  assert.ok(walls.facades.some((value,i)=>i%3===1&&value<0),'foundations stay below the window grid');
+  const restricted=roadTile([{attributes:{...ground,access:'restricted'},lines:[line]}],[house]);
+  const [plain]=buildSceneryPreview({tiles:[restricted],relief,revision:'fixture'});
   assert.equal(plain.layers.find(layer=>layer.kind==='buildings').facades,undefined);
 });

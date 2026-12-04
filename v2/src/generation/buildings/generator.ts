@@ -17,6 +17,7 @@ import { BUILDING_LIMITS as L, BUILDING_VERSION, buildingPacketBytes, buildingSe
 import type { BuildingFootprint, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle } from './model.js';
 import { compactRoofAxis, pitchedRoofFrame } from './roof.js';
+import { minimumFacadeHeight } from './storeys.js';
 
 export { syntheticBuildingFootprints } from './synthetic.js';
 export { buildingPacketBytes, validateBuildingPacket } from './model.js';
@@ -352,7 +353,11 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
   const eaveHeight = footprint.heightMeters !== null && footprint.heightReference === 'eave';
   const span = frame?.span ?? fitted?.span ?? footprintSpan;
   const naturalRise = requested === 'terrace' ? 0.39 : Math.min(requested === 'mansard' ? 4 : 2.9,span * .25,height * .27);
-  const roofHeight = requested === 'flat' ? 0 : Math.min(requested === 'terrace' ? 1.2 : 30,eaveHeight ? 350 - height : height - 1.8,
+  // An inferred rise may use the remaining height after known storeys fit.
+  // A measured eave, roof rise or surveyed section keeps its own geometry.
+  const minimumWall = !footprint.roofSurveyed && footprint.roofHeightMeters === undefined && footprint.levels !== null
+    ? Math.min(height,minimumFacadeHeight(footprint.levels)) : 1.8;
+  const roofHeight = requested === 'flat' ? 0 : Math.min(requested === 'terrace' ? 1.2 : 30,eaveHeight ? 350 - height : height - minimumWall,
     Math.max(0,footprint.roofHeightMeters ?? naturalRise));
   const wallHeight = eaveHeight ? height : Math.max(1.8,height - roofHeight);
   if (requested !== 'flat' && (roofHeight < .12 || unsupported)) {

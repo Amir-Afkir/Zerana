@@ -8,6 +8,7 @@ import { buildBuildingPacket, buildingPacketBytes, buildingVisualStyle, validate
 import { BUILDING_LIMITS, fitBuildingPacket } from '../dist/generation/buildings/model.js';
 import { LANDMARKS, MAKKAH_CLOCK_SITE, MAKKAH_HARAM_SITE } from '../dist/generation/landmarks/catalog.js';
 import { compactRoofAxis, pitchedRoofFrame } from '../dist/generation/buildings/roof.js';
+import { facadeLevels, minimumFacadeHeight } from '../dist/generation/buildings/storeys.js';
 import { DISTRICT_GRID, syntheticBuildingFootprints, syntheticDistrictRoadLines, syntheticDistrictStreetStart } from '../dist/generation/buildings/synthetic.js';
 import { buildTerrainCell } from '../dist/generation/terrain/terrain-builder.js';
 import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
@@ -297,6 +298,24 @@ test('roof ridge follows documented long edge, across hint or downhill axis',()=
   assert.equal(pitchedRoofFrame(flat,'across').ridgeLength,8);
   assert.equal(pitchedRoofFrame(flat,undefined,90).ridgeLength,8);
   assert.equal(pitchedRoofFrame([...flat].reverse(),undefined,180).ridgeLength,12);
+});
+
+test('an inferred roof reserves measured floors inside the mapped total height',()=>{
+  const outer=[[0,0,0],[10,0,0],[10,0,6],[0,0,6]];
+  const footprint={id:'house',sourceKey:'survey',kind:'residential',regionCode:'FR-CVL',
+    heightMeters:5.5,levels:2,roofHint:'gable'};
+  const layout=footprint=>buildingVisualStyle(footprint,[.505,.347],[outer],0,0,6);
+  const inferred=layout(footprint);
+  assert.equal(inferred.roofStyle,'gable');
+  assert.ok(Math.abs(inferred.height-minimumFacadeHeight(2))<1e-8);
+  assert.equal(inferred.height+inferred.roofHeight,5.5);
+  const levels=facadeLevels(inferred,inferred.height,'residential');
+  assert.equal(levels.rows,2);
+  assert.ok(levels.roomHeight>=2.4 && levels.first>levels.upper);
+  const surveyed=layout({...footprint,roofHeightMeters:1.55});
+  assert.equal(surveyed.roofHeight,1.55);
+  assert.equal(surveyed.height+surveyed.roofHeight,5.5);
+  assert.equal(facadeLevels(surveyed,surveyed.height,'residential').rows,1);
 });
 
 test('a compact mapped outline with extra nodes can carry a ridge, while a deep wing stays ambiguous',()=>{

@@ -1,0 +1,67 @@
+# Zerana V2 — Audit du moteur urbain
+
+Référence mesurée sur la version publique `3b36808`, avant les changements décrits ici. Les lieux servent d’échantillons du moteur mondial. Les captures et les mesures utilisent des sauvegardes identiques pour pouvoir rejouer les vues.
+
+## Données cartographiques observées
+
+| Échantillon | Tuiles vectorielles distinctes | Entités bâties | Hauteur positive | Parties de bâtiment | Entités avec `min_height` > 1,50 m |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Semoy | 12 | 2 077 | 2 077 | 0 | 0 |
+| Orléans | 16 | 6 872 | 6 872 | 47 | 8 |
+| Paris | 16 | 4 873 | 4 873 | 724 | 229 |
+| Tétouan | 16 | 2 848 | 2 848 | 0 | 0 |
+| Tokyo | 12 | 7 567 | 7 567 | 0 | 0 |
+| New York | 12 | 5 388 | 5 388 | 2 704 | 438 |
+| Rural (Ille-et-Vilaine) | 16 | 397 | 397 | 0 | 0 |
+| Industrie (Lyon sud) | 12 | 867 | 867 | 35 | 30 |
+| Montagne (Chamonix) | 12 | 2 270 | 2 270 | 6 | 0 |
+| Buenos Aires | 12 | 9 629 | 9 629 | 7 | 0 |
+| Le Cap | 16 | 5 018 | 5 018 | 64 | 8 |
+
+Les comptes portent sur les entrées de la couche `building` des tuiles reçues à la reprise et pendant la marche. Les marges des tuiles peuvent contenir plusieurs exemplaires d’une même empreinte. Une partie est identifiée par le champ `building_id` ou le type `building:part`. Dans ces tuiles, la couverture de `height` est complète mais la précision de la hauteur varie. Le fournisseur documente un arrondi au mètre et des hauteurs dérivées des étages ou estimées. Aucun de ces enregistrements ne contient de champ d’entrée, de nombre d’étages, de matériau ou de forme de toit. Les étiquettes d’adresse et de lieux sont des indices d’usage ou de façade. Elles ne localisent pas avec certitude une porte. [Spécification Mapbox Streets v8](https://docs.mapbox.com/data/tilesets/reference/mapbox-streets-v8/#building)
+
+Les chargements observés comprennent 10 à 13 tuiles Terrain-RGB et 12 à 16 tuiles Streets selon la vue, avec une requête de métadonnées. Aucune requête satellite n’a été observée sur ces reprises. Terrain-RGB encode l’altitude. Les couvertures de sol sont générées depuis des polygones d’occupation du sol, avec des matériaux de rue projetés à l’échelle métrique. Les relevés régionaux versionnés complètent certaines zones pour les toits, le sol, les structures et la végétation. Leur couverture est distincte de celle du fournisseur mondial. [Spécification Mapbox Terrain-RGB](https://docs.mapbox.com/data/tilesets/reference/mapbox-terrain-rgb-v1/)
+
+## Chaîne de production et écarts
+
+| Système | Fonctionnement constaté | Écart à traiter |
+| --- | --- | --- |
+| Sources et empreintes | `mapbox-buildings.mjs` décode la couche Streets. L’empreinte vectorielle entière appartient à la cellule de son centre. Des points d’intérêt qualifient certains bâtiments génériques. | Le décodeur écarte les pièces dont `min_height` dépasse 1,50 m et ne compose pas les groupes associés par `building_id`. Les volumes suspendus manquent en particulier à Paris et New York. Une hauteur fournie par la carte ne suffit pas à prouver un relevé de terrain. |
+| Hauteurs, toits et étages | `generator.ts` choisit l’altitude d’appui puis combine hauteur, niveaux et toit. `roof.ts` et `roof-planes.mjs` résolvent l’orientation et la forme. | Le budget vertical du toit pouvait prendre la place d’un étage connu. Le rendu lointain utilisait tous les étages demandés, même lorsque le rendu proche en retenait moins. Les formes complexes et les volumes superposés restent incomplets. |
+| Façades et accessibilité | `building-view.mjs` distingue l’avant, les côtés, l’arrière et les murs mitoyens. Les entrées s’appuient sur les voies et les approches disponibles. Les ouvertures physiques, rampes, escaliers et façades détaillées partagent un plan de porte. La pièce visitable se prépare à l’approche du seuil. | Une porte est souvent inférée. La qualité dépend du relief au droit du seuil, de la présence des chemins et des parois voisines. Les cours, façades latérales et petites ouvertures sont simplifiées. |
+| Architecture régionale | Le générateur utilise les codes administratifs lorsqu’ils sont présents, la typologie et la latitude, puis une palette déterministe. | Une région peut couvrir des morphologies urbaines incompatibles entre elles. Le moteur exploite encore peu la densité, les mitoyennetés et la continuité d’alignement pour donner une identité commune à une rue. |
+| PBR | Les surfaces procédurales et les scans mutualisés fournissent couleurs, normales et rugosité. Le vitrage, le bois, les salissures et les joints possèdent déjà des rendus spécialisés. | À l’échelle d’un pâté de maisons, les murs génériques ont souvent la même lecture. Les répétitions et le choix de finitions restent visibles même lorsque le grain est détaillé. Les crédits et licences des assets existants figurent dans `v2/demo/assets/streets/SOURCES.md`. |
+| Voirie et mobilier | La géométrie des voies vient du réseau vectoriel et porte marquages, traversées, raccords et trottoirs selon les indices disponibles. Le mobilier combine objets cartographiés et placements inférés. Les modèles proches sont mutualisés. | Plusieurs vues urbaines présentent une bande de gazon uniforme entre chaussée et bâtiment. Mesurer la présence de surfaces et d’accès avant de déduire un trottoir, une zone de service, un porche ou un petit jardin. |
+| Végétation | Les classes de sol et les arbres cartographiés alimentent les peuplements. Les arbres utilisent des niveaux de détail et les plantes du sol sont instanciées et filtrées par distance. | Les relevés fins n’ont pas la même couverture que les empreintes. Le passage entre un jardin, une parcelle minérale et une bande plantée doit davantage suivre le contexte urbain. |
+| Lumière et ambiance | `district-atmosphere.mjs` pilote lumière directionnelle, ciel, brume, ombres de proximité et cycle jour/nuit. Les surfaces humides et l’eau ont des reflets spécialisés. | Les captures de référence montrent des espaces trop uniformes dans les tissus denses. Évaluer les ombres, la patine et le mobilier au niveau de la rue avant de changer la brume ou l’exposition. |
+| Streaming | Workers pour les paquets proches et le décor de fond, caches LRU bornés, IndexedDB pour les paquets synthétiques seulement, préchargement directionnel et admission par étapes. Le décor de fond est masqué par les zones détaillées prêtes. | Une couverture continue de 25 cellules n’exclut pas les longues images. À Semoy et Paris, certaines images dépassent 800 ms pendant la marche de référence. Attribuer ces pics avant de fixer un budget supplémentaire pour les façades. |
+
+## Performances de référence
+
+Chromium sans interface sur MacBook Air M1, fenêtre 1 240 × 750, contexte neuf par lieu. Le temps de reprise va de l’action « Continuer » jusqu’à l’état jouable. Le p95 est le 95e centile du temps entre deux images. La mesure fixe dure 3 s, la marche 9,5 s en ligne droite. Un faible déplacement peut indiquer un obstacle au bout de la trajectoire, donc ce test ne suffit pas à valider un itinéraire complet. Les 25 cellules sont restées affichées lors de chaque marche et ces reprises se sont terminées sans erreur de page ou de rendu Three.js.
+
+| Échantillon | Reprise (s) | P95 fixe (ms) | P95 marche (ms) | Plus longue image en marche (ms) | Distance (m) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Semoy | 9,50 | 16,8 | 66,6 | 833,3 | 20,30 |
+| Orléans | 11,19 | 16,7 | 16,8 | 33,4 | 35,05 |
+| Paris | 14,27 | 16,7 | 16,8 | 816,6 | 32,90 |
+| Tétouan | 6,47 | 16,8 | 33,3 | 83,4 | 19,55 |
+| Tokyo | 6,61 | 16,8 | 16,7 | 16,8 | 7,48 |
+| New York | 8,59 | 16,7 | 16,8 | 133,4 | 20,01 |
+| Rural | 4,25 | 16,8 | 16,8 | 16,8 | 38,06 |
+| Industrie | 7,40 | 16,7 | 16,7 | 16,8 | 38,22 |
+| Montagne | 9,08 | 16,7 | 33,3 | 116,7 | 24,59 |
+| Buenos Aires | 6,06 | 16,7 | 16,8 | 16,8 | 1,99 |
+| Le Cap | 9,28 | 16,7 | 16,8 | 50,0 | 3,54 |
+
+## Fondations mises en œuvre
+
+Le plan vertical des façades passe par `storeys.ts`. La hauteur disponible sous un toit détermine quelles rangées peuvent exister. Une pente inventée utilise l’espace restant une fois réservés les étages renseignés, lorsque la hauteur totale le permet. Une hauteur de toit fournie est prioritaire. Les intérieurs et le rendu proche réutilisent les mêmes paliers.
+
+Les bâtiments à distance reçoivent leurs ouvertures sur les murs orientés vers les rues accessibles, partout où le réseau vectoriel le permet. La hauteur du rez-de-chaussée et le nombre de rangées suivent le même plan qu’à proximité. Les coordonnées des fenêtres utilisent six octets par sommet au lieu de douze. Ce calcul garde une seule surface par mur, sans géométrie ni texture supplémentaire pour les ouvertures. Un index de voisinage borné évite de comparer toutes les rues à tous les murs.
+
+À Tokyo et New York, les douze secteurs de décor livrés lors des reprises locales contiennent ce plan de fenêtres. Leur poids total passe respectivement de 10,33 à 9,50 Mo et de 10,26 à 9,39 Mo entre les versions à coordonnées 32 et 16 bits. Le même nombre de bâtiments, de portes, de cellules visibles et de requêtes cartographiques a été observé pour les vues comparées. Les mesures de cadence au cours des essais alternés varient entre les reprises. Elles ne suffisent pas à établir un gain de fréquence sur l’ensemble des appareils.
+
+## Comparaison visuelle de référence
+
+La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

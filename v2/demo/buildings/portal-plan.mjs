@@ -1,35 +1,16 @@
 import earcut from 'earcut';
+import { FINISHED_FLOOR_OFFSET, MIN_CEILING_HEIGHT, PUBLIC_USES, SLAB_DEPTH } from '../../src/generation/buildings/storeys.ts';
 import { buildStairs, chooseStairs } from './interior-stairs.mjs';
 import { shelterLayout } from './shelter-layout.mjs';
+export { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 
 export const MAX_SAVED_DOORS = 1024;
 export const doorKey = (building, garage = false) => `${building.sourceKey}/${building.id}${garage ? '/garage' : ''}`;
 export const validDoorKey = id => typeof id === 'string' && id.length > 0 && id.length <= 384 && !/[\u0000-\u001f\u007f]/.test(id);
 
-const FINISHED_FLOOR_OFFSET = .018;
-const MIN_CEILING_HEIGHT = 2.40;
-const SLAB_DEPTH = .12;
-const MIN_SLAB_DEPTH = .04;
 const LEAF_FLOOR_GAP = .006;
 const LEAF_HEAD_GAP = .012;
 const MIN_ABOVE_LINTEL = .34;
-const PUBLIC_USES = new Set(['public','lobby','office','retail']);
-const SERVICE_USES = new Set(['service','loading']);
-const MIN_UPPER_STOREY = 2.15;
-
-export function facadeLevels(building, wallHeight, use) {
-  const minimumGround = FINISHED_FLOOR_OFFSET+MIN_CEILING_HEIGHT+MIN_SLAB_DEPTH;
-  const rows = Math.max(1,Math.min(30,building.floors,1+Math.floor((wallHeight-minimumGround)/MIN_UPPER_STOREY)));
-  const average = wallHeight/rows;
-  const preferred = SERVICE_USES.has(use) ? 3.25 : use === 'retail' ? 3.05 : PUBLIC_USES.has(use) ? 2.85 : 2.50;
-  const extra = SERVICE_USES.has(use) ? .55 : PUBLIC_USES.has(use) ? .35 : .15;
-  const first = Math.min(wallHeight-(rows-1)*MIN_UPPER_STOREY,
-    Math.max(average+extra,preferred+FINISHED_FLOOR_OFFSET+SLAB_DEPTH));
-  const upper = (wallHeight-first)/Math.max(1,rows-1);
-  const available = first-FINISHED_FLOOR_OFFSET;
-  const roomHeight = Math.min(preferred,Math.max(MIN_CEILING_HEIGHT,available-SLAB_DEPTH),available-MIN_SLAB_DEPTH);
-  return { rows, first, upper, roomHeight };
-}
 
 function portalHeight(roomHeight, use, loading) {
   const target = loading ? 3.20 : PUBLIC_USES.has(use) ? 2.32 : 2.04;

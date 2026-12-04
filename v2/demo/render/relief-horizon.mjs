@@ -10,6 +10,7 @@ import { setWaterLighting, waterLightingUniforms, waterMaterial, waterOptics } f
 import { bankWeathering } from './bank-weathering.mjs';
 import { CANOPY_CARD_BYTES,CANOPY_INSTANCE_BYTES,distantCanopyMesh } from './distant-canopy.mjs';
 import { CANOPY_STRIDE } from '../hydro/canopy-preview.mjs';
+import { BAY_SCALE, GROUND_SCALE, ROW_SCALE, STYLE_SCALE } from '../buildings/scenery-grid.mjs';
 
 const MAX_MASK_SIDE = 256;
 const MAX_DETAILED_CELLS = 25;
@@ -105,7 +106,7 @@ function addWaterReflection(shader, water, weight) {
 
 function maskMaterial(material, coverage, facades = false, water, quayElevation) {
   material.customProgramCacheKey = () => water ? `scenery-water-cover/${Number(!!water.sky)}` :
-    facades ? 'scenery-window-grid' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
+    facades ? 'scenery-window-grid-v2' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
     shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
@@ -114,22 +115,30 @@ function maskMaterial(material, coverage, facades = false, water, quayElevation)
       '#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (texture2D(reliefCoverage, vReliefUv).r > 0.5) discard;');
     if(water)addWaterReflection(shader,water,'diffuseColor.a');
     if(facades){
-      shader.vertexShader='attribute vec3 sceneryFacade; varying vec3 vSceneryFacade;\n'+shader.vertexShader
-        .replace('#include <begin_vertex>','#include <begin_vertex>\nvSceneryFacade=sceneryFacade;');
-      shader.fragmentShader='varying vec3 vSceneryFacade;\n'+shader.fragmentShader
+      shader.vertexShader='attribute vec3 sceneryFacade; varying vec4 vSceneryFacade;\n'+shader.vertexShader
+        .replace('#include <begin_vertex>',`#include <begin_vertex>
+          vSceneryFacade=vec4(mod(sceneryFacade.x,${BAY_SCALE}.),sceneryFacade.y/${ROW_SCALE}.,
+            sceneryFacade.z,floor(sceneryFacade.x/${BAY_SCALE}.));`);
+      shader.fragmentShader='varying vec4 vSceneryFacade;\n'+shader.fragmentShader
         .replace('#include <color_fragment>',`#include <color_fragment>
-          vec2 bay=fract(vSceneryFacade.xy);
-          float style=vSceneryFacade.z;
+          vec2 grid=vSceneryFacade.xy;
+          float style=floor((vSceneryFacade.z+.5)/${STYLE_SCALE}.);
+          float rows=vSceneryFacade.w;
+          if(rows>1.){
+            float first=(vSceneryFacade.z-style*${STYLE_SCALE}.)/${GROUND_SCALE}.;
+            grid.y=grid.y<first ? grid.y/first : 1.+(grid.y-first)*(rows-1.)/(rows-first);
+          }
+          vec2 bay=fract(grid);
           bool traditional=style>1.5&&style<2.5;
-          bool shopWindow=style>3.5&&vSceneryFacade.y<1.;
+          bool shopWindow=style>3.5&&grid.y<1.;
           vec2 halfSize=style<1.5?vec2(.16,.211):traditional?vec2(.14,.245):vec2(.23,.18);
           if(shopWindow)halfSize=vec2(.36,.26);
           vec2 opening=abs(bay-vec2(.5,shopWindow ? .42 : .51));
-          vec2 footprint=fwidth(vSceneryFacade.xy);
+          vec2 footprint=fwidth(grid);
           vec2 aa=clamp(footprint,vec2(.007),vec2(.12));
           vec2 frame=1.-smoothstep(halfSize+vec2(.037,.045),halfSize+vec2(.037,.045)+aa,opening);
           vec2 glass=1.-smoothstep(halfSize,halfSize+aa,opening);
-          float facing=step(.5,style)*step(0.,vSceneryFacade.y)*(1.-smoothstep(.24,.62,max(footprint.x,footprint.y)));
+          float facing=step(.5,style)*step(0.,grid.y)*(1.-smoothstep(.24,.62,max(footprint.x,footprint.y)));
           if(style>1.5)facing*=.80;
           vec3 glazing=mix(vec3(.051,.061,.067),vec3(.079,.103,.119),bay.y);
           diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*1.17,frame.x*frame.y*facing);
@@ -193,7 +202,7 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor) 
       normals.length !== positions.length || colors.length !== positions.length || uvs.length !== count * 2) return null;
   if (map && (kind !== 'cover' || !Number.isInteger(map.size) || map.size < 1 || map.size > 256 ||
     !(map.rgba instanceof Uint8Array) || map.rgba.length !== map.size ** 2 * 4)) return null;
-  if(facades && (kind!=='buildings' || !(facades instanceof Float32Array) || facades.length!==positions.length)) return null;
+  if(facades && (kind!=='buildings' || !(facades instanceof Int16Array) || facades.length!==positions.length)) return null;
   if(quay && (kind!=='road' || !(quay instanceof Float32Array) || quay.length!==count*2)) return null;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));

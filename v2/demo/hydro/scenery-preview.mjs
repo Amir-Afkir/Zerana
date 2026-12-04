@@ -13,7 +13,9 @@ import { surveyedStoneBankCover } from '../regional/assembly.mjs';
 import { buildBuildingPacket, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
 import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
+import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
+import { sceneryWindowGrid } from '../buildings/scenery-grid.mjs';
 import { DISTRICT_GRID, syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { districtStreetDressing, streetTreeShape, treePlotCandidates, woodlandTreeAt, woodlandSpecies } from '../../src/generation/dressing/street-greenery.ts';
 import { canopyPreview } from './canopy-preview.mjs';
@@ -34,6 +36,8 @@ const MAX_SECTORS = 16;
 const GROUND_LIFT = .08;
 const ROAD_CATEGORIES = ['MOTORWAY','TRUNK','PRIMARY','SECONDARY','TERTIARY','STREET','CYCLEWAY','PEDESTRIAN','FOOTWAY','TRACK','SERVICE','TRAIL'];
 const FRONTAGE_ROADS = new Set(['PRIMARY','SECONDARY','TERTIARY','STREET','PEDESTRIAN']);
+const FRONTAGE_REACH = 26;
+const FRONTAGE_BIN = 36;
 const linear = channel => channel < .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
 const colorsOf = hex => [16,8,0].map(shift => linear(((hex >> shift) & 255) / 255));
 const interpolate = (a, b, t) => a.map((value, axis) => value + t * (b[axis] - value));
@@ -93,6 +97,7 @@ function sectorFrame(id, relief, source) {
 function layerBuilder(kind, withFacades = false, capacity = LAYER_VERTICES[kind]) {
   const positions = [], normals = [], colors = [], uvs = [], indices = [];
   const facades = withFacades ? [] : null;
+  let hasWindows = false;
   const room = count => positions.length / 3 + count <= capacity;
   const vertex = (p, uv, color, n, wall) => {
     const index = positions.length / 3;
@@ -112,6 +117,7 @@ function layerBuilder(kind, withFacades = false, capacity = LAYER_VERTICES[kind]
       if (length >= 1e-6) break;
     }
     if (length < 1e-6) return;
+    hasWindows ||= !!windowGrid;
     const reverse = upward && n[1] < 0;
     n = n.map(value => value / (reverse ? -length : length));
     const start = positions.length / 3;
@@ -124,7 +130,7 @@ function layerBuilder(kind, withFacades = false, capacity = LAYER_VERTICES[kind]
   return { indices, room, vertex, face,
     finish: () => indices.length ? { kind, positions: Float32Array.from(positions), normals: Float32Array.from(normals),
       uvs: Float32Array.from(uvs), colors: Uint8Array.from(colors), indices: Uint16Array.from(indices),
-      ...(facades && {facades: Float32Array.from(facades)}) } : null };
+      ...(hasWindows && {facades: Int16Array.from(facades)}) } : null };
 }
 
 function clip(points, axis, boundary, keepBelow) {
@@ -416,17 +422,35 @@ function roofFaces(builder, frame, rings, ground, top, style, owner) {
 }
 
 function frontageSegments(frame,tile) {
-  const [mx,mz]=frame.metric, segments=[];
+  const [mx,mz]=frame.metric, bins=new Map();
+  const bin=value=>Math.floor(value/FRONTAGE_BIN);
+  const search=(minX,minZ,maxX,maxZ,accept)=>{
+    for(let row=bin(minZ);row<=bin(maxZ);row++)for(let col=bin(minX);col<=bin(maxX);col++){
+      if(bins.get(`${col}/${row}`)?.some(accept))return true;
+    }
+    return false;
+  };
+  let count=0;
   for(const {attributes,lines} of tile.features){
-    if(attributes.structure!=='ground'||!FRONTAGE_ROADS.has(attributes.category))continue;
+    if(attributes.structure!=='ground'||attributes.access==='restricted'||!FRONTAGE_ROADS.has(attributes.category))continue;
     for(const line of lines)for(let i=1;i<line.length;i++){
-      if(segments.length>=1800)return segments;
-      const [x,z]=line[i-1], [u,v]=line[i], dx=(u-x)*mx/tile.extent, dz=(v-z)*mz/tile.extent;
+      if(count>=1800)return search;
+      const [a,b]=line[i-1], [u,v]=line[i], x=a*mx/tile.extent,z=b*mz/tile.extent;
+      const dx=(u-a)*mx/tile.extent,dz=(v-b)*mz/tile.extent;
       const squared=dx*dx+dz*dz;
-      if(squared>=1)segments.push({x:x*mx/tile.extent,z:z*mz/tile.extent,dx,dz,squared});
+      if(squared<1)continue;
+      const road={x,z,dx,dz,squared};
+      count++;
+      const minX=bin(Math.min(x,x+dx)-FRONTAGE_REACH),maxX=bin(Math.max(x,x+dx)+FRONTAGE_REACH);
+      const minZ=bin(Math.min(z,z+dz)-FRONTAGE_REACH),maxZ=bin(Math.max(z,z+dz)+FRONTAGE_REACH);
+      for(let row=minZ;row<=maxZ;row++)for(let col=minX;col<=maxX;col++){
+        const key=`${col}/${row}`;
+        if(!bins.has(key))bins.set(key,[]);
+        bins.get(key).push(road);
+      }
     }
   }
-  return segments;
+  return count ? search : null;
 }
 
 /** Project an exposed wall towards nearby street axes without adding windows
@@ -437,7 +461,10 @@ function streetFacade(a,b,winding,roads,metric) {
   if(length<3)return false;
   const tx=dx/length,tz=dz/length;
   const x=(a[0]+b[0])*mx*.5,z=(a[1]+b[1])*mz*.5;
-  return roads.some(road=>{
+  // Extend the candidate wall by the same five percent as the exact test.
+  // The index already accounts for the sideways reach of the road.
+  const halfX=.55*Math.abs(dx),halfZ=.55*Math.abs(dz);
+  return roads(x-halfX,z-halfZ,x+halfX,z+halfZ,road=>{
     const ox=road.x-x,oz=road.z-z;
     if(Math.max(Math.abs(ox),Math.abs(oz))>30+Math.max(Math.abs(road.dx),Math.abs(road.dz)))return false;
     const along=Math.abs(road.dx*tx+road.dz*tz);
@@ -445,12 +472,12 @@ function streetFacade(a,b,winding,roads,metric) {
     const t=clamp(-(ox*road.dx+oz*road.dz)/road.squared,0,1);
     const east=ox+t*road.dx,south=oz+t*road.dz;
     const outward=winding*(east*tz-south*tx);
-    return outward>=1&&outward<=26&&Math.abs(east*tx+south*tz)<=length*.55;
+    return outward>=1&&outward<=FRONTAGE_REACH&&Math.abs(east*tx+south*tz)<=length*.55;
   });
 }
 
-function buildingLayer(frame, footprints, waterFootprints, district = false, streets = []) {
-  const withFacades=district||streets.length>0;
+function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null) {
+  const withFacades=district||!!streets;
   const buildings = layerBuilder('buildings',withFacades), seen = new Set();
   const ordered = [...footprints].sort((a,b) => (b.heightMeters??0) - (a.heightMeters??0) || a.id.localeCompare(b.id));
   for (const footprint of ordered) {
@@ -471,9 +498,10 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     if (high-low > BUILDING_LIMITS.maxFoundationDropMeters) continue;
     const style = buildingVisualStyle(footprint,frame.geographic(owner),ground,high,low,Math.min(width,depth));
     const top = high + style.height, wallColor = colorsOf(style.wallColor);
+    const levels = facadeLevels(style,style.height,style.groundFloorUse);
     const windowed=['residential','commercial','mixed','office'].includes(style.use)
       || style.use==='unknown'&&style.kind==='residential'&&style.floors>=2;
-    const streetWindows=streets.length>0&&windowed;
+    const streetWindows=!!streets&&windowed;
     // The shader shares one quad for masonry windows, modern bays and shop fronts.
     const facadeType=district?1:style.groundFloorUse==='retail'?4:
       (style.kind==='residential'&&(style.floors<=3||(style.constructionYear??2000)<1948))?2:3;
@@ -488,10 +516,9 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       const base = Math.min(a[1],b[1],middle?.[1]??a[1])-.3;
       const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/2.7));
       const windows=district||index===0&&streetWindows&&streetFacade(ring[i],ring[j],winding,streets,frame.metric);
-      const bottom=district?0:(base-high)*style.floors/style.height;
+      const bottom=(base-high)*levels.rows/style.height;
       buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],top,b[2]],[a[0],top,a[2]]],
-        [owner,owner,owner,owner],wallColor,false,windows?[[0,bottom,facadeType],[bays,bottom,facadeType],
-          [bays,style.floors,facadeType],[0,style.floors,facadeType]]:undefined);
+        [owner,owner,owner,owner],wallColor,false,windows?sceneryWindowGrid(bays,bottom,facadeType,levels,style.height):undefined);
     }
     roofFaces(buildings,frame,rings,ground,top,style,owner);
     seen.add(footprint.id);
@@ -560,7 +587,7 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const cover = urbanGround(frame,environment ? buildLandCover(environment,id,surveyedStoneBankCover(id),
       [],profile?.footprints,undefined,survey?.surfaces) : null,footprints);
     const ground = cover&&groundCover(frame,cover);
-    const streets=tile.roofSurveyRevision ? frontageSegments(frame,tile) : [];
+    const streets=footprints.length ? frontageSegments(frame,tile) : null;
     const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover,loireQuaysInCell(source,id)),waterLayer(frame,profile,ground?.map),
       buildingLayer(frame,footprints,profile?.footprints,false,streets),treeLayer(frame,cover,survey,tile.dressingFeatures??[],environment)].filter(Boolean);
     if (layers.length) packets.push({ id, revision: tile.sceneryRevision??revision, anchor: frame.anchor, layers });
