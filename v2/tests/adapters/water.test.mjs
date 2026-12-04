@@ -107,13 +107,16 @@ test('shallow water borrows the current terrain texture and keeps the distant su
  const side=64;
  const cover=groundCoverTexture({size:side,rgba:new Uint8Array(side*side*4),materialIds:new Uint8Array(side*side)});
  const cell={packet:{id:cellId(19,265043,182471)},groundMaterial:{[groundCover]:cover}};
- const near=waterMaterial(cell),far=waterMaterial(cell,{value:cover.texture});
+ const scans={uniforms:{streetColor:{value:null},streetScansReady:{value:0}}};
+ const near=waterMaterial(cell,null,{scans}),far=waterMaterial(cell,{value:cover.texture},{scans});
  try{
   assert.equal(near.uniforms.waterBedCover.value,cover.texture);
   assert.equal(near.uniforms.waterBedCoverSide.value,side);
   assert.equal(near.depthWrite,true);
   assert.equal(near.transparent,false);
   assert.equal(far.uniforms.waterBedCover,undefined);
+  assert.equal(near.uniforms.waterBedScans,scans.uniforms.streetColor);
+  assert.equal(far.uniforms.waterBedScans,undefined);
   cell.groundMaterial={};
   updateWaterMaterial(near,cell,1);
   assert.equal(near.uniforms.waterBedCover.value,null);

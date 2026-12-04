@@ -67,7 +67,7 @@ self.onmessage=async({data})=>{
           ...(streetCollider?colliderArrays(streetCollider).map(a=>a.buffer):[]),
           ...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,
             water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer,water.flowAxis.buffer,
-            ...(water.flowCurrent?[water.flowCurrent.buffer]:[])]:[])]);
+            ...(water.flowCurrent?[water.flowCurrent.buffer]:[]),...(water.opticalFlow?[water.opticalFlow.buffer]:[])]:[])]);
       return;
     }
     const fragments=clipRoadGraph(graph,ids),packets=buildRoadDebugPackets(graph,job.terrains);

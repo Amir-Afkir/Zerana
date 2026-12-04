@@ -22,14 +22,16 @@ function waterVisualContext(tiles){
     const coordinates=p=>[value(p.u),value(p.v)];
     for(const shape of tile.features){
       if(shape.attributes.layer==='waterway'&&!shape.attributes.intermittent){
-        const flow=shape.surveyedCurrent??VISUAL_FLOW[shape.attributes.water];
+        const kind=shape.attributes.water,flow=shape.surveyedCurrent??VISUAL_FLOW[kind];
         if(!flow)continue;
         if(shape.surveyedCurrent){
           if(surveyedAxes.has(shape.key))continue;
           surveyedAxes.add(shape.key);
         }
+        const optics=kind==='STREAM'?'stream':kind==='CANAL'?'canal':undefined;
+        const [reach,strength,directed]=flow;
         for(const path of shape.paths) for(let i=1;i<path.length && visualAxes.length<L.maxSourcePoints;i++)
-          visualAxes.push([...coordinates(path[i-1]),...coordinates(path[i]),...flow]);
+          visualAxes.push([...coordinates(path[i-1]),...coordinates(path[i]),reach,strength,directed,optics]);
       }
       if(shape.attributes.layer!=='water')continue;
       for(const polygon of shape.polygons) for(const ring of polygon) for(let i=0;i<ring.length && visualBanks.length<L.maxSourcePoints;i++){

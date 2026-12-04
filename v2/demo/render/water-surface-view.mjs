@@ -5,6 +5,7 @@ import { DAYLIGHT } from './district-atmosphere.mjs';
 import { skySampling } from './day-sky.mjs';
 import { groundCover } from './ground-cover.mjs';
 import { reflectionFragment, reflectionVertex } from './water-reflections.mjs';
+import { SCAN } from './scanned-materials.mjs';
 
 export function waterLightingUniforms(sky){
   return {
@@ -46,26 +47,39 @@ export function waterOptics(sky){
     }`;
 }
 
-const shallowWater = rippleField => /* glsl */`
+const shallowWater = (rippleField,scans) => /* glsl */`
   uniform highp sampler2D waterBedCover;
   uniform float waterBedCoverSide;
   uniform vec2 waterBedCellMeters;
+  ${scans?`uniform highp sampler2DArray waterBedScans;
+    uniform float waterBedScansReady;`:''}
 
   vec3 waterNearShore(vec3 body,float approach,float throughFlow,float incidence,float distanceFade,
-    vec2 eyePlane,vec2 ripples){
+    vec2 eyePlane,vec2 ripples,vec2 optics,float viewDistance){
     float bankDistance=${WATER_BANK_REACH_METERS}.0*(1.-clamp(approach,0.,1.));
-    float visibleBed=(1.-smoothstep(.55,4.7,bankDistance))*(1.-distanceFade);
-    ${rippleField ? 'vec2 bedDx=dFdx(waterUv)*5., bedDy=dFdy(waterUv)*5.;' : ''}
+    float stream=optics.x,settled=optics.y;
+    float visibleBed=(1.-smoothstep(.55,mix(4.7,1.65,settled),bankDistance))*(1.-distanceFade);
+    ${rippleField || scans ? 'vec2 bedDx=dFdx(waterUv), bedDy=dFdy(waterUv);' : ''}
     if(visibleBed<=0.)return body;
 
-    // Bank distance supplies a visual depth ramp. The mapped outline gives
-    // no bathymetry. Use an approximate refracted ray and spectral absorption.
-    float depth=(.10+.43*bankDistance)*mix(.86,1.19,throughFlow);
+    // Bank distance supplies the visual depth ramp and the optical profile
+    // adjusts its gradient. It never uses the collider's artificial depth.
+    float deposition=.5;
+    if(stream>.02){
+      // Stationary sediment patches repeat across the world UV wrap.
+      deposition+=.24*sin(6.2831853*dot(waterUv,vec2(2.,-3.)))
+        +.24*sin(6.2831853*dot(waterUv,vec2(7.,4.)));
+    }
+    float depth=mix((.10+.43*bankDistance)*mix(.86,1.19,throughFlow),
+      .085+.51*bankDistance+.14*deposition,stream);
+    depth+=settled*(.10+.17*bankDistance);
     float rayCosine=sqrt(.44+.56*incidence*incidence);
     vec3 extinction=mix(vec3(2.44,1.50,1.26),vec3(3.35,2.38,1.98),throughFlow);
+    extinction=mix(extinction,vec3(2.24,1.55,1.64),stream);
     vec3 transmission=exp(-extinction*(depth/rayCosine));
-    vec2 opticalOffset=-eyePlane*(.40*depth/rayCosine)+ripples*1.6;
+    vec2 opticalOffset=-eyePlane*(.40*depth/rayCosine)+ripples*mix(1.6,.67,stream);
     vec3 bed=mix(vec3(.132,.137,.080),vec3(.215,.169,.103),throughFlow);
+    bed=mix(bed,vec3(.141,.122,.084)*mix(1.12,.73,deposition),stream);
     if(waterBedCoverSide>0.){
       vec2 cellUv=vec2(waterUv.x,-waterUv.y)*waterCellUv.x+waterCellUv.yz;
       // The texture has an existing one-texel halo shared with neighbours.
@@ -76,10 +90,22 @@ const shallowWater = rippleField => /* glsl */`
       float lightness=dot(substrate,vec3(.2126,.7152,.0722));
       bed*=mix(.76,1.33,smoothstep(.04,.40,lightness));
     }
+    ${rippleField||scans ? 'vec2 bedUv=waterUv+opticalOffset*vec2(1.,-1.)/(waterBedCellMeters*waterCellUv.x);' : ''}
+    ${scans ? /* glsl */`
+      float gravelWeight=stream*waterBedScansReady*(1.-smoothstep(14.,38.,viewDistance))*mix(1.,.51,deposition);
+      if(gravelWeight>.02){
+        // Share the existing gravel atlas instead of adding a pass or texture download.
+        // The integer UV frequency also repeats across the world UV wrap.
+        vec3 stones=textureGrad(waterBedScans,vec3(bedUv*8.,${SCAN.gravel}.),bedDx*8.,bedDy*8.).rgb;
+        vec3 pigment=mix(vec3(.33,.37,.31),vec3(1.57,1.51,1.42),stones);
+        bed*=mix(vec3(1.),pigment,gravelWeight);
+      }
+    ` : ''}
     ${rippleField ? /* glsl */`
-      vec2 bedUv=(waterUv+opticalOffset*vec2(1.,-1.)/(waterBedCellMeters*waterCellUv.x))*5.;
-      vec2 grain=textureGrad(waterRipples,bedUv,bedDx,bedDy).rg-vec2(128./255.);
+      ${scans?'if(gravelWeight<=.02){':''}
+      vec2 grain=textureGrad(waterRipples,bedUv*5.,bedDx*5.,bedDy*5.).rg-vec2(128./255.);
       bed*=.88+.34*smoothstep(.025,.35,length(grain));
+      ${scans?'}':''}
     ` : ''}
     return mix(body,mix(waterColumn(throughFlow),bed,transmission),visibleBed);
   }
@@ -107,9 +133,11 @@ export function waterMaterial(cell,distantCoverage=null,view){
     waterBedCellMeters:{value:new THREE.Vector2(...cellMeters)}});
   const sky=view?.daySky, rippleField=!distantCoverage&&view?.waterRipples;
   const reflections=!distantCoverage&&view?.waterReflections;
+  const bedScans=!distantCoverage&&view?.scans?.uniforms;
   Object.assign(uniforms,waterLightingUniforms(sky));
   if(reflections)Object.assign(uniforms,reflections.uniforms);
   if(rippleField)uniforms.waterRipples={value:rippleField};
+  if(bedScans)Object.assign(uniforms,{waterBedScans:bedScans.streetColor,waterBedScansReady:bedScans.streetScansReady});
   const material=new THREE.ShaderMaterial({uniforms,fog:true,depthTest:true,depthWrite:true,
     defines:distantCoverage?{DISTANT_WATER:1}:{},
     vertexShader:`
@@ -117,7 +145,8 @@ export function waterMaterial(cell,distantCoverage=null,view){
       attribute float shoreInfluence;
       attribute vec2 flowAxis;
       attribute vec2 flowCurrent;
-      varying vec2 waterFlow, waterCurrent;
+      attribute vec2 opticalFlow;
+      varying vec2 waterFlow, waterCurrent, waterOpticsWeights;
       #endif
       varying vec2 waterUv;
       varying vec3 waterNormal, waterEast, waterView;
@@ -133,6 +162,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         waterBank=shoreInfluence;
         waterFlow=flowAxis;
         waterCurrent=flowCurrent;
+        waterOpticsWeights=opticalFlow;
         waterNormal=normalize(normalMatrix*normal);
         #endif
         waterEast=normalize(normalMatrix*vec3(1.0,0.0,0.0));
@@ -157,18 +187,18 @@ export function waterMaterial(cell,distantCoverage=null,view){
       #ifdef DISTANT_WATER
       uniform sampler2D waterCoverage;
       #else
-      varying vec2 waterFlow, waterCurrent;
+      varying vec2 waterFlow, waterCurrent, waterOpticsWeights;
       #endif
       ${waterOptics(sky)}
       ${reflections?reflectionFragment:''}
       ${rippleField?/* glsl */`
       uniform sampler2D waterRipples;
-      vec4 rippleSlopes(vec2 uv,vec2 current,float bank){
+      vec4 rippleSlopes(vec2 uv,vec2 current,float bank,float stillness){
         // All three frequencies have whole repeats across the 256-unit world
         // UV period. The wider field breaks up the pattern across the river.
         vec2 warp=(texture2D(waterRipples,uv*.125).rg-128./255.)*.92;
         float speed=smoothstep(.015,.16,length(current));
-        vec2 drift=mix(vec2(.13,-.09),current*mix(.75,.24,bank),speed);
+        vec2 drift=mix(vec2(.13,-.09),current*mix(.75,.24,bank),speed)*mix(1.,.34,stillness);
         float phase=fract(waterTime/12.);
         float secondPhase=fract(phase+.5);
         vec4 a=texture2D(waterRipples,uv*2.25+warp-drift*phase);
@@ -178,7 +208,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         // Both passes travel with the flow. Each wraps at minimum influence.
         return (mix(a,b,smoothstep(0.,1.,abs(2.*phase-1.)))-128./255.)*2.;
       }`:''}
-      ${distantCoverage ? '' : shallowWater(rippleField)}
+      ${distantCoverage ? '' : shallowWater(rippleField,bedScans)}
       #include <fog_pars_fragment>
 
       float photographWeight(vec2 cellUv){
@@ -206,13 +236,14 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #else
         float distanceMeters=length(waterView);
         float distant=smoothstep(44.0,112.0,distanceMeters);
+        vec2 optics=waterOpticsWeights*(1.-distant);
         vec3 normal=n;
         vec3 east=normalize(waterEast-normal*dot(waterEast,normal));
         vec3 south=cross(east,normal);
         vec2 axis=waterFlow*(1.-distant);
         flow=min(1.,length(axis));
         vec2 ripples=vec2(0.);
-        ${rippleField?`vec4 slopes=rippleSlopes(waterUv,waterCurrent,bank);
+        ${rippleField?`vec4 slopes=rippleSlopes(waterUv,waterCurrent,bank,optics.y);
         vec2 coarse=slopes.xy, fine=slopes.zw;
         ripples=coarse*.066+fine*.074*(1.-smoothstep(16.,61.,distanceMeters));
         // Stretch the crests along the channel using its doubled-angle axis.
@@ -220,6 +251,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         bankGrain=smoothstep(.12,.76,length(fine)+.58*length(coarse));
         sedimentGrain=smoothstep(-.16,.43,coarse.x*.61+coarse.y*.39);
         ripples*=mix(.48,1.,flow)*mix(1.,.58,bank)*(1.-distant);
+        ripples*=mix(1.,.56,optics.y);
         `:''}
         n=normalize(normal+east*ripples.x+south*ripples.y);
         #endif
@@ -234,7 +266,11 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #ifndef DISTANT_WATER
         vec2 eyePlane=vec2(dot(eye,east),-dot(eye,south));
         float throughFlow=clamp(length(waterFlow),0.,1.);
-        body=waterNearShore(body,waterBank,throughFlow,clamp(dot(normal,eye),0.,1.),distant,eyePlane,vec2(ripples.x,-ripples.y));
+        vec3 quietWater=mix(vec3(.027,.050,.042),vec3(.018,.056,.046),smoothstep(.62,1.,optics.y));
+        body=mix(body,quietWater,optics.y*.79);
+        body=waterNearShore(body,waterBank,throughFlow,clamp(dot(normal,eye),0.,1.),distant,
+          eyePlane,vec2(ripples.x,-ripples.y),optics,distanceMeters);
+        body*=1.+optics.x*bank*.09*(sedimentGrain-.44);
         #endif
         vec3 water=reflectedWater(n,eye,fresnel,body,localReflection);
         #ifndef DISTANT_WATER
@@ -261,6 +297,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #include <fog_fragment>
       }`});
   material.defaultAttributeValues.flowCurrent=[0,0];
+  material.defaultAttributeValues.opticalFlow=[0,0];
   updateWaterMaterial(material,cell,performance.now()/1000);
   return material;
 }
@@ -306,6 +343,7 @@ export function waterGeometry(packet){
   geometry.setAttribute('shoreInfluence',new THREE.BufferAttribute(packet.shoreInfluence,1,true));
   geometry.setAttribute('flowAxis',new THREE.BufferAttribute(packet.flowAxis,2,true));
   if(packet.flowCurrent)geometry.setAttribute('flowCurrent',new THREE.BufferAttribute(packet.flowCurrent,2,true));
+  if(packet.opticalFlow)geometry.setAttribute('opticalFlow',new THREE.BufferAttribute(packet.opticalFlow,2,true));
   geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
   geometry.computeBoundingBox();geometry.computeBoundingSphere();
   return geometry;
