@@ -297,6 +297,7 @@ export class DistrictDetails {
       gardenWalls:detail.building?.gardenWalls.length || 0,
       parcelHedges:detail.trees?.furnishings.filter(item=>item.id?.startsWith('mapped/hedge/parcel-hedge/')).length??0,
       groundPlants:detail.trees?.groundPlants?.geometry.instanceCount??0,
+      bankPlants:detail.trees?.groundPlants?.userData.bankPlants??0,
       trees: detail.trees?.trees.length || 0,
       surveyedTrees: detail.trees?.trees.filter(tree=>tree.id.startsWith('mapped/tree/ign-crown/')).length??0,
       forestFerns: detail.trees?.ferns.length || 0,

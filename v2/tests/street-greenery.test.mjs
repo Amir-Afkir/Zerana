@@ -8,8 +8,10 @@ import { cellId } from '../dist/geo/mercator-cell-scheme.js';
 import { syntheticBuildingFootprints } from '../dist/generation/buildings/synthetic.js';
 import { buildBuildingPacket } from '../dist/generation/buildings/generator.js';
 import { threeLocalToEcef } from '../dist/geo/three-frame.js';
+import { ecefToGeodetic } from '../dist/geo/ecef.js';
+import { projectMercator } from '../dist/geo/mercator.js';
 import { canonicalizeEnvironmentTile, clipEnvironmentCell } from '../dist/generation/environment/kernel.js';
-import { LAND_SURFACE_IDS } from '../dist/generation/environment/land-cover.js';
+import { LAND_COVER_TEXEL, LAND_SURFACE_IDS } from '../dist/generation/environment/land-cover.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
@@ -37,6 +39,46 @@ test('low plants follow the vegetation mask and keep paving, footprints and entr
     assert.ok(Math.abs(placed[i]-x)>1.99 || Math.abs(placed[i+2]-z)>1.99);
     assert.ok(Math.abs(placed[i]-sx)>1.99 || Math.abs(placed[i+2]-sz)>1.99);
   }
+});
+
+test('bank plants form stands on damp ground and keep water and paths clear',()=>{
+  const id=new MercatorCellScheme().getCellAt(position([1.9885,47.89875,0]),19);
+  const terrain=buildTerrainCell(id,new TerrainSampler(syntheticElevation('flat')),8);
+  const {min,max}=terrain.bounds;
+  const materials=LAND_SURFACE_IDS;
+  const cover={cellKey:`web-mercator/${id.level}/${id.x}/${id.y}`,size:64,materialIds:new Uint8Array(64**2),rgba:new Uint8Array(64**2*4)};
+  for(let i=0;i<cover.materialIds.length;i++){
+    const col=i%64;
+    const material=col<16?materials.WATER:col===16||col===31?materials.UNKNOWN:
+      col===30?materials.PAVERS:col>=48?materials.WETLAND:materials.GRASS;
+    cover.materialIds[i]=material;
+    cover.rgba[i*4+3]=col>=16&&col<=31?material|(3<<LAND_COVER_TEXEL.moistureShift):LAND_COVER_TEXEL.opaque;
+  }
+  const band=(left,right)=>({positions:new Float32Array([left,0,min[2],right,0,min[2],right,0,max[2],left,0,max[2]]),
+    indices:new Uint16Array([0,1,2,0,2,3])});
+  const laneWest=min[0]+(max[0]-min[0])*.34,laneEast=laneWest+2.6;
+  const waterEdge=min[0]+(max[0]-min[0])*.263;
+  const blocked=[band(laneWest,laneEast),band(min[0],waterEdge)];
+  const plots=groundPlantPlots(terrain,cover,null,blocked,()=>true);
+  assert.deepEqual(plots,groundPlantPlots(terrain,cover,null,blocked,()=>true));
+  let damp=0,marsh=0,short=0;
+  for(let i=0;i<plots.length;i+=4){
+    const root=Array.from(plots.subarray(i,i+3)),type=Math.floor(plots[i+3]);
+    const geodetic=ecefToGeodetic(threeLocalToEcef(root,terrain.anchor));
+    const {u}=projectMercator(geodetic.longitudeRad,geodetic.latitudeRad);
+    const col=Math.floor((u*2**id.level-id.x)*64);
+    assert.ok(col>=16&&col!==30&&col!==31);
+    const margin=type===3?.34:.17;
+    assert.ok(root[0]>=waterEdge+margin-.001);
+    assert.ok(root[0]<=laneWest-margin+.001||root[0]>=laneEast+margin-.001);
+    if(type===3){
+      assert.ok(col<30||col>=48);
+      if(col>=48)marsh++;else damp++;
+    }else if(col>=32&&col<48)short++;
+  }
+  assert.ok(damp>100&&marsh>400&&short>400);
+  // The new silhouettes replace plants in their existing streaming batch.
+  assert.ok(plots.length/4<4800);
 });
 
 test('district trees and lamps keep stable ownership and respect known obstacles', () => {

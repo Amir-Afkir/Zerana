@@ -480,13 +480,24 @@ function groundPlantSeed(column:number,row:number):number {
 
 export function supportsGroundPlants(material:number|undefined):boolean {
   return material===LAND_SURFACE_IDS.GRASS || material===LAND_SURFACE_IDS.SCRUB ||
-    material===LAND_SURFACE_IDS.WOOD || material===LAND_SURFACE_IDS.ORCHARD;
+    material===LAND_SURFACE_IDS.WOOD || material===LAND_SURFACE_IDS.ORCHARD || material===LAND_SURFACE_IDS.WETLAND;
+}
+
+const wetMeadow=(material:number|undefined):boolean=>material===LAND_SURFACE_IDS.GRASS ||
+  material===LAND_SURFACE_IDS.SCRUB || material===LAND_SURFACE_IDS.WETLAND;
+
+function dampVerge(cover:LandCoverTexture,index:number):boolean {
+  const {size,materialIds}=cover;
+  const x=index%size;
+  const neighbours=[x>0?materialIds[index-1]:undefined,x+1<size?materialIds[index+1]:undefined,
+    materialIds[index-size],materialIds[index+size]];
+  return neighbours.some(wetMeadow)&&!neighbours.some(material=>material!==undefined&&HARD_GROUND.has(material));
 }
 
 /** A fine shared lattice yields packed XYZ and species/variation for local plants.
  * Hard surfaces are tested against the actual meshes as well as the cover map. */
 export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTexture | null | undefined,
-  buildings: BuildingPacket | null | undefined, surfaces: readonly Surface[], clearApproach: (point: Point) => boolean): Float32Array {
+  buildings: BuildingPacket | null | undefined, surfaces: readonly Surface[], clearApproach: (point: Point,radius:number) => boolean): Float32Array {
   const synthetic=terrain.sourceId==='synthetic-district-v1';
   if (terrain.id.level<19 || (!synthetic && cover?.cellKey!==packetCellKey(terrain))) return new Float32Array();
   const resolution=2**Math.max(26,terrain.id.level), scale=2**terrain.id.level;
@@ -497,32 +508,41 @@ export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTex
   const blocked=surfaces.filter(surface=>surface.indices.length).map(surface=>surfaceExclusion(terrain,surface));
   const footprints=buildings?.buildings.map(building=>{
     const east=building.outer.map(point=>point[0]), south=building.outer.map(point=>point[2]);
-    return {building,left:Math.min(...east)-.19,right:Math.max(...east)+.19,
-      near:Math.min(...south)-.19,far:Math.max(...south)+.19};
+    return {building,left:Math.min(...east),right:Math.max(...east),near:Math.min(...south),far:Math.max(...south)};
   })??[];
   const placement: number[]=[];
   for (let row=north;row<north+plotsPerSide;row++) for (let column=west;column<west+plotsPerSide;column++) {
     const seed=groundPlantSeed(column,row);
     const u=(column+.08+.84*(seed&255)/255)/resolution;
     const v=(row+.08+.84*((seed>>>8)&255)/255)/resolution;
-    let species=0;
+    let species=0,wetStand=0;
     if (cover) {
       const x=Math.floor((u*scale-terrain.id.x)*cover.size), y=Math.floor((v*scale-terrain.id.y)*cover.size);
       const index=(cover.size-1-y)*cover.size+x;
       const material=cover.materialIds[index];
-      if (!supportsGroundPlants(material)) continue;
-      species=material===LAND_SURFACE_IDS.GRASS ? 0 : material===LAND_SURFACE_IDS.SCRUB ? 1 : 2;
       const sample=cover.rgba?.[index*4+3]??LAND_COVER_TEXEL.opaque;
-      if(species!==2 && sample!==LAND_COVER_TEXEL.opaque &&
-          ((sample>>LAND_COVER_TEXEL.moistureShift)&LAND_COVER_TEXEL.maxMoisture)>=2 && (seed&7)<3)species=3;
+      const damp=sample===LAND_COVER_TEXEL.opaque?0:(sample>>LAND_COVER_TEXEL.moistureShift)&LAND_COVER_TEXEL.maxMoisture;
+      const verge=material===LAND_SURFACE_IDS.UNKNOWN&&damp>=2&&dampVerge(cover,index);
+      if(!verge&&!supportsGroundPlants(material))continue;
+      const marsh=material===LAND_SURFACE_IDS.WETLAND;
+      species=material===LAND_SURFACE_IDS.GRASS ? 0 : material===LAND_SURFACE_IDS.SCRUB ? 1 : 2;
+      if(marsh||verge||damp>=2&&wetMeadow(material)){
+        // Connected stands grow between shorter patches on a fixed world grid.
+        const clump=.5+.28*Math.sin(column*.078+row*.123)+.22*Math.sin(column*.183-row*.095);
+        if(marsh||verge||clump>.37){
+          species=3;
+          wetStand=Math.max(.08,.06+.52*clump)*(verge ? .77 : 1);
+        }
+      }
     }
     // Alternate connected dense clumps and short ground. Vary individual shoots inside those clumps.
-    const stand=.30+.18*Math.sin(column*.295+row*.135)+.15*Math.sin(column*.435-row*.325);
+    const stand=species===3?wetStand:.30+.18*Math.sin(column*.295+row*.135)+.15*Math.sin(column*.435-row*.325);
     if (((seed>>>16)&255)/255 > stand*(species===1 ? 1.24 : species===2 ? .72 : 1)) continue;
     const root=base([u,v]);
-    if (!root || !clearApproach(root) || footprints.some(({building,left,right,near,far})=>
-        root[0]>=left&&root[0]<=right&&root[2]>=near&&root[2]<=far&&buildingOccupies(root,.19,building)) ||
-        blocked.some(excludes=>excludes(root,.17))) continue;
+    const radius=species===3 ? .34 : .17;
+    if (!root || !clearApproach(root,radius) || footprints.some(({building,left,right,near,far})=>
+        root[0]>=left-radius-.02&&root[0]<=right+radius+.02&&root[2]>=near-radius-.02&&root[2]<=far+radius+.02&&
+        buildingOccupies(root,radius+.02,building)) || blocked.some(excludes=>excludes(root,radius))) continue;
     placement.push(root[0],root[1]-.014,root[2],species+(seed>>>24)/256);
   }
   return new Float32Array(placement);
