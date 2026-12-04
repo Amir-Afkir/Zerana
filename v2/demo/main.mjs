@@ -61,6 +61,7 @@ let initializationError;
 const credits = new Set();
 const scheme = new MercatorCellScheme();
 const wideWindowLoading='Zone de départ prête. Chargement des 25 cellules…';
+const GAME_VIEW_GRACE_MS=15000;
 const places = { paris:[2.35,48.86],semoy:[1.949214,47.932406],vignes:[1.94984,47.93148],chamonix:[6.9219,45.9098],erg:[-3.9761,31.1381],iftane:[-9.81654,31.19398],...Object.fromEntries(Object.entries(LANDMARK_PLACES).map(([key,p])=>[key,p.arrival])),equator:[0,0],tanger:[-5.81,35.76],tokyo:[139.69292,35.688984],antimeridian:[179.99999,35],north:[0,85] };
 let view, playerSession, streamSession, roadSession, details, atmosphere, packets=[], world, revision=0, rebases=0, sourceId='', cacheSize=0, busy=false, districtLoading=false, loadController=null, requestRevision=0, providerReport=null;
 let cameraMode=params.get('view')==='map'||params.get('source')==='bridges'&&params.get('view')!=='walk'?'map':'walk';
@@ -876,7 +877,7 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
   const waitSignal = signal ? AbortSignal.any([signal,launch.signal]) : launch.signal;
   return new Promise((resolve,reject)=>{
     let frame, timer, keys, settledFrames=0;
-    let reason='world-rebuilding', playable=false, sceneryDeadline, landmarkDeadline;
+    let reason='world-rebuilding', playable=false, extended=false, sceneryDeadline, landmarkDeadline;
     const started = performance.now();
     function clean(){
       if(frame!==undefined)cancelAnimationFrame(frame);
@@ -885,10 +886,13 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
       if(gameLaunch===launch)view.prepareReflections=false;
     }
     function cancel(){ clean(); reject(waitSignal.reason); }
+    function canRetryView(){
+      return playable && streamSession.active && !!keys?.size && !streamSession.error && !reason?.endsWith('-unavailable');
+    }
     function finish(timedOut){
       clean();
       const result = { ready:!timedOut&&!reason, timedOut, reason, playable, revision, cellCount:keys?.size??0,
-        elapsedMs:Math.round(performance.now()-started) };
+        canRetryView:timedOut&&canRetryView(), extended, elapsedMs:Math.round(performance.now()-started) };
       gameWorldReady=result.ready;
       view.deferRender=!result.ready;
       window.__ZERANA_GAME_VIEW_DEBUG__ = result;
@@ -948,16 +952,24 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
       if(reason?.endsWith('-unavailable')){finish(false);return;}
       frame = requestAnimationFrame(sample);
     }
+    function expire(){
+      if(waitSignal.aborted){cancel();return;}
+      inspect();
+      const remaining=started+timeoutMs+GAME_VIEW_GRACE_MS-performance.now();
+      // Geometry, inputs and pending uploads already belong to this launch.
+      if(!extended && remaining>0 && !document.hidden && canRetryView()){
+        extended=true;
+        timer=setTimeout(expire,remaining);
+        return;
+      }
+      reason ??= document.hidden ? 'document-hidden' : 'frame-settling';
+      finish(true);
+    }
     if(waitSignal.aborted){cancel();return;}
     view.prepareReflections=true;
     view.reflectionsReady=false;
     waitSignal.addEventListener('abort',cancel,{once:true});
-    timer = setTimeout(()=>{
-      if(waitSignal.aborted){cancel();return;}
-      inspect();
-      reason ??= document.hidden ? 'document-hidden' : 'frame-settling';
-      finish(true);
-    },timeoutMs);
+    timer = setTimeout(expire,timeoutMs);
     frame = requestAnimationFrame(sample);
   });
 }

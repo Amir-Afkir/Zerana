@@ -82,6 +82,39 @@ async def verify_resume(browser, url):
         await context.close()
 
 
+async def verify_slow_resume_retains_world(browser, url):
+    requested, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_door_texture(route):
+        requested.set()
+        await release.wait()
+        await route.continue_()
+
+    context, page, errors = await setup(browser, url, STREET)
+    try:
+        await context.route('**/assets/door-wood-*.webp', hold_door_texture)
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await asyncio.wait_for(requested.wait(), 20)
+        await page.wait_for_timeout(33000)
+        assert await page.locator('#game').get_attribute('data-state') == 'loading'
+        assert await page.locator('#viewport').evaluate('el => getComputedStyle(el).visibility') == 'hidden'
+        await page.locator('#game[data-state="error"]').wait_for(timeout=22000)
+        expired = await page.evaluate('window.__ZERANA_GAME_VIEW_DEBUG__')
+        assert expired['extended'] and expired['canRetryView'] and expired['reason'] == 'nearby-details', expired
+        before = await page.evaluate('''() => ({epoch:window.__ZERANA_STREAM_DEBUG__.epoch,
+          geometry:window.__ZERANA_TERRAIN_DEBUG__.geometryIds})''')
+        release.set()
+        await page.get_by_role('button', name='Réessayer', exact=True).click()
+        ready = await playing(page)
+        after = await page.evaluate('''() => ({epoch:window.__ZERANA_STREAM_DEBUG__.epoch,
+          geometry:window.__ZERANA_TERRAIN_DEBUG__.geometryIds})''')
+        assert ready['revision'] == expired['revision'] and after['epoch'] == before['epoch'], (ready, expired)
+        assert set(before['geometry']).issubset(after['geometry']) and not errors, (before, after, errors)
+    finally:
+        release.set()
+        await context.close()
+
+
 async def verify_crossing(browser, url):
     context, page, errors = await setup(browser, url, STREET)
     try:
@@ -367,6 +400,7 @@ async def run(url):
         browser = await playwright.chromium.launch(**options)
         try:
             await verify_resume(browser, url)
+            await verify_slow_resume_retains_world(browser, url)
             await verify_crossing(browser, url)
             await verify_curb(browser, url)
             await verify_lazy_door(browser, url)
@@ -386,6 +420,6 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             asyncio.run(run(f'http://127.0.0.1:{server.server_port}/Zerana/v2/'))
-            print('Cold and warm resume, street crossing, curb, lazy interiors, upstairs resume, shelter, and flashlight placement passed.')
+            print('Cold, warm and delayed resume, street crossing, curb, lazy interiors, upstairs resume, shelter, and flashlight placement passed.')
         finally:
             server.shutdown()

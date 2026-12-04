@@ -128,6 +128,14 @@ Les mêmes rangées sont produites avec et sans ce filtrage sur les 156 tuiles a
 
 À Paris, Orléans et Lyon sud, les vues appariées affichent respectivement 108, 119 et 86 appels de dessin dans les deux versions. Chacune garde 25 cellules visibles, 16 réponses de tuiles vectorielles et un temps de trame au 95e centile de 33,4 ms à l’arrêt sur la machine de test. Les cellules comparables gardent les mêmes matériaux du sol. Les captures vérifient la lecture du marquage à hauteur du joueur sur l’asphalte. Le décompte des appels mesure ces scènes et le temps de trame reflète leur cadence sur cette machine.
 
+## Reprise avec des détails en cours de chargement
+
+Un essai contrôlé sur `1aba7b0` a retardé une texture de porte. Le personnage avait un appui et les neuf cellules du quartier d’essai étaient déjà montées. Le contrôle a expiré après 30 s avec les détails encore en préparation. Le bouton de reprise a relancé le monde, changé sa révision de 1 à 2 et remplacé les douze géométries préparées, y compris les trois cellules préchargées.
+
+Quand le joueur a déjà un appui et que le streaming du même monde peut se poursuivre, l’écran de reprise peut attendre jusqu’à 15 s supplémentaires. Il garde le terrain, les collisions et les ressources déjà préparées, y compris si le joueur doit relancer l’attente après cette limite. Le point d’apparition, les détails proches, l’eau et les premiers rendus sont vérifiés avant de dévoiler la scène. Un échec définitif passe par la procédure normale de reconstruction.
+
+En libérant les textures retardées après 35 s sur la version corrigée, le jeu passe automatiquement à la marche. L’écran de jeu est resté masqué jusqu’au contrôle final. La révision du monde, le cycle de streaming et les douze géométries préparées sont conservés.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)

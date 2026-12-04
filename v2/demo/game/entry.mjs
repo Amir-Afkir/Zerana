@@ -247,6 +247,10 @@ function startGame() {
     renderBeat('intro');
   }
 
+  function observePreparation(revision, promise) {
+    return { revision, outcome: promise.then(view => ({ view }), error => ({ error })) };
+  }
+
   function prepareWorld(point, continuing = false) {
     const revision = ++attempt;
     layout.hidden = false;
@@ -267,12 +271,12 @@ function startGame() {
         getInventory:()=>record?.inventory });
       if (revision !== attempt) return;
       return runtime.waitForGameView();
-    })().then(view => ({ view }), error => ({ error }));
-    return { revision, outcome };
+    })();
+    return observePreparation(revision, outcome);
   }
 
-  async function loadWorld(point, continuing) {
-    const pending = preparation ?? prepareWorld(point, continuing);
+  async function loadWorld(point, continuing, retryView = false) {
+    const pending = preparation ?? (retryView ? observePreparation(attempt, runtime.waitForGameView()) : prepareWorld(point, continuing));
     preparation = undefined;
     show('loading', continuing ? undefined : ARRIVAL[0].scene, continuing ? null : 'arrival');
     setLine('', 'Chargement des environs…');
@@ -283,7 +287,7 @@ function startGame() {
     if (error) {
       show('error', continuing ? undefined : ARRIVAL[0].scene);
       setLine('', runtime ? error.message : 'Le moteur de jeu n’a pas pu être chargé.');
-      nextButton('Réessayer', () => void loadWorld(point, continuing));
+      nextButton('Réessayer', () => void loadWorld(point, continuing, view?.canRetryView));
       if (!continuing) $('game-back').textContent = 'Modifier le lieu';
       $('game-next').focus();
     } else if (continuing) {
