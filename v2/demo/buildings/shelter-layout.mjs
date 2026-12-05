@@ -1,3 +1,5 @@
+import { secondDoorClearance } from './interior-stairs.mjs';
+
 const PROP = Object.freeze({
   crate: { size: [.64,.43,.48], label: 'la caisse', search: true },
   box: { size: [.48,.30,.42], label: 'le carton', search: true },
@@ -14,10 +16,15 @@ export function shelterLayout(building, {at, width, floor, stair, inside}) {
   if (!(building.kind==='residential' || ['house','terraced','apartment'].includes(building.typology))) return null;
   const origin=at(width/2,floor,0), right=at(width/2+1,floor,0), back=at(width/2,floor,-1);
   const point=(x,z)=>at(width/2+x,floor,-z);
+  const second=secondDoorClearance(building);
   const local=([x,,z])=>[(x-origin[0])*(right[0]-origin[0])+(z-origin[2])*(right[2]-origin[2]),
     (x-origin[0])*(back[0]-origin[0])+(z-origin[2])*(back[2]-origin[2])];
   const fits=(x,z,rx,rz)=>{
     if (z-rz<.32 || z-rz<1.6 && Math.abs(x)<width/2+rx+.28) return false;
+    if(second){
+      const [gx,,gz]=point(x,z);
+      if(second.includes(gx,gz,Math.hypot(rx,rz)))return false;
+    }
     const corners=[[-rx,-rz],[-rx,rz],[rx,rz],[rx,-rz]].map(([u,v])=>point(x+u,z+v));
     return !stair?.blocks(corners) && [-rx,0,rx].every(u=>[-rz,0,rz].every(v=>{
       const [a,,b]=point(x+u,z+v);

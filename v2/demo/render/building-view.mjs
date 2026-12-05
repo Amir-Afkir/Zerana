@@ -425,16 +425,16 @@ function paintRoom(data,{interior,edge,finish,floorTint,plaster,furniture}) {
   }
 }
 
-function addPortal(data, building, edge, left, right, dimensions, palette, use, loading, garage, approach, posts) {
-  const id = doorKey(building,garage);
+function addPortal(data, building, edge, left, right, dimensions, palette, use, loading, garage, approach, posts, secondary) {
+  const id = doorKey(building,garage,secondary?.id);
   const { floor, lintel, ceiling, leafBottom, leafTop, leafDepth } = dimensions;
   if (!validDoorKey(id) || !approach) return false;
-  const glazed = ['public','lobby','office','retail'].includes(use) || palette.urbanModules;
+  const glazed = !secondary?.service&&(['public','lobby','office','retail'].includes(use) || palette.urbanModules);
   const finish = glazed || loading || building.garageAccess ? FINISH.concrete : FINISH.floorboards;
   const at = (x,y,z) => wallPoint(edge,left+x,y,z);
   const interior = data.doors.at(-1)?.building === building ? null :
     planInterior(building, {at, width:right-left, floor, ceiling, use, levels:palette.levels,
-      stairBudget:data.stairBudget, furnish:!building.garageAccess, shelter:data.shelterEnabled});
+      stairBudget:data.stairBudget, furnish:!building.garageAccess&&!building.secondaryEntrance, shelter:data.shelterEnabled});
   if (interior && !interior.floorFaces) return false;
   const surfaces = [...approach.surfaces,...(interior?.floors??[]),...(interior?.upperFloors??[]),...(interior?.stairs?.ramps??[])];
   let room;
@@ -694,24 +694,26 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
   for (let bay = first; bay < last; bay++) {
     const start = bay * width, end = start + width;
     const garage = floor === 0 && bay === edge.garageBay;
-    const entrance = front && bay === entryBay;
+    const secondary=floor===0&&bay===edge.secondaryBay ? edge.secondaryAccess : undefined;
+    const entrance = front && bay === entryBay || !!secondary;
     const portalBay = entrance || garage;
-    const loading = garage || entrance && ['loading','service'].includes(groundFloor) && width >= 2.1;
-    const publicDoor = entrance && ['retail','office','lobby','public'].includes(groundFloor);
-    const modularRow = palette.urbanModules && !loading;
+    const portalUse=secondary?.service?'residential':groundFloor;
+    const loading = garage || entrance && ['loading','service'].includes(portalUse) && width >= 2.1;
+    const publicDoor = entrance && ['retail','office','lobby','public'].includes(portalUse);
+    const modularRow = palette.urbanModules && !loading&&!secondary?.service;
     const nominalWidth = garage ? Math.min(3,width-.34) : entrance ? Math.min(width*(loading ? .84 : shop ? .85 : publicDoor ? .72 : .59),
       loading ? 5.2 : publicDoor ? 2.15 : modularRow ? 1.46 : 1.08) :
       windows && (!windows.parity || bay%2===windows.parity-1) ? windows.width : 0;
-    const dimensions = portalBay && data.doors ? portalDimensions(low,roomHeight,width,nominalWidth,groundFloor,loading) : null;
+    const dimensions = portalBay && data.doors ? portalDimensions(low,roomHeight,width,nominalWidth,portalUse,loading) : null;
     const openingWidth = dimensions?.width ?? nominalWidth;
-    const band = portalBay ? facadeDoorBand(storey,roomHeight,groundFloor,loading) : windows;
+    const band = portalBay ? facadeDoorBand(storey,roomHeight,portalUse,loading) : windows;
     if (!band || band.top-band.bottom < .50 || openingWidth < .42) {
       wall(data,edge,start,end,low,high,wallTint,0,finish);
       continue;
     }
     const margin = Math.min(.18,(width-openingWidth)*.5);
     const shift = !shop && !portalBay ? rhythm[bay % rhythm.length] : 0;
-    const fraction = garage ? edge.garageFraction : entrance ? edge.entryFraction : undefined;
+    const fraction = garage ? edge.garageFraction : secondary?.fraction ?? (entrance ? edge.entryFraction : undefined);
     const target = fraction === undefined ? start+width*(.5+shift) : fraction*edge.length;
     const left = Math.min(end-margin-openingWidth,Math.max(start+margin,target-openingWidth*.5));
     const right = left + openingWidth;
@@ -731,10 +733,11 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     wall(data, edge, left, right, top, high, wallTint, 0, finish);
     let portal=false;
     if (portalBay) {
-      const {at,ground,setback}=entranceSite(data,building,edge,left,right,bottom,garage);
-      const character=entryCharacter(building,groundFloor,loading);
+      const {at,ground,setback:primarySetback}=entranceSite(data,building,edge,left,right,bottom,garage);
+      const setback=secondary?.setback??primarySetback;
+      const character=secondary?.service?'service':entryCharacter(building,groundFloor,loading);
       const coverTop=top+(shop ? .36 : building.venue==='hospital' ? .43 : style.entrance?.head??0);
-      let cover=entrance&&!loading&&!awning ? planEntryCover({building,use:groundFloor,character,
+      let cover=entrance&&!secondary&&!loading&&!awning ? planEntryCover({building,use:groundFloor,character,
         head:coverTop,ceiling:high,setback,margin:clearance}) : null;
       const options={at,width:openingWidth,floor:bottom,ground,setback,margin:clearance,character,garage};
       let approach=planEntryApproach({...options,porch:cover?.kind==='porch'});
@@ -744,7 +747,7 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
       }
       if (approach) paintApproach(data,edge,approach,palette,character);
       const posts=cover&&approach ? paintEntranceCover(data,edge,left,right,bottom,building,palette,cover,approach) : [];
-      if (dimensions) portal=addPortal(data,building,edge,left,right,dimensions,palette,groundFloor,loading,garage,approach,posts);
+      if (dimensions) portal=addPortal(data,building,edge,left,right,dimensions,palette,portalUse,loading,garage,approach,posts,secondary);
     }
     const opticalWindow=!modularRow&&!portalBay&&!shop&&palette.domestic;
     if (modularRow) {
@@ -796,7 +799,7 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     if (publicDoor && !shop && style.entrance) {
       entranceDetail(data,edge,left,right,bottom,top,high,left - start - .04,palette.trim,style.entrance);
     }
-    if (entrance && building.venue && publicDoor) venueEntrance(data,edge,left,right,top,high,palette,building.venue);
+    if (entrance && !secondary && building.venue && publicDoor) venueEntrance(data,edge,left,right,top,high,palette,building.venue);
   }
 }
 
@@ -830,6 +833,10 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
         edge={...edge,garageBay};
       }
     }
+  }
+  if(edge.secondaryAccess&&roomHeight>=2.40&&(!data.doors||data.doors.at(-1)?.building===building)){
+    const secondaryBay=Math.min(bays-1,Math.floor(edge.secondaryAccess.fraction*bays));
+    if(secondaryBay!==edge.garageBay)edge={...edge,secondaryBay};
   }
   const bayWidth = edge.length / bays;
   const upperSpacing=neighborhoodBaySpacing(building.neighborhood);
@@ -906,6 +913,7 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     const start = Math.max(0, Math.min(bays-partialBays, entry-Math.floor(partialBays/2)));
     const drawn=new Set(Array.from({length:partialBays},(_,i)=>start+i));
     if(edge.garageBay!==undefined)drawn.add(edge.garageBay);
+    if(edge.secondaryBay!==undefined)drawn.add(edge.secondaryBay);
     const groundPanel=(from,to)=>panel(baseY,groundFloorTop,1,groundLayout,from,to);
     let cursor=0;
     for(const bay of [...drawn].sort((a,b)=>a-b)){
@@ -1244,12 +1252,17 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
         edge.conditionPhase=windowConditionPhase(seed,edge.index,shop||building.kind==='industrial');
       }
       if (raised) edge.isEntrance=edge.shopFront=false;
+      if(!raised&&!edge.partyWall&&building.secondaryEntrance?.edge===edge.index){
+        const {fraction}=building.secondaryEntrance;
+        edge.secondaryAccess={...building.secondaryEntrance,fraction:edge.reverse?1-fraction:fraction};
+      }
       if(!edge.partyWall&&building.garageAccess?.edge===edge.index){
         const {fraction}=building.garageAccess;
         edge.garageFraction=edge.reverse ? 1-fraction : fraction;
       }
     }
     facadeEdges.sort((a, b) => Number(b.isEntrance) - Number(a.isEntrance) || Number(b.shopFront)-Number(a.shopFront) ||
+      Number(b.secondaryAccess!==undefined)-Number(a.secondaryAccess!==undefined) ||
       Number(b.garageFraction!==undefined)-Number(a.garageFraction!==undefined) || b.length-a.length);
     for (const edge of facadeEdges) {
       const sideGarage=building.garageAccess&&building.garageAccess.edge!==building.entryEdge;

@@ -30,6 +30,7 @@ export const BUILDING_LIMITS = Object.freeze({
   maxBuildingHeightMeters: 1024, maxStoreys: 480, minElevatedThicknessMeters: .12,
   maxStairCollisionTrianglesPerCell: 3072,
   maxEntryRisers: 5,
+  maxPortalsPerBuilding: 3,
   maxGardenWallTrianglesPerBuilding: 54,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
 });
@@ -59,6 +60,20 @@ interface RoofAxis {
   readonly roofSection?: readonly [ridge: number, farEave: number];
 }
 
+export interface MappedEntrancePoint {
+  readonly id: string;
+  readonly kind: 'main' | 'yes' | 'home';
+  readonly position: BuildingPoint;
+}
+
+export interface SecondaryEntrance {
+  readonly id: string;
+  readonly edge: number;
+  readonly fraction: number;
+  readonly setback: number;
+  readonly service: boolean;
+}
+
 export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly id: string;
   readonly featureId?: string;
@@ -83,6 +98,7 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly roofHeightMeters?: number;
   readonly roofSurveyed?: true;
   readonly entryEdge?: number;
+  readonly mappedEntrances?: readonly MappedEntrancePoint[];
 }
 
 export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
@@ -111,6 +127,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly entryFraction?: number;
   /** Estimated clear depth at the front entrance, in metres. */
   readonly entrySetback?: number;
+  readonly secondaryEntrance?: SecondaryEntrance;
   readonly shopFrontEdges?: readonly number[];
   readonly partyWallEdges?: readonly number[];
   /** Height of a mapped neighbour on a partially exposed party wall, relative to baseY. */
@@ -145,7 +162,7 @@ export function buildingBytes(b: GeneratedBuilding): number {
     (b.storefrontCategory===undefined?0:24) + (b.storefrontLocale===undefined?0:16) +
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
-    (b.garageAccess ? 32 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
+    (b.garageAccess ? 32 : 0) + (b.secondaryEntrance ? 64 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -189,10 +206,16 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       !Number.isInteger(b.entryEdge)||b.entryEdge<0||b.entryEdge>=b.outer.length||
       (b.entryFraction!==undefined&&(!Number.isFinite(b.entryFraction)||b.entryFraction<0||b.entryFraction>1))||
       (b.entrySetback!==undefined&&(!Number.isFinite(b.entrySetback)||b.entrySetback<0||b.entrySetback>2))||
-      (b.shopFrontEdges!==undefined && (!Array.isArray(b.shopFrontEdges)||b.shopFrontEdges.length>2||
+      (b.secondaryEntrance!==undefined&&(!b.secondaryEntrance||lifted||
+        typeof b.secondaryEntrance.id!=='string'||!/^(?:\d{1,20}|service)$/.test(b.secondaryEntrance.id)||
+        typeof b.secondaryEntrance.service!=='boolean'||b.secondaryEntrance.edge===b.entryEdge||
+        !Number.isInteger(b.secondaryEntrance.edge)||b.secondaryEntrance.edge<0||b.secondaryEntrance.edge>=b.outer.length||
+        b.partyWallEdges?.includes(b.secondaryEntrance.edge)||!Number.isFinite(b.secondaryEntrance.fraction)||
+        b.secondaryEntrance.fraction<=0||b.secondaryEntrance.fraction>=1||!Number.isFinite(b.secondaryEntrance.setback)||
+        b.secondaryEntrance.setback<0||b.secondaryEntrance.setback>2))||
+      (b.shopFrontEdges!==undefined && (!Array.isArray(b.shopFrontEdges)||b.shopFrontEdges.length>=b.outer.length||
         b.groundFloorUse!=='retail'||new Set(b.shopFrontEdges).size!==b.shopFrontEdges.length||
-        b.shopFrontEdges.some((edge:number)=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length||
-          ![1,b.outer.length-1].includes(Math.abs(edge-b.entryEdge)))))||
+        b.shopFrontEdges.some((edge:number)=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length||edge===b.entryEdge)))||
       (b.partyWallEdges!==undefined && (!Array.isArray(b.partyWallEdges)||b.partyWallEdges.length>b.outer.length||
         new Set(b.partyWallEdges).size!==b.partyWallEdges.length||
         b.partyWallEdges.some(edge=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length)))||

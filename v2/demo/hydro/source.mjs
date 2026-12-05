@@ -295,14 +295,17 @@ export class HydroSource {
     const keepTraffic=retainedBytes+(keepParking?parkingBytes:0)+trafficBytes<=WATER_LIMITS.regionBytes;
     const storedBytes=retainedBytes+(keepParking?parkingBytes:0)+(keepTraffic?trafficBytes:0);
     const plazas=keepStreetGround ? mappedPedestrianPlazas(footprintTile.streetGround) : [];
-    const plazaNeighbours=plazas.length&&buildingFootprints.length ? plazaNeighbourFootprints(footprintTile.streetGround,
-      data.tiles.flatMap(tile=>tile===footprintTile?[]:tile.buildings??[]),Math.min(128*1024,WATER_LIMITS.regionBytes-storedBytes)) : null;
+    const mappedEntrances=buildingFootprints.some(building=>building.mappedEntrances?.length);
+    const plazaNeighbours=buildingFootprints.length&&(plazas.length||mappedEntrances) ? plazaNeighbourFootprints(
+      keepStreetGround?footprintTile.streetGround:[],data.tiles.flatMap(tile=>tile===footprintTile?[]:tile.buildings??[]),
+      Math.min(128*1024,WATER_LIMITS.regionBytes-storedBytes),buildingFootprints) : null;
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
     const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       streetGround:keepStreetGround?footprintTile.streetGround:[],
       mappedPlazas:plazaNeighbours?plazas:[],plazaNeighbours:plazaNeighbours?.footprints??[],
+      allowMappedEntrances:!!plazaNeighbours,
       parkingRows:keepParking?footprintTile.parkingRows:[],
       traffic:keepTraffic?traffic:[],
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
@@ -577,7 +580,7 @@ export class HydroSource {
     if(footprints.length)try{
       buildings=buildBuildingPacket(packet,footprints,source,{roadGraph:r.graph,waterFootprints:r.profile.footprints,
         pedestrianAreas:[...(catalog.pedestrianAreas??[]),...(regional?.pedestrianAreas??[])],
-        mappedPlazas:r.mappedPlazas,plazaNeighbours:r.plazaNeighbours});
+        mappedPlazas:r.mappedPlazas,plazaNeighbours:r.plazaNeighbours,allowMappedEntrances:r.allowMappedEntrances});
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
     const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[])];
     const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,

@@ -14,6 +14,7 @@ import type { TerrainHeightSource } from '../terrain/elevation-source.js';
 import { sampleTerrainPoint, terrainSegmentParameters } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import type { PlazaNeighbour } from '../environment/street-frontages.js';
+import { entranceWall } from './mapped-entrances.js';
 import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
   buildingBytes, buildingSeed, isHighRise } from './model.js';
 import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
@@ -39,6 +40,7 @@ interface BuildingContext {
   readonly pedestrianAreas?: readonly PedestrianArea[];
   readonly mappedPlazas?: readonly PedestrianArea[];
   readonly plazaNeighbours?: readonly PlazaNeighbour[];
+  readonly allowMappedEntrances?: boolean;
   readonly roadGraph?: RoadGraph;
   readonly waterFootprints?: readonly HydroFootprint[];
 }
@@ -50,6 +52,7 @@ interface RoadLine {
   readonly frontage: boolean;
   readonly street: boolean;
   readonly service: boolean;
+  readonly walkway: boolean;
   readonly approachEnds: readonly BuildingPoint[];
   readonly drivewayEnds: readonly BuildingPoint[];
   readonly garageStreet: boolean;
@@ -164,8 +167,9 @@ export function pedestrianFrontageScore(contains:PedestrianAreaQuery|undefined,
 }
 
 export function plazaFrontageBuilding({kind,typology,groundFloorUse}:Pick<GeneratedBuilding,'kind'|'typology'|'groundFloorUse'>):boolean {
-  // Shelter furniture and saved placements use the original entrance as their local frame.
-  return PUBLIC_USES.has(groundFloorUse??'unknown')&&kind!=='residential'&&!['house','terraced','apartment'].includes(typology??'unknown');
+  // Mixed-use footprints can contain dwellings above an actual shop.
+  return groundFloorUse==='retail'||PUBLIC_USES.has(groundFloorUse??'unknown')&&
+    kind!=='residential'&&!['house','terraced','apartment'].includes(typology??'unknown');
 }
 
 function localGround(point: BuildingPoint, terrain: TerrainCellPacket, elevation?: TerrainHeightSource, useSource=false): BuildingVertex {
@@ -374,13 +378,13 @@ function roadContext(graph: RoadGraph | undefined, terrain: TerrainCellPacket): 
       if (ends.has(pointKey(edge.a))) approachEnds.push(a);
       if (ends.has(pointKey(edge.b))) approachEnds.push(b);
     }
-    if(frontage&&ends&&category==='SERVICE'&&(sourceType==='driveway'||sourceClass==='driveway')){
+    if(frontage&&ends&&category==='SERVICE'&&(sourceType==='driveway'||sourceType==='service:driveway'||sourceClass==='driveway')){
       if(ends.has(pointKey(edge.a)))drivewayEnds.push(a);
       if(ends.has(pointKey(edge.b)))drivewayEnds.push(b);
     }
     roads.push({a,b,vehicleRoute:vehicleRoutes.has(category),halfWidth:style.widthMeters*.5,
       frontage,street,service:category==='SERVICE'||category==='TRACK',approachEnds,
-      drivewayEnds,garageStreet:frontage&&category==='STREET'});
+      walkway:category==='FOOTWAY'&&!pedestrianRole,drivewayEnds,garageStreet:frontage&&category==='STREET'});
   }
   return roads;
 }
@@ -498,7 +502,7 @@ interface PlazaAccess {
 function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[], m: BuildingPoint,
   neighbours:readonly NearbyBuilding[], groundFloor:GroundFloorUse, plazas:PlazaAccess,
   footprint:BuildingFootprint, garageEligible:boolean, partyWallHeight?: (neighbours:readonly NearbyBuilding[])=>number,
-  plazaApproach?: (sample:WallSample,length:number)=>boolean) {
+  clearApproach?: (sample:WallSample,length:number,fraction:number)=>boolean) {
   const origin = outer[0]!;
   const winding = Math.sign(outer.reduce((sum,a,i) => {
     const b = outer[(i + 1) % outer.length]!;
@@ -514,6 +518,14 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
   const partyWallEdges:number[]=[];
   const partyWallHeights: [number,number][]=[];
   const garageCandidates:{edge:number; fraction:number; length:number; cost:number}[]=[];
+  const retailFrontages:{edge:number;score:number;length:number;usable:boolean}[]=[];
+  const serviceEntries:{edge:number;fraction:number;point:BuildingPoint;cost:number}[]=[];
+  const mappedEntries:{edge:number;fraction:number;id:string;main:boolean;point:BuildingPoint}[]=[];
+  const markers=clearApproach ? (footprint.mappedEntrances??[]).flatMap(marker=>{
+    const point:BuildingPoint=[unwrap(marker.position[0],origin[0]),marker.position[1]];
+    const match=entranceWall(point,outer,m);
+    return match?[{...marker,...match}]:[];
+  }) : [];
   const inferredGarage=garageEligible&&buildingSeed(`${footprint.id}/garage`)%5===0;
   const loading=groundFloor==='loading'||groundFloor==='service';
   for (let i=0;i<outer.length;i++) {
@@ -544,19 +556,23 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       }))return;
       garageCandidates.push({edge:i,fraction,length,cost});
     };
-    let distance=65, access: number | undefined, alongStreet=false, plazaDistance:number|undefined;
+    let distance=65, access: number | undefined, alongStreet=false, plazaDistance:number|undefined, publicRoad=Infinity, serviceRoad=Infinity;
     // Require the forecourt in front of several bays. Touching the end of a
     // wall around a corner gives little evidence about its principal facade.
-    if (!loading&&(plazas.surveyed||plazaApproach)) {
+    if (!loading&&(plazas.surveyed||clearApproach)) {
       const surveyed=pedestrianFrontageScore(plazas.surveyed,sample);
       if(surveyed!==undefined){distance=surveyed;surveyedFrontage=true;alongStreet=true;}
-      else if(plazaApproach&&length>=3){
+      else if(clearApproach&&length>=3){
         const mapped=pedestrianFrontageScore(plazas.mapped,sample,true);
-        if(mapped!==undefined&&plazaApproach(sample,length)){
+        if(mapped!==undefined&&clearApproach(sample,length,.5)){
           plazaDistance=mapped+1;
           alongStreet=true;
         }
       }
+    }
+    if(clearApproach)for(const {edge,fraction,id,kind} of markers){
+      if(edge!==i||Math.min(fraction,1-fraction)*length<.95||!clearApproach(sample,length,fraction))continue;
+      mappedEntries.push({edge,fraction,id,main:kind==='main',point:sample(fraction,0)});
     }
     for (const road of roads) {
       if (!road.frontage) continue;
@@ -572,16 +588,34 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
           (road.service && !loading ? 12 : road.street || road.service ? 0 : 4);
         if (score<distance) { distance=score; access=undefined; }
         if (road.street && alignment>.77 && setback<=20 && lateral<length*.35) alongStreet=true;
+        if(groundFloor==='retail'&&road.vehicleRoute&&road.street&&alignment>=.56&&setback<=22&&lateral<=length*.48)
+          publicRoad=Math.min(publicRoad,setback+3.5*(1-alignment)+lateral*.35-Math.min(length,18)*.24);
+        if(groundFloor==='retail'&&road.service&&setback<=8&&alignment>=.6&&lateral<=length*.35)
+          serviceRoad=Math.min(serviceRoad,setback+2*(1-alignment));
         if(inferredGarage&&road.garageStreet&&alignment>.84&&outward>=3&&setback<=15&&lateral<length*.25){
           const fraction=(buildingSeed(footprint.id)&1) ? .26 : .74;
           offerGarage(length>=6.4 ? fraction : .5,setback+15);
         }
       }
-      if(garageEligible&&alignment<.74)for(const end of road.drivewayEnds){
+      if(groundFloor==='retail'&&clearApproach&&road.walkway&&alignment<.82&&length>=2.6){
+        // A short branch can approach a service door even when its end is
+        // also connected to another footpath in the source graph.
+        for(const [end,other] of [[road.a,road.b],[road.b,road.a]] as const){
+          const ex=(end[0]-a[0])*m[0],ez=(end[1]-a[1])*m[1],gap=ex*nx+ez*nz;
+          if(gap<-.2||gap>3||(other[0]-end[0])*m[0]*nx+(other[1]-end[1])*m[1]*nz<.65)continue;
+          const along=ex*tx+ez*tz,station=Math.max(1.05,Math.min(length-1.05,along)),fraction=station/length;
+          if(Math.abs(station-along)>.75||!clearApproach(sample,length,fraction))continue;
+          serviceEntries.push({edge:i,fraction,point:sample(fraction,0),cost:gap+Math.abs(station-along)});
+        }
+      }
+      if((garageEligible||groundFloor==='retail'&&clearApproach)&&alignment<.74)for(const end of road.drivewayEnds){
         const ex=(end[0]-a[0])*m[0],ez=(end[1]-a[1])*m[1],gap=ex*nx+ez*nz;
         const other=end===road.a?road.b:road.a;
-        if(gap>=-.25&&gap<=4&&(other[0]-end[0])*m[0]*nx+(other[1]-end[1])*m[1]*nz>0)
-          offerGarage((ex*tx+ez*tz)/length,Math.abs(gap));
+        if(gap<-.25||gap>4||(other[0]-end[0])*m[0]*nx+(other[1]-end[1])*m[1]*nz<=0)continue;
+        const fraction=(ex*tx+ez*tz)/length;
+        if(garageEligible)offerGarage(fraction,Math.abs(gap));
+        if(groundFloor==='retail'&&clearApproach&&Math.min(fraction,1-fraction)*length>=.95&&clearApproach(sample,length,fraction))
+          serviceEntries.push({edge:i,fraction,point:sample(fraction,0),cost:Math.abs(gap)-5});
       }
       if (!road.approachEnds.length || alignment>.91) continue;
       for (const end of road.approachEnds) {
@@ -592,7 +626,14 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
             (other[0]-end[0])*m[0]*nx+(other[1]-end[1])*m[1]*nz<=0) continue;
         const cost=Math.abs(gap)-7+.1*Math.abs(fraction-.5);
         if (cost<distance) { distance=cost; access=fraction; }
+        if(groundFloor==='retail'&&clearApproach&&Math.min(fraction,1-fraction)*length>=.95&&
+          clearApproach(sample,length,fraction))serviceEntries.push({edge:i,fraction,point:sample(fraction,0),cost});
       }
+    }
+    if(Number.isFinite(publicRoad)){
+      retailFrontages.push({edge:i,score:publicRoad,length,usable:length>=2.6&&(!clearApproach||clearApproach(sample,length,.5))});
+    }else if(Number.isFinite(serviceRoad)&&length>=2.6&&clearApproach&&clearApproach(sample,length,.5)){
+      serviceEntries.push({edge:i,fraction:.5,point:sample(.5,0),cost:serviceRoad});
     }
     if (alongStreet) streetEdges.push(i);
     const spanPreference=Math.min(20,length)*.12;
@@ -610,47 +651,81 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     entryEdge=plazaEntry.edge;
     entryFraction=.5;
   }
+  retailFrontages.sort((a,b)=>a.score-b.score||b.length-a.length||a.edge-b.edge);
+  const retailFront=retailFrontages.find(frontage=>frontage.usable);
+  if(retailFront){
+    entryEdge=retailFront.edge;
+    entryFraction=.5;
+  }
+  mappedEntries.sort((a,b)=>Number(b.main)-Number(a.main)||Number(b.edge===entryEdge)-Number(a.edge===entryEdge)||
+    Number(streetEdges.includes(b.edge))-Number(streetEdges.includes(a.edge))||a.id.localeCompare(b.id));
+  const primary=footprint.entryEdge===undefined ? mappedEntries.find(candidate=>
+    candidate.main||!retailFront||candidate.edge===entryEdge) : undefined;
+  if(primary){entryEdge=primary.edge;entryFraction=primary.fraction;}
   if(footprint.entryEdge!==undefined){entryEdge=footprint.entryEdge;entryFraction=undefined;}
-  const [a,b]=[outer[entryEdge]!,outer[(entryEdge+1)%outer.length]!];
-  const fraction=entryFraction??.5;
-  const entry:BuildingPoint=[a[0]+(b[0]-a[0])*fraction,a[1]+(b[1]-a[1])*fraction];
-  const dx=(b[0]-a[0])*m[0], dz=(b[1]-a[1])*m[1], length=Math.hypot(dx,dz)||1;
-  const nx=winding*dz/length, nz=-winding*dx/length;
-  let setback=2;
-  for (const road of roads) {
-    if (!road.vehicleRoute) continue;
-    const ax=(road.a[0]-entry[0])*m[0], az=(road.a[1]-entry[1])*m[1];
-    const rx=(road.b[0]-road.a[0])*m[0], rz=(road.b[1]-road.a[1])*m[1];
-    const span=Math.hypot(rx,rz);
-    if(!span)continue;
-    const tx=rx/span,tz=rz/span;
-    const across=ax*tz-az*tx, outward=nz*tx-nx*tz;
-    if(Math.abs(outward)<.15 || across*outward>=0)continue;
-    const axis=-across/outward;
-    const curb=axis-(road.halfWidth+.24)/Math.abs(outward);
-    // Narrow mapped streets sometimes carry a default width that reaches the
-    // facade. Use the measured gap to the street axis in that case.
-    const depth=curb>=.22 ? curb : axis*.52;
-    const along=-ax*tx-az*tz+depth*(nx*tx+nz*tz);
-    if(along>=-.25&&along<=span+.25)setback=Math.min(setback,depth);
-  }
-  for (const depth of [.35,.65,.95,1.3,1.65,2]) {
-    if (depth>=setback) break;
-    const point:BuildingPoint=[entry[0]+nx*depth/m[0],entry[1]+nz*depth/m[1]];
-    const blocked=(ring:readonly BuildingPoint[])=>inRing(point,ring);
-    if (blocked(outer)||neighbours.some(n=>blocked(n.outer)&&!n.holes.some(blocked))) {
-      setback=depth-.14;
-      break;
+  const setbackAt=(edge:number,fraction:number):number=>{
+    const [a,b]=[outer[edge]!,outer[(edge+1)%outer.length]!];
+    const entry:BuildingPoint=[a[0]+(b[0]-a[0])*fraction,a[1]+(b[1]-a[1])*fraction];
+    const dx=(b[0]-a[0])*m[0], dz=(b[1]-a[1])*m[1], length=Math.hypot(dx,dz)||1;
+    const nx=winding*dz/length, nz=-winding*dx/length;
+    let setback=2;
+    for (const road of roads) {
+      if (!road.vehicleRoute) continue;
+      const ax=(road.a[0]-entry[0])*m[0], az=(road.a[1]-entry[1])*m[1];
+      const rx=(road.b[0]-road.a[0])*m[0], rz=(road.b[1]-road.a[1])*m[1];
+      const span=Math.hypot(rx,rz);
+      if(!span)continue;
+      const tx=rx/span,tz=rz/span;
+      const across=ax*tz-az*tx, outward=nz*tx-nx*tz;
+      if(Math.abs(outward)<.15 || across*outward>=0)continue;
+      const axis=-across/outward;
+      const curb=axis-(road.halfWidth+.24)/Math.abs(outward);
+      // Narrow mapped streets sometimes carry a default width that reaches the
+      // facade. Use the measured gap to the street axis in that case.
+      const depth=curb>=.22 ? curb : axis*.52;
+      const along=-ax*tx-az*tz+depth*(nx*tx+nz*tz);
+      if(along>=-.25&&along<=span+.25)setback=Math.min(setback,depth);
     }
-  }
-  // A corner shop can wrap its display along a second street while keeping one door.
+    for (const depth of [.35,.65,.95,1.3,1.65,2]) {
+      if (depth>=setback) break;
+      const point:BuildingPoint=[entry[0]+nx*depth/m[0],entry[1]+nz*depth/m[1]];
+      const blocked=(ring:readonly BuildingPoint[])=>inRing(point,ring);
+      if (blocked(outer)||neighbours.some(n=>blocked(n.outer)&&!n.holes.some(blocked))) {
+        setback=depth-.14;
+        break;
+      }
+    }
+    return Math.max(0,setback);
+  };
+  const setback=setbackAt(entryEdge,entryFraction??.5);
+  const [start,end]=[outer[entryEdge]!,outer[(entryEdge+1)%outer.length]!],f=entryFraction??.5;
+  const originOfApproach:BuildingPoint=primary?.point??[start[0]+(end[0]-start[0])*f,start[1]+(end[1]-start[1])*f];
+  const distinct=(candidate:{edge:number;point:BuildingPoint})=>candidate.edge!==entryEdge&&Math.hypot(
+    (candidate.point[0]-originOfApproach[0])*m[0],(candidate.point[1]-originOfApproach[1])*m[1])>=2.8;
+  const extraMarker=mappedEntries.find(distinct);
+  const spareService=groundFloor==='retail'&&retailFront&&footprint.entryEdge===undefined ? serviceEntries
+    .filter(candidate=>distinct(candidate)&&!retailFrontages.some(frontage=>frontage.edge===candidate.edge&&
+      frontage.score<=retailFront.score+3)).sort((a,b)=>a.cost-b.cost||a.edge-b.edge)[0] : undefined;
+  const secondary=extraMarker ? {...extraMarker,service:!!retailFront&&
+    !retailFrontages.some(frontage=>frontage.edge===extraMarker.edge&&frontage.score<=retailFront.score+4)} :
+    spareService ? {...spareService,id:'service',service:true} : undefined;
+  // Storefront glazing can follow a corner or a documented public approach.
   const sides=groundFloor==='retail' ? streetEdges.filter(i=>Math.abs(i-entryEdge)===1 ||
     Math.abs(i-entryEdge)===outer.length-1) : [];
+  if(retailFront)for(const frontage of retailFrontages){
+    if(frontage.edge!==entryEdge&&frontage.edge!==secondary?.edge&&frontage.score<=retailFront.score+4&&!sides.includes(frontage.edge))
+      sides.push(frontage.edge);
+  }
+  if(groundFloor==='retail'&&secondary&&!secondary.service&&streetEdges.includes(secondary.edge)&&!sides.includes(secondary.edge))
+    sides.push(secondary.edge);
+  if(secondary?.service&&sides.includes(secondary.edge))sides.splice(sides.indexOf(secondary.edge),1);
   const garage=garageCandidates.filter(candidate=>candidate.edge===entryEdge ? candidate.length>=6.4 :
     candidate.cost<15 || [1,outer.length-1].includes(Math.abs(candidate.edge-entryEdge)))
     .sort((a,b)=>a.cost-b.cost||a.edge-b.edge||a.fraction-b.fraction)[0];
   return {entryEdge,...(entryFraction === undefined ? {} : {entryFraction}),
-    ...(setback<2 ? {entrySetback:Math.max(0,setback)} : {}),...(sides.length ? {shopFrontEdges:sides} : {}),
+    ...(setback<2 ? {entrySetback:setback} : {}),...(sides.length ? {shopFrontEdges:sides} : {}),
+    ...(secondary ? {secondaryEntrance:{id:secondary.id,edge:secondary.edge,fraction:secondary.fraction,service:secondary.service,
+      setback:setbackAt(secondary.edge,secondary.fraction)}} : {}),
     ...(partyWallEdges.length ? {partyWallEdges} : {}),...(partyWallHeights.length ? {partyWallHeights} : {}),
     ...(garage ? {garageAccess:{edge:garage.edge,fraction:garage.fraction}} : {})};
 }
@@ -693,19 +768,18 @@ function makeBuilding(
     const rise=baseY+FINISHED_FLOOR_OFFSET-localGround(point,terrain,elevation)[1];
     return rise>=-ENTRY_RISER_METERS&&rise<=ENTRY_RISER_METERS*L.maxEntryRisers;
   };
-  const plazaApproach=plazaObstructed&&lift===undefined&&plazaFrontageBuilding(style) ? (sample:WallSample,length:number)=>{
-    // The chosen bay is near the middle of the wall. Allow for its width and
-    // test both sides so a neighbouring shell cannot seal the opening inside.
-    const side=Math.min(.43,1.6/length), [outer,...holes]=rings;
-    return [-1.3,-.4,.4,1.3].every(depth=>[.5-side,.5,.5+side].every(f=>{
+  const clearApproach=plazaObstructed&&lift===undefined&&plazaFrontageBuilding(style) ? (sample:WallSample,length:number,fraction:number)=>{
+    // Cover the sill width and potential displacement within the door's bay.
+    const side=Math.min(fraction-.04,.96-fraction,1.6/length), [outer,...holes]=rings;
+    return [-1.3,-.4,.4,1.3].every(depth=>[fraction-side,fraction,fraction+side].every(f=>{
       const point=sample(f,depth);
       const inside=inRing(point,outer!)&&!holes.some(hole=>inRing(point,hole));
       return inside===(depth<0)&&!plazaObstructed(point);
-    }))&&reachable(sample(.5,0))&&reachable(sample(.5,.8));
+    }))&&reachable(sample(fraction,0))&&reachable(sample(fraction,.8));
   } : undefined;
   const access=chooseEntry(rings[0]!,roads,m,neighbours,lift===undefined?style.groundFloorUse:'unknown',plazas,footprint,
     lift===undefined&&style.kind==='residential'&&style.groundFloorUse==='residential'&&
-    ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length,partialPartyWall,plazaApproach);
+    ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length,partialPartyWall,clearApproach);
   return {
     id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY,
     ...style,
@@ -848,7 +922,7 @@ export function buildBuildingPacket(
     if (owned) candidates.push({footprint,outer,holes,box,owner});
   }
   const plazaObstacles:{id:string; box:Bounds; outer:readonly BuildingPoint[]; holes:BuildingFootprint['holes']}[]=[];
-  if(mapped){
+  if(mapped||context.allowMappedEntrances!==false&&candidates.some(({footprint})=>footprint.mappedEntrances?.length)){
     plazaObstacles.push(...neighbours);
     for(const {id,outer,holes} of context.plazaNeighbours??[]){
       const box=bounds(outer,centreU);
@@ -878,10 +952,12 @@ export function buildBuildingPacket(
     const clearance=footprint.kind==='residential' ? RESIDENTIAL_CLEARANCE_METERS : .3;
     const touch={west:box.west-clearance/m[0],east:box.east+clearance/m[0],north:box.north-clearance/m[1],south:box.south+clearance/m[1]};
     const adjacent=raised ? [] : neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch));
-    const plazaObstructed=mapped ? (point:BuildingPoint)=>plazaObstacles.some(({id,box,outer,holes})=>
+    const useMarkers=context.allowMappedEntrances!==false&&!!footprint.mappedEntrances?.length;
+    const plazaObstructed=mapped||useMarkers ? (point:BuildingPoint)=>plazaObstacles.some(({id,box,outer,holes})=>
       id!==footprint.id&&box.west<=point[0]&&point[0]<=box.east&&box.north<=point[1]&&point[1]<=box.south&&
       inRing(point,outer)&&!holes.some(hole=>inRing(point,hole))) : undefined;
-    const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,plazas,gradeFor,measuredNeighbourTop,plazaObstructed);
+    const input=useMarkers ? footprint : footprint.mappedEntrances ? {...footprint,mappedEntrances:[]} : footprint;
+    const result=makeBuilding(input,rings,terrain,elevation,owner,m,roads,adjacent,plazas,gradeFor,measuredNeighbourTop,plazaObstructed);
     if (!result) continue;
     const size=buildingBytes(result);
     if (bytes+size>L.maxCellBytes) break;

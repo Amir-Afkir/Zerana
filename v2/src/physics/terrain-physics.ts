@@ -17,10 +17,12 @@ export const COLLISION = Object.freeze({skinMeters:.015, toleranceMeters:1e-6, m
   maxStreamCellTriangles:Math.floor(22000/3),
   maxBuildingWallTrianglesPerCell:4*BUILDING_LIMITS.maxCellPoints+
     // A porch can add two posts of four faces per building.
-    (48+4*BUILDING_LIMITS.maxEntryRisers+16+BUILDING_LIMITS.maxGardenWallTrianglesPerBuilding)*BUILDING_LIMITS.maxBuildingsPerCell+
+    (48+(4+4*BUILDING_LIMITS.maxEntryRisers)*BUILDING_LIMITS.maxPortalsPerBuilding+16+
+      BUILDING_LIMITS.maxGardenWallTrianglesPerBuilding)*BUILDING_LIMITS.maxBuildingsPerCell+
     BUILDING_LIMITS.maxStairCollisionTrianglesPerCell+MAX_STREET_PROP_TRIANGLES,
-  maxBuildingFloorTrianglesPerCell:2*BUILDING_LIMITS.maxCellPoints+8*BUILDING_LIMITS.maxBuildingsPerCell+BUILDING_LIMITS.maxStairCollisionTrianglesPerCell,
-  maxBuildingDoorTrianglesPerCell:2*BUILDING_LIMITS.maxBuildingsPerCell, maxWalkableTrianglesPerCell:8192});
+  maxBuildingFloorTrianglesPerCell:2*BUILDING_LIMITS.maxCellPoints+4*BUILDING_LIMITS.maxPortalsPerBuilding*
+    BUILDING_LIMITS.maxBuildingsPerCell+BUILDING_LIMITS.maxStairCollisionTrianglesPerCell,
+  maxBuildingDoorTrianglesPerCell:2*BUILDING_LIMITS.maxPortalsPerBuilding*BUILDING_LIMITS.maxBuildingsPerCell, maxWalkableTrianglesPerCell:8192});
 const RAY_EDGE_TOLERANCE_METERS = 2e-5;
 const SUPPORT_RAY_DISTANCE_METERS = 128;
 export interface Capsule { readonly foot: Vec3; readonly up: Vec3; readonly height: number; readonly radius: number; }

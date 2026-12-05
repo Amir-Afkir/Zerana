@@ -212,7 +212,7 @@ test('cartographic street rejects a crossing foundation and orients the closest 
   assert.ok(result.buildings.every(b=>b.entryEdge===0));
 });
 
-test('street frontage uses a terminating footpath, both streets of a corner shop and the accessible side of a terrace',()=>{
+test('street frontage distinguishes a corner shop entrance from a terminating rear footpath',()=>{
   const id=cellId(19,2**18,2**18), n=2**id.level,t=terrain(id);
   const u=x=>(id.x+x/4096)/n,v=y=>(id.y+y/4096)/n;
   const shell={id:'corner',sourceKey:'fixture',outer:rect(u(1200),v(1600),u(2400),v(2700)),
@@ -231,35 +231,55 @@ test('street frontage uses a terminating footpath, both streets of a corner shop
   assert.equal(corner.entryEdge,0);
   assert.deepEqual(corner.shopFrontEdges,[1]);
   const path=road('path','footway',[[1580,3400],[1580,2704]]);
-  const courtyard=build([north,east,path]);
+  const courtyard=build([path]);
   assert.equal(courtyard.entryEdge,2);
   assert.ok(Math.abs(courtyard.entryFraction-(2400-1580)/1200)<1e-6);
-  const reversed=build([path,east,north],{...shell,outer:[...shell.outer].reverse()});
+  assert.equal(build([north,east,path]).entryEdge,0);
+  const forecourt=rect(u(900),v(1000),u(2600),v(1590));
+  const adjoiningPath=road('path','footway',[[1580,2704],[1070,2704]]);
+  const linked=build([north,east,path,adjoiningPath],shell,[],[],[[forecourt]]);
+  assert.equal(linked.entryEdge,0);
+  assert.equal(linked.secondaryEntrance?.edge,2);
+  assert.equal(linked.secondaryEntrance?.service,true);
+  const reversed=build([path],{...shell,outer:[...shell.outer].reverse()});
   assert.equal(reversed.entryEdge,0);
   assert.ok(Math.abs(reversed.entryFraction+courtyard.entryFraction-1)<1e-6);
+  const civic={...shell,kind:'civic',groundFloorUse:'public'};
   const plaza=rect(u(850),v(2708),u(2600),v(3250));
-  assert.equal(build([north,east],shell,[],[[plaza]]).entryEdge,2);
-  assert.equal(build([north,east,path],shell,[],[[plaza]]).entryFraction,courtyard.entryFraction);
+  assert.equal(build([north,east],civic,[],[[plaza]]).entryEdge,2);
+  assert.equal(build([north,east,path],civic,[],[[plaza]]).entryFraction,courtyard.entryFraction);
+  assert.equal(build([north,east,path],shell,[],[[plaza]]).entryEdge,0);
   const cutout=rect(u(1100),v(2709),u(2480),v(3220));
-  assert.equal(build([north,east],shell,[],[[plaza,cutout]]).entryEdge,0);
-  assert.equal(build([north,east],shell,[],[],[[plaza]]).entryEdge,2);
-  assert.equal(build([north,east],shell,[],[],[[plaza]]).entryFraction,.5);
+  assert.equal(build([north,east],civic,[],[[plaza,cutout]]).entryEdge,0);
+  assert.equal(build([north,east],civic,[],[],[[plaza]]).entryEdge,2);
+  assert.equal(build([north,east],civic,[],[],[[plaza]]).entryFraction,.5);
   const surveyedEast=rect(u(2490),v(1580),u(2640),v(2710));
-  assert.equal(build([north,east],shell,[],[[surveyedEast]],[[plaza]]).entryEdge,1);
-  assert.equal(build([north,east,path],shell,[],[],[[plaza]]).entryFraction,courtyard.entryFraction);
+  assert.equal(build([north,east],civic,[],[[surveyedEast]],[[plaza]]).entryEdge,1);
+  assert.equal(build([north,east,path],civic,[],[],[[plaza]]).entryFraction,courtyard.entryFraction);
   assert.equal(build([north,east],{...shell,entryEdge:1},[],[],[[plaza]]).entryEdge,1);
   const planter=rect(u(1740),v(2708),u(1860),v(3250));
-  assert.equal(build([north,east],shell,[],[],[[plaza,planter]]).entryEdge,0);
+  assert.equal(build([north,east],civic,[],[],[[plaza,planter]]).entryEdge,0);
   const smallObstacle={...shell,id:'kiosk',outer:rect(u(1740),v(2734),u(1860),v(2780))};
-  assert.equal(build([north,east],shell,[smallObstacle],[],[[plaza]]).entryEdge,0);
+  assert.equal(build([north,east],civic,[smallObstacle],[],[[plaza]]).entryEdge,0);
   const innerShell={...shell,id:'joined-shell',outer:rect(u(1660),v(2550),u(1940),v(2700))};
-  assert.equal(build([north,east],shell,[innerShell],[],[[plaza]]).entryEdge,0);
-  assert.equal(build([north,east],shell,[],[],[[plaza]],t,source,[innerShell]).entryEdge,0);
+  assert.equal(build([north,east],civic,[innerShell],[],[[plaza]]).entryEdge,0);
+  assert.equal(build([north,east],civic,[],[],[[plaza]],t,source,[innerShell]).entryEdge,0);
+  const twoDoors={...shell,mappedEntrances:[
+    {kind:'yes',id:'12',position:[u(1800),v(2700)]},
+    {kind:'main',id:'11',position:[u(1780),v(1600)]},
+  ]};
+  const documented=build([north,east,path],twoDoors);
+  assert.equal(documented.entryEdge,0);
+  assert.ok(Math.abs(documented.entryFraction-(1780-1200)/1200)<1e-6);
+  assert.equal(documented.secondaryEntrance?.edge,2);
+  assert.equal(documented.secondaryEntrance?.id,'12');
+  assert.equal(documented.secondaryEntrance?.service,true);
+  assert.equal(build([north,east],twoDoors,[],[],[],t,source,[innerShell]).secondaryEntrance,undefined);
   const house={...shell,kind:'residential',groundFloorUse:'residential'};
   assert.deepEqual(build([north,east],house,[],[],[[plaza]]),build([north,east],house));
   const raisedApproach={...source,heightAt:p=>meters(30-20*(projectMercator(p.longitudeRad,p.latitudeRad).v*n-id.y))};
   const incline=buildTerrainCell(id,new TerrainSampler(raisedApproach),16);
-  assert.equal(build([north,east],shell,[],[],[[plaza]],incline,raisedApproach).entryEdge,0);
+  assert.equal(build([north,east],civic,[],[],[[plaza]],incline,raisedApproach).entryEdge,0);
   const tunnel=road('street','residential',[[2740,500],[2740,3750]],{structure:'tunnel'});
   assert.equal(build([tunnel,north]).shopFrontEdges,undefined);
   const attached={...shell,id:'adjacent',outer:rect(u(1200),v(900),u(2400),v(1600))};

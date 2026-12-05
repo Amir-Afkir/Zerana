@@ -56,10 +56,29 @@ function overlaps(points, box) {
   return Math.min(...x)<box[2] && Math.max(...x)>box[0] && Math.min(...z)<box[3] && Math.max(...z)>box[1];
 }
 
+export function secondDoorClearance(building) {
+  const entrance=building.secondaryEntrance;
+  if(!entrance)return null;
+  const a=building.outer[entrance.edge],b=building.outer[(entrance.edge+1)%building.outer.length];
+  if(!a||!b)return null;
+  const ex=b[0]-a[0],ez=b[2]-a[2],length=Math.hypot(ex,ez);
+  if(length<.1)return null;
+  const x=a[0]+ex*entrance.fraction,z=a[2]+ez*entrance.fraction;
+  const dx=ex/length,dz=ez/length;
+  return {
+    corners:rectangle(-1.5,-1.7,1.5,1.7).map(([s,t])=>[x+s*dx+t*dz,0,z+s*dz-t*dx]),
+    includes(gx,gz,pad=0){
+      return Math.abs((gx-x)*dx+(gz-z)*dz)<=1.5+pad&&Math.abs((gx-x)*dz-(gz-z)*dx)<=1.7+pad;
+    },
+  };
+}
+
 function locate(building, at, width, template, kind) {
   const door = at(width/2,0,0), along = at(width/2+1,0,0), inward = at(width/2,0,-1);
   const u = [along[0]-door[0],along[2]-door[2]], v = [inward[0]-door[0],inward[2]-door[2]];
   const entries = [rectangle(-width/2-.34,-.1,width/2+.34,1.5).map(([x,z])=>at(x+width/2,0,-z))];
+  const second=secondDoorClearance(building);
+  if(second)entries.push(second.corners);
   const garage = building.garageAccess;
   if (garage) {
     for (const [site,halfWidth] of [[garage,1.6],[{edge:building.entryEdge,fraction:building.entryFraction??.5},.90]]) {

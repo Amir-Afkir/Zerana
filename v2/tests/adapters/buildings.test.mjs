@@ -122,7 +122,7 @@ const id={z:16,x:32768,y:32768};
 const rect=(w,n,e,s)=>[[w,n],[e,n],[e,s],[w,s]];
 const outer=rect(1024,1024,1100,1112), hole=rect(1040,1040,1055,1070).reverse();
 
-function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad=false,parts=[],zones=[],sites=[],streetY=10}={}) {
+function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad=false,parts=[],zones=[],sites=[],entrances=[],streetY=10}={}) {
   const pbf=new Pbf();
   const layer=(name,features)=>pbf.writeMessage(3,(_,p)=>{
     p.writeStringField(1,name); p.writeVarintField(15,2); p.writeVarintField(5,4096);
@@ -160,8 +160,23 @@ function encodeMvt(rings,{properties={height:17,levels:4,class:'commercial'},bad
     ...parts.map(({id,rings,props})=>({id,geometry:polygon(rings),type:3,props}))]);
   if(zones.length)layer('landuse',zones.map(({id,rings,use})=>({id,geometry:polygon(rings),type:3,props:{class:use}})));
   if(sites.length)layer('poi_label',sites.map(({x,y,type},i)=>({id:i+1,geometry:[9,x*2,y*2],type:1,props:{type}})));
+  if(entrances.length)layer('structure',entrances.map(({x,y,id,...props})=>({id,geometry:[9,x*2,y*2],type:1,props:{class:'entrance',...props}})));
   return pbf.finish();
 }
+
+test('known entrance nodes attach to exterior walls and leave ambiguous, private and indoor nodes unmatched',()=>{
+  const outer=rect(1000,1000,1180,1180);
+  const entrances=[
+    {id:11,x:1080,y:1000,type:'main'}, {id:12,x:1080,y:1180,type:'yes'},
+    {id:13,x:1000,y:1080,type:'yes'}, {id:14,x:1100,y:1090,type:'yes'},
+    {id:15,x:1180,y:1080,type:'yes',access:'private'}, {id:16,x:1150,y:1180,type:'staircase'},
+  ];
+  const adjacent={id:43,rings:[rect(850,1010,1000,1150)],props:{type:'building',height:5}};
+  const result=decodeVectorSnapshot(encodeMvt([outer],{entrances,parts:[adjacent]}),id,metadata,true);
+  assert.deepEqual(result.buildings.find(b=>b.featureId==='42').mappedEntrances.map(entry=>[entry.id,entry.kind]),
+    [['11','main'],['12','yes']]);
+  assert.equal(result.buildings.find(b=>b.featureId==='43').mappedEntrances,undefined);
+});
 
 test('a storefront gets a contained activity and locale while conflicting points keep a generic sign',()=>{
   const properties={type:'apartments',height:8,iso_3166_1:'FR'};
@@ -711,6 +726,55 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   assert.ok(travel(garage)>2.5);
   assert.ok(travel(entrance)<1.2);
   layer.release(doors);
+  layer.dispose();
+  physics.dispose();
+  view.remove(facade);
+});
+
+test('a shopfront and its service door have independent leaves and share one walkable room',()=>{
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19),n=2**id.level;
+  const center=[(id.x+.5)/n,(id.y+.5)/n],[mx,my]=metricAt(center);
+  const point=(x,y)=>[center[0]+x/mx,center[1]+y/my];
+  const elevation=syntheticElevation('flat');
+  const terrain=buildTerrainCell(id,new TerrainSampler(elevation),16);
+  const shop={id:'shop',sourceKey:'fixture',kind:'commercial',groundFloorUse:'retail',heightMeters:6,levels:1,holes:[],
+    outer:[point(-6,-5),point(6,-5),point(6,5),point(-6,5)]};
+  const base=buildBuildingPacket(terrain,[shop],elevation);
+  const building={...base.buildings[0],entryEdge:0,entryFraction:.5,
+    secondaryEntrance:{id:'17',edge:2,fraction:.5,setback:1.6,service:true}};
+  const packet={...base,buildings:[building]};
+  validateBuildingPacket(packet,terrain);
+  const resources=new Set();
+  const view=new BuildingView({resources,own(resource){resources.add(resource);}},false,false,true);
+  view.deferInteriors=true;
+  const cell={root:new Group(),resources:new Set(),packet:terrain};
+  const facade=view.stage(cell,packet);
+  const [front,service]=facade.doors;
+  assert.equal(facade.doors.length,2);
+  assert.equal(front.id,'fixture/shop');
+  assert.equal(service.id,'fixture/shop/access/17');
+  assert.equal(front.collision.edge,0);
+  assert.equal(service.collision.edge,2);
+  assert.ok(front.room&&!service.room&&front.width>service.width&&front.glass&&!service.glass);
+  const physics=new TerrainPhysics([terrain],terrain.anchor);
+  physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,packet,undefined,undefined,
+    new Map([[building.id,facade.doors.map(door=>door.collision)]])));
+  const layer=new DoorLayer();
+  const travel=portal=>{
+    const {hinge,dx,dz,width,floor}=portal;
+    const foot=[hinge[0]+dx*width/2+dz*1.3,floor+.015,hinge[2]+dz*width/2-dx*1.3];
+    return physics.move({foot,up:[0,1,0],height:1.8,radius:.30},[-dz*2.6,0,dx*2.6]).position;
+  };
+  const inside=(position,portal)=>(position[0]-portal.hinge[0])*portal.dz-(position[2]-portal.hinge[2])*portal.dx<0;
+  layer.restore([service.id]);
+  const handle=layer.add(cell,facade.doors,physics);
+  assert.strictEqual(handle.doors[1].room,front);
+  assert.ok(!inside(travel(front),front));
+  const arrived=travel(service);
+  assert.ok(inside(arrived,service));
+  const records=new Map([['shop',{portals:handle}]]);
+  assert.equal(layer.interiorAt(threeLocalToEcef(arrived,terrain.anchor),records).interior,front.id);
+  layer.release(handle);
   layer.dispose();
   physics.dispose();
   view.remove(facade);

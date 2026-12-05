@@ -64,10 +64,11 @@ self.onmessage=async({data})=>{
         }) : null;
         const pedestrianAreas=job.source==='mapbox' ? catalogLandCover(terrain.id).pedestrianAreas : [];
         const plazas=mappedPedestrianPlazas(owner?.streetGround);
-        const neighbours=plazas.length ? plazaNeighbourFootprints(owner.streetGround,
-          result.tiles.flatMap(tile=>tile===owner?[]:tile.buildings??[])) : null;
+        const neighbours=owner&&(plazas.length||owner.buildings?.some(building=>building.mappedEntrances?.length)) ?
+          plazaNeighbourFootprints(owner.streetGround??[],result.tiles.flatMap(tile=>tile===owner?[]:tile.buildings??[]),
+            undefined,owner.buildings) : null;
         buildings=buildBuildingPacket(terrain,footprints,undefined,{roadGraph:graph,pedestrianAreas,
-          mappedPlazas:neighbours?plazas:[],plazaNeighbours:neighbours?.footprints??[]});
+          mappedPlazas:neighbours?plazas:[],plazaNeighbours:neighbours?.footprints??[],allowMappedEntrances:!!neighbours});
       }catch(e){if(job.profile==='district')throw e;}
       if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
       self.postMessage({kind:'result',ticket,surface,streetCollider,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,

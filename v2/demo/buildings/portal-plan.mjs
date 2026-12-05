@@ -5,7 +5,8 @@ import { shelterLayout } from './shelter-layout.mjs';
 export { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 
 export const MAX_SAVED_DOORS = 1024;
-export const doorKey = (building, garage = false) => `${building.sourceKey}/${building.id}${garage ? '/garage' : ''}`;
+export const doorKey = (building, garage = false, secondary) =>
+  `${building.sourceKey}/${building.id}${garage ? '/garage' : secondary ? `/access/${secondary}` : ''}`;
 export const validDoorKey = id => typeof id === 'string' && id.length > 0 && id.length <= 384 && !/[\u0000-\u001f\u007f]/.test(id);
 
 const LEAF_FLOOR_GAP = .006;

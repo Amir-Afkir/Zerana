@@ -7,6 +7,7 @@ import { ENV_LAYERS, ENV_LIMITS as L } from '../../src/generation/environment/mo
 import { normalizeMapboxEnvironment, normalizeMapboxSurface } from '../../src/providers/vectors/mapbox-environment.ts';
 import { signedArea } from '../../src/generation/roads/convex.ts';
 import { decodeBuildingLayer } from '../buildings/mapbox-buildings.mjs';
+import { attachMappedEntrances } from '../../src/generation/buildings/mapped-entrances.ts';
 import { withBuildingNeighborhoods } from '../buildings/neighborhood.mjs';
 import { inferParkingSurfaces, inferStreetFrontages } from '../../src/generation/environment/street-frontages.ts';
 import { inferParkingRows } from '../../src/generation/environment/parking-layout.ts';
@@ -99,7 +100,9 @@ function mappedSigns(tile, id) {
   return features;
 }
 
-function decodeStreetStructure(tile,id){
+const MAPPED_ENTRANCE_TYPES=new Set(['main','yes','home']);
+const PRIVATE_ACCESS=new Set(['private','no','restricted']);
+function decodeStreetStructure(tile,id,entrances){
   const layer=tile.layers.structure;
   const signs=mappedSigns(tile,id);
   const result={crossings:[],dressingFeatures:signs,structureBytes:signs.length*768};
@@ -113,6 +116,20 @@ function decodeStreetStructure(tile,id){
       const feature=layer.feature(index),props=feature.properties;
       const boundary=props.class==='fence' || props.type==='fence';
       const kind=boundary?(props.material==='wood' || props.fence_type==='wood'?'wood_fence':'fence'):props.class;
+      if(kind==='entrance'&&feature.type===1){
+        if(entrances.size>=1024||!MAPPED_ENTRANCE_TYPES.has(props.type)||
+          PRIVATE_ACCESS.has(props.access)||PRIVATE_ACCESS.has(props.foot)||
+          [props.layer,props.level].some(value=>value!==undefined&&value!==0&&value!=='0')||
+          !Number.isSafeInteger(feature.id)||feature.id<=0||entrances.has(String(feature.id)))continue;
+        const reader=feature._pbf;
+        reader.pos=feature._geometry;
+        const end=reader.readVarint()+reader.pos;
+        if(end>reader.length||reader.readVarint()!==9)continue;
+        const x=reader.readSVarint(),y=reader.readSVarint();
+        if(reader.pos===end&&x>=-extent&&x<=2*extent&&y>=-extent&&y<=2*extent)
+          entrances.set(String(feature.id),{id:String(feature.id),kind:props.type,position:coordinate([x,y])});
+        continue;
+      }
       if(!((feature.type===1&&kind==='crosswalk')||(feature.type===2&&(kind==='hedge'||boundary))))continue;
       if(kind==='hedge'||boundary){
         const path=environmentPaths(feature,8192-used);
@@ -180,8 +197,14 @@ export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
   const tile=new VectorTile(new Pbf(bytes));
   const pedestrian=includeBuildings&&id.z>=15 ? pedestrianSurfaces(id) : null;
   const road=decodeRoadLayer(tile,id,metadata,includeBuildings,pedestrian?.read);
-  const buildings=includeBuildings?decodeBuildingLayer(tile,id,metadata,environmentPaths):null;
-  const structure=includeBuildings?decodeStreetStructure(tile,id):null;
+  let buildings=includeBuildings?decodeBuildingLayer(tile,id,metadata,environmentPaths):null;
+  const entrances=new Map();
+  const structure=includeBuildings?decodeStreetStructure(tile,id,entrances):null;
+  if(entrances.size&&buildings?.buildings.length)try{
+    const scale=2**id.z;
+    const result=attachMappedEntrances(buildings.buildings,[...entrances.values()],[(id.x+.5)/scale,(id.y+.5)/scale]);
+    buildings={...buildings,buildings:result.buildings,buildingBytes:buildings.buildingBytes+result.bytes};
+  }catch{ /* Ambiguous optional entrance evidence leaves the original outlines. */ }
   try{
     let points=0,features=0,ignored=0;const layers=[];
     for(const name of ENV_LAYERS){

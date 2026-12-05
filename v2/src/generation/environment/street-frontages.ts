@@ -19,14 +19,18 @@ export function mappedPedestrianPlazas(areas: readonly StreetGroundArea[] = []) 
 }
 export type PlazaNeighbour = Pick<BuildingFootprint,'id'|'outer'|'holes'>;
 
-/** Retain only the adjoining source outlines that can obstruct a plaza entrance. */
+/** Retain adjoining outlines that could obstruct a mapped entrance. */
 export function plazaNeighbourFootprints(areas:readonly StreetGroundArea[], adjacent:readonly BuildingFootprint[],
-  budget=128*1024):{footprints:PlazaNeighbour[];bytes:number}|null {
+  budget=128*1024, owned:readonly BuildingFootprint[]=[]):{footprints:PlazaNeighbour[];bytes:number}|null {
   const approachReach=9;
   const boxes=areas.filter(area=>area.pedestrianPlaza).map(({bounds:[w,n,e,s]}):Bounds=>{
     const [mx,my]=metricAt([(w+e)/2,(n+s)/2]);
     return [w-approachReach/mx,n-approachReach/my,e+approachReach/mx,s+approachReach/my];
   });
+  for(const building of owned)for(const {position:[u,v]} of building.mappedEntrances??[]){
+    const [mx,my]=metricAt([u,v]);
+    boxes.push([u-4/mx,v-4/my,u+4/mx,v+4/my]);
+  }
   const footprints:PlazaNeighbour[]=[];
   let bytes=0;
   if(boxes.length)for(const {id,outer,holes,minHeightMeters} of adjacent){
