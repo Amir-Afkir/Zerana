@@ -149,19 +149,27 @@ export class TerrainView{
       const photoMaterial=imagePacket?own(this.makePhotoMaterial(own(imageryTexture(imagePacket)))):null;
       const surfaceMaterial=photoMaterial||groundMaterial;
       const earth=packet.shoreMaterial==='earth';
-      const wallMaterial=packet.wallStart<packet.indices.length?own(addSurfaceDetail(new THREE.MeshStandardMaterial({
-        color:earth?0x756144:0x998e7c, roughness:.93, side:THREE.DoubleSide,
-      }), this.surfaceDetail, packet.anchor, earth?'shore-earth':'shore-wall',null,null,this.scans)):null;
-      if(wallMaterial){
-        geometry.addGroup(0,packet.wallStart,0);
-        geometry.addGroup(packet.wallStart,packet.indices.length-packet.wallStart,1);
+      const retainingStart=packet.retainingStart??packet.indices.length;
+      const wallMaterials=[];
+      if(packet.wallStart<retainingStart){
+        geometry.addGroup(packet.wallStart,retainingStart-packet.wallStart,wallMaterials.length+1);
+        wallMaterials.push(own(addSurfaceDetail(new THREE.MeshStandardMaterial({
+          color:earth?0x756144:0x998e7c,roughness:.93,side:THREE.DoubleSide,
+        }),this.surfaceDetail,packet.anchor,earth?'shore-earth':'shore-wall',null,null,this.scans)));
       }
-      const mesh=new THREE.Mesh(geometry,wallMaterial?[surfaceMaterial,wallMaterial]:surfaceMaterial);root.visible=visible;
+      if(retainingStart<packet.indices.length){
+        geometry.addGroup(retainingStart,packet.indices.length-retainingStart,wallMaterials.length+1);
+        wallMaterials.push(own(addSurfaceDetail(new THREE.MeshStandardMaterial({
+          color:0x8e8982,roughness:.87,side:THREE.DoubleSide,
+        }),this.surfaceDetail,packet.anchor,'retaining-wall',null,null,this.scans)));
+      }
+      if(wallMaterials.length)geometry.addGroup(0,packet.wallStart,0);
+      const mesh=new THREE.Mesh(geometry,wallMaterials.length?[surfaceMaterial,...wallMaterials]:surfaceMaterial);root.visible=visible;
       mesh.matrixAutoUpdate=false;
       mesh.receiveShadow=true;
       root.add(mesh);
       applyFrame(root,frameTransform(packet.anchor,this.world));
-      const cell={packet,root,mesh,wire:null,edge:null,surfaceMaterial,groundMaterial,photoMaterial,wallMaterial,resources};
+      const cell={packet,root,mesh,wire:null,edge:null,surfaceMaterial,groundMaterial,photoMaterial,wallMaterials,resources};
       this.modes??=INITIAL_MODES;
       this.applyCellModes(cell);
       this.applyMetricGridMode();
@@ -299,7 +307,7 @@ export class TerrainView{
     cell.surfaceMaterial=material;
     const showUvLegend=this.modes?.wireframe&&cell.packet.altitudeAuthority==='ellipsoidal'&&!material.map;
     cell.mesh.material=this.modes?.normals?this.normalMaterial:showUvLegend?this.surfaceMaterial:
-      cell.wallMaterial?[material,cell.wallMaterial]:material;
+      cell.wallMaterials.length?[material,...cell.wallMaterials]:material;
   }
   clearRoadDebug(){
     for(const cell of this.cellViews){

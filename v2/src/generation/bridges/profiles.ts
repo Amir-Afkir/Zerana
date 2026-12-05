@@ -40,6 +40,7 @@ export interface BridgeProfile {
   readonly rampGroundStart?: boolean;
   readonly rampGroundEnd?: boolean;
   readonly surveyedCutMeters?: number;
+  readonly retainedEarthwork?: true;
   readonly embeddedRoadway?: true;
   readonly coveredClearanceMeters?: number;
   readonly buriedSpan?: readonly [startMeters: number, endMeters: number];

@@ -1,7 +1,6 @@
 import polygonClipping from 'polygon-clipping';
 
 const clamp=t=>Math.max(0,Math.min(1,t));
-const smooth=t=>{const s=clamp(t);return s*s*(3-2*s);};
 const interpolate=(a,b,t)=>a+(b-a)*t;
 const offset=(p,n,d)=>[p[0]+n[0]*d,p[1]+n[1]*d];
 const unique=distances=>distances.sort((a,b)=>a-b).filter((along,i,all)=>i===0||along-all[i-1]>1e-7);
@@ -76,8 +75,7 @@ function lowerStation(target,neighbor,grade){
   target.height=Math.min(target.height,neighbor.height+grade*Math.abs(target.distanceMeters-neighbor.distanceMeters));
 }
 
-/** One road section describes the carriageway, its cover and the open approaches on either end. */
-export function gradeSeparatedSection(axis,lanes,{clearance,wallLip=.045,verge=2.15,spacing=4.5}){
+function sectionLanes(axis,lanes){
   const profiles=lanes.map(({stations,width})=>({half:width/2,knots:stations.map(({at,height})=>{
     const along=axis.along(at),center=axis.at(along/axis.distance);
     return {along,across:(at[0]-center[0])*axis.normal[0]+(at[1]-center[1])*axis.normal[1],height};
@@ -95,10 +93,37 @@ export function gradeSeparatedSection(axis,lanes,{clearance,wallLip=.045,verge=2
     const t=run>0?clamp((along-a.along)/run):0;
     return {across:interpolate(a.across,b.across,t),height:interpolate(a.height,b.height,t),half};
   });
+  const knots=profiles.flatMap(({knots})=>knots.map(({along})=>along));
+  return {first,last,at,knots};
+}
+
+/** Pave the strips between adjacent surveyed carriageways in the same cut. */
+export function gradeSeparatedDivider(axis,lanes,width){
+  const {first,last,at,knots}=sectionLanes(axis,lanes);
+  if(first>=last)return [];
+  const distances=unique([first,last,...knots.filter(d=>d>first&&d<last)]);
+  const rows=[];
+  for(let i=1;i<distances.length;i++){
+    const edges=distances.slice(i-1,i+1).map(along=>{
+      const [left,right]=at(along).sort((a,b)=>a.across-b.across);
+      return {along,a:left.across+left.half,b:right.across-right.half};
+    });
+    const [a,b]=edges;
+    if(Math.min(a.b-a.a,b.b-b.a)<-.10||Math.max(a.b-a.a,b.b-b.a)>width)continue;
+    const ends=edges.map(({along,a,b})=>{
+      const center=axis.at(along/axis.distance);
+      return [offset(center,axis.normal,a-.08),offset(center,axis.normal,b+.08)];
+    });
+    rows.push([ends[0][0],ends[1][0],ends[1][1],ends[0][1]]);
+  }
+  return rows;
+}
+
+/** One road section describes the carriageway, its cover and the open approaches on either end. */
+export function gradeSeparatedSection(axis,lanes,{clearance,wallLip=.045,spacing=4.5}){
+  const {first,last,at,knots:surveyed}=sectionLanes(axis,lanes);
   const floor=p=>Math.max(...at(axis.along(p)).map(({height})=>height));
-  const invert=p=>Math.min(...at(axis.along(p)).map(({height})=>height));
   const edge=(lanes,side)=>side*Math.max(...lanes.map(({across,half})=>side*across+half));
-  const surveyed=profiles.flatMap(({knots})=>knots.map(({along})=>along));
   const stations=(start,end)=>{
     const count=Math.ceil((end-start)/spacing);
     const regular=Array.from({length:count+1},(_,i)=>interpolate(start,end,i/count));
@@ -109,26 +134,7 @@ export function gradeSeparatedSection(axis,lanes,{clearance,wallLip=.045,verge=2
       const knots=stations(start,end);
       const boundsAt=(along,side)=>offset(axis.at(along/axis.distance),axis.normal,edge(at(along),side)+.08*side);
       const pavement=[...knots.map(along=>boundsAt(along,-1)),...[...knots].reverse().map(along=>boundsAt(along,1))];
-      const boundary=[...rectangle(axis,start,end,0,0),...pavement].reduce(([x,z,e,s],p)=>[
-        Math.min(x,p[0]),Math.min(z,p[1]),Math.max(e,p[0]),Math.max(s,p[1]),
-      ],[Infinity,Infinity,-Infinity,-Infinity]);
-      const margin=verge+.5;
-      return {start,end,portal,knots,pavement,bounds:[boundary[0]-margin,boundary[1]-margin,boundary[2]+margin,boundary[3]+margin],
-        groundAt(p,existing,datum){
-          const along=axis.along(p),fromPortal=Math.abs(along-portal);
-          if(along<=start||along>=end||fromPortal<=1.2)return existing;
-          const center=axis.at(along/axis.distance);
-          const across=(p[0]-center[0])*axis.normal[0]+(p[1]-center[1])*axis.normal[1];
-          const lanes=at(along),left=edge(lanes,-1),right=edge(lanes,1);
-          const outside=Math.max(left-across,across-right,0);
-          if(outside>=verge)return existing;
-          const side=across>right?right:left;
-          const nearest=lanes.reduce((a,b)=>Math.abs(a.across-side)<Math.abs(b.across-side)?a:b);
-          const grade=nearest.height+datum-.065+outside*.38;
-          const strength=(1-smooth(outside/verge))*smooth((fromPortal-1.2)/2.8)*
-            smooth((portal===start?end-along:along-start)/5.5);
-          return existing-Math.max(0,existing-grade)*strength;
-        }};
+      return {portal,knots,pavement};
     });
-  return {at,floor,invert,ceiling:p=>floor(p)+clearance+wallLip,covered:stations(0,axis.distance),approaches};
+  return {at,floor,ceiling:p=>floor(p)+clearance+wallLip,covered:stations(0,axis.distance),approaches};
 }

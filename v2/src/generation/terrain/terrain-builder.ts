@@ -26,6 +26,8 @@ export interface TerrainCellPacket {
    * grid vertices stay at the start of the vertex arrays for seam diagnostics. */
   readonly wallStart?: number;
   readonly shoreMaterial?: 'earth';
+  /** Concrete retaining faces after any shoreline faces. */
+  readonly retainingStart?: number;
   readonly waterPhotograph?: {
     readonly meters: readonly [number,number];
     readonly segments: readonly (readonly [number,number,number,number,number])[];

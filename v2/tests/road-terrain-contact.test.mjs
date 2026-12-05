@@ -116,3 +116,20 @@ test('the road imprint continues across a shared cell edge', () => {
   }
   assert.ok(Math.abs(shoulders[0] - shoulders[1]) < 1e-6);
 });
+
+test('a retained road replaces deep soil and gives its wall the exact unlowered terrain edge', () => {
+  const original = terrain(column, (x, z) => 11 + x*.1 + z*.2);
+  const ribbon = roadTop(.41, 3.61, .76, 2.37, 0)
+    .map((face, i) => ({ ...face, retained: true, retainingEdges: [[i, 2]] }));
+  const cut = cutTerrainForRoads(original, ribbon);
+  const index = new TriangleIndex(cut.positions, cut.indices);
+  assert.equal(cast(index, [2,20,1], [0,-1,0], 24), Infinity, 'no terrain inside the excavation');
+  assert.ok(Math.abs(cast(index, [2,20,2.38], [0,-1,0], 24) - (20 - (11 + .2 + 2.38*.2))) < .00001);
+  assert.ok(cut.retainingStart < cut.indices.length);
+  const vertices = Array.from(cut.indices.slice(cut.retainingStart), id => Array.from(cut.positions.slice(3*id,3*id+3)));
+  assert.ok(vertices.some(([x,y,z]) => Math.abs(z - 2.37) < .00001 &&
+    Math.abs(y - (11 + x*.1 + z*.2 + .045)) < .00001), 'concrete meets the original contour');
+  assert.ok(vertices.some(([,y]) => Math.abs(y + .035) < .00001), 'concrete reaches the road floor');
+  const walls = new TriangleIndex(cut.positions, cut.indices.subarray(cut.retainingStart));
+  assert.equal(cast(walls, [3,5,1.52], [1,0,0], 1), Infinity, 'the portal stays open');
+});

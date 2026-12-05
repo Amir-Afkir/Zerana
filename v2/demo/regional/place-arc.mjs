@@ -12,7 +12,7 @@ import { ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts'
 import { ROAD_SURFACE_LIMITS, validateRoadSurface } from '../../src/generation/roads/surface.ts';
 import { cross, length, sub } from '../../src/physics/geometry.ts';
 import { regionalMercator } from './contract.mjs';
-import { gradeSeparatedLane, gradeSeparatedSection, gradeSeparatedSlab } from './grade-separated-section.mjs';
+import { gradeSeparatedDivider, gradeSeparatedLane, gradeSeparatedSection, gradeSeparatedSlab } from './grade-separated-section.mjs';
 import survey from './catalog/orleans-place-arc.json';
 import passages from './catalog/orleans-place-arc-passages.json';
 import hallSurvey from './catalog/orleans-station.json';
@@ -60,6 +60,7 @@ const hallFloor={color:[.44,.43,.40],mode:ROAD_MATERIAL_MODE.paving};
 const frame={color:[.18,.21,.23],mode:0};
 const parapet={color:[.41,.40,.36],mode:ROAD_MATERIAL_MODE.curb};
 const shell={color:[.56,.53,.47],mode:ROAD_MATERIAL_MODE.curb};
+const concrete={color:[.49,.48,.46],mode:ROAD_MATERIAL_MODE.curb};
 const roof={color:[.25,.25,.24],mode:0};
 const ceiling={color:[.57,.55,.49],mode:ROAD_MATERIAL_MODE.curb};
 const storefront={color:[.235,.270,.277],mode:0};
@@ -605,7 +606,9 @@ function compilePassages(slab){
     const frame=cover&&trenchFrames.find(frame=>frame.ways.includes(cover[0]));
     const clearance=kind==='cycleway'?2.32:Math.max(3.26,(frame?.clearance??0)+.045);
     const stations=gradeSeparatedLane(segments,{width,clearance,slab,maxGrade:roadGradeLimit});
-    if(cover)lanes.set(cover[0],{width,stations});
+    const lane={width,stations};
+    lanes.set(id,lane);
+    if(cover)lanes.set(cover[0],lane);
     let span={};
     if(cover){
       const {axis}=frame;
@@ -622,7 +625,8 @@ function compilePassages(slab){
     const category=kind==='cycleway'?'CYCLEWAY':kind==='busway'?'TERTIARY':'PRIMARY';
     const sourceType=kind??'primary';
     return {key:`ramp-v1/orleans-place-arc/${id}`,ramp:true,rampGroundStart:ground[0],rampGroundEnd:ground[1],
-      embeddedRoadway:true,widthMeters:width,thicknessMeters:.15,surveyedCutMeters:9,...span,supports:[],
+      embeddedRoadway:true,widthMeters:width,thicknessMeters:.15,surveyedCutMeters:9,
+      ...(kind==='busway'?{}:{retainedEarthwork:true}),...span,supports:[],
       attributes:{category,sourceClass:sourceType,sourceType,structure:'tunnel',layer:-1,
         oneway:kind?'both':'forward',surface:'paved',access:kind==='busway'?'restricted':'unknown',widthMeters:null,widthProvenance:'unknown'},
       stations:stations.map(({at,height,distanceMeters})=>({...uv(at),heightMeters:height,distanceMeters}))};
@@ -638,69 +642,50 @@ function placeArcSection(){
   const {lanes,profiles}=compilePassages(slab);
   const trenches=trenchFrames.map(frame=>({...frame,
     ...gradeSeparatedSection(frame.axis,frame.ways.map(way=>lanes.get(way)),frame)}));
-  const approaches=trenches.flatMap(({approaches})=>approaches.map(approach=>({...approach,
-    cover:{cover:'ASPHALT',rings:[approach.pavement.map(p=>{const {u,v}=uv(p);return [u,v];})]},
-  })));
-  return section={slab,profiles,trenches,approaches};
+  const cover=(rings,surface)=>({bounds:areaBounds(rings.flat()),area:{cover:surface,rings:rings.map(ring=>ring.map(p=>{
+    const {u,v}=uv(p);return [u,v];
+  }))}});
+  const paving=trenches.flatMap(({approaches})=>approaches.map(({pavement})=>cover([pavement],'ASPHALT')));
+  const axis=trenchFrames[1].axis;
+  const dividers=[['alexandre-westbound','albert-westbound'],['alexandre-eastbound','albert-eastbound'],
+    ['albert-eastbound','cycle-south']].flatMap(pair=>gradeSeparatedDivider(axis,pair.map(id=>lanes.get(id)),7))
+    .map(ring=>cover([ring],'CONCRETE'));
+  return section={slab,profiles,trenches,surfaces:[...paving,...dividers]};
 }
 
 /** Bind the shared survey to one cell. Clip each layer only when its job needs it. */
 export function placeArcCell(cell,datum){
   if(datum===undefined)return null;
   const bounds=cellBounds(cell);
-  const {approaches,trenches}=placeArcSection();
-  const cuts=approaches.filter(approach=>intersects(bounds,approach.bounds));
-  return {roads:placeArcRoadAssembly(datum),cover:cuts.map(({cover})=>cover),
-    trenches:trenches.filter(trench=>intersects(bounds,trench.limits)),
-    terrain(source){
-      if(!cuts.length)return source;
-      return {...source,heightAt(geo){
-        const existing=source.heightAt(geo),{u,v}=projectMercator(geo.longitudeRad,geo.latitudeRad),p=local([u,v]);
-        let height=existing;
-        for(const cut of cuts){
-          const [west,north,east,south]=cut.bounds;
-          if(p[0]>=west&&p[0]<=east&&p[1]>=north&&p[1]<=south)height=Math.min(height,cut.groundAt(p,existing,datum));
-        }
-        return meters(height);
-      }};
-    }};
+  const {surfaces,trenches}=placeArcSection();
+  const cover=surfaces.filter(surface=>intersects(bounds,surface.bounds)).map(({area})=>area);
+  return {roads:placeArcRoadAssembly(datum),cover,
+    trenches:trenches.filter(trench=>intersects(bounds,trench.limits))};
 }
 
 function compileBuriedTrenches(mesh){
-  for(const {axis,width,ways,floor,invert,at,covered,approaches,ceiling:soffit} of placeArcSection().trenches){
+  for(const {axis,width,ways,floor,at,covered,approaches,ceiling:soffit} of placeArcSection().trenches){
     const edge=(t,side)=>offset(axis.at(t),axis.normal,side*width/2);
     const top=(t,side)=>{const p=edge(t,side);return [...p,soffit(p)];};
+    const gutter=(t,side)=>{
+      const course=at(t*axis.distance),outer=lane=>lane.across+side*(lane.half-.14);
+      const road=course.reduce((a,b)=>side*outer(a)>side*outer(b)?a:b);
+      const center=axis.at(t),wall=side*(width/2+.07);
+      const join=side*Math.min(side*outer(road),side*wall);
+      return [join,wall].map(distance=>[...offset(center,axis.normal,distance),road.height-.023]);
+    };
     for(let i=1;i<covered.length;i++){
       const a=covered[i-1]/axis.distance,b=covered[i]/axis.distance;
       mesh.quad([top(a,-1),top(b,-1),top(b,1),top(a,1)],ceiling,true,false,false);
       for(const side of [-1,1]){
         const start=edge(side<0?a:b,side),end=edge(side<0?b:a,side);
-        mesh.panel(start,end,p=>floor(p)-.42,soffit,shell);
+        mesh.panel(start,end,p=>floor(p)-.60,soffit,concrete);
+        const [innerA,wallA]=gutter(a,side),[innerB,wallB]=gutter(b,side);
+        mesh.quad([innerA,wallA,wallB,innerB],concrete,true,false,true);
       }
     }
-    for(const [t,side] of [[0,-1],[1,1]]){
-      const a=edge(t,side),b=edge(t,-side);
-      mesh.panel(a,b,soffit,p=>soffit(p)+.38,shell);
+    for(const t of [0,1]){
       const approach=approaches.find(({portal})=>portal===t*axis.distance);
-      for(const wing of [-1,1]){
-        const inner=edge(t,wing),outer=offset(inner,axis.normal,1.42*wing);
-        // Tie the face into the surrounding earth at the two exposed corners.
-        const [from,to]=wing===side?[outer,inner]:[inner,outer];
-        mesh.panel(from,to,p=>floor(p)-.55,p=>soffit(p)+.38,shell);
-        if(!approach)continue;
-        const run=Math.min(21,approach.end-approach.start);
-        const lip=offset(inner,axis.normal,.04*wing);
-        const far=offset(edge(t+side*run/axis.distance,wing),axis.normal,-.16*wing);
-        const grade=line(lip,far),height=p=>clamp(grade.along(p)/grade.distance);
-        const toe=p=>invert(p)-.42;
-        const crest=p=>Math.max(toe(p)+.1,interpolate(soffit(inner)+.30,toe(far)+.64,height(p)));
-        const ends=approach.knots.map(along=>Math.abs(along-approach.portal)).filter(distance=>distance>1e-5&&distance<run-1e-5);
-        const panels=[0,...ends.sort((a,b)=>a-b),run].map(distance=>grade.at(distance/run));
-        for(let i=1;i<panels.length;i++){
-          const [near,away]=wing===side?[panels[i],panels[i-1]]:[panels[i-1],panels[i]];
-          mesh.panel(near,away,toe,crest,shell);
-        }
-      }
       if(ways.length===2&&approach){
         // Follow the shared edges of the two measured lanes through the whole approach.
         const seam=along=>{
@@ -713,7 +698,7 @@ function compileBuriedTrenches(mesh){
         };
         for(let i=1;i<approach.knots.length;i++){
           const [a,b]=seam(approach.knots[i-1]),[c,d]=seam(approach.knots[i]);
-          mesh.quad([a,b,d,c],lane,true,9,true);
+          mesh.quad([a,b,d,c],concrete,true,'retained',true);
         }
       }
     }
@@ -762,7 +747,7 @@ function compileSite(){
   ],true);
   for(const band of slab.bands){
     mesh.plane(band,slab.top,stone);
-    mesh.plane(band,slab.soffit,parapet,true,false);
+    mesh.plane(band,slab.soffit,concrete,true,false);
   }
   for(const outline of slab.edges){
     walls(mesh,outline,slab.soffit,slab.top,parapet);
@@ -877,45 +862,52 @@ export function preparePlaceArc(terrain,source,datum,section=placeArcCell(terrai
     const a=axis.at(along/axis.distance);
     return horizontal(a,p)<width/2+.35;
   }):undefined;
+  const emit=(points,detail,material,collision,up)=>{
+    const [a,b,c]=points,normal=cross(sub(b,a),sub(c,a)),size=length(normal);
+    if(size<1e-5)return;
+    const flip=up!==undefined&&(normal[1]>0)!==up;
+    const order=flip?[0,2,1]:[0,1,2],scale=(flip?-1:1)/size;
+    const shade=normal.map(n=>Math.fround(n*scale));
+    for(const j of order){
+      const p=points[j],[px,pz]=detail[j];
+      const tex=[clamp((px-x)/(e-x)),clamp((pz-z)/(s-z))].map(Math.fround);
+      const paintAt=[Math.fround(px),Math.fround(pz),material.mode];
+      const key=[...p,...shade,...material.color,...tex,...paintAt].join(',');
+      let index=verticesByAttributes.get(key);
+      if(index===undefined){
+        index=positions.length/3;
+        verticesByAttributes.set(key,index);
+        positions.push(...p);normals.push(...shade);colors.push(...material.color);
+        uvs.push(...tex);paint.push(...paintAt);
+      }
+      indices.push(index);
+      if(collision)walkable.push(index);
+    }
+  };
   const ground=source.heightAt(position(deckStart))-datum+.025;
   const ramp=faces();
   stairs(ramp,deckStart,deckEnd,2.38,Math.min(deckAt(deckEnd)-.08,ground),deckAt(deckEnd),stone);
+  for(const {axis,width,ceiling:soffit} of section.trenches)for(const [t,side] of [[0,-1],[1,1]]){
+    const center=axis.at(t),half=width/2+.16;
+    const a=offset(center,axis.normal,half*side),b=offset(center,axis.normal,-half*side);
+    if(!intersects(bounds,areaBounds([a,b])))continue;
+    const crest=p=>Math.max(soffit(p)+.36,source.heightAt(position(p))-datum+.06);
+    ramp.panel(a,b,soffit,crest,concrete);
+  }
   for(const {vertices,material,collision,terrain:cuts,up,bounds:extent} of [...staticFaces(terrain.id),...ramp.rows,
     ...prepareTramApproaches(source,datum,bounds)]){
     if(!intersects(bounds,extent))continue;
     const polygon=clip(clip(clip(clip(vertices,0,x,1),0,e,-1),1,z,1),1,s,-1);
     const projected=polygon.map(vertex=>project(vertex,vertex[2]));
     for(let i=1;i+1<projected.length;i++){
-      const a=projected[0],b=projected[i],c=projected[i+1];
-      const normal=cross(sub(b,a),sub(c,a)),size=length(normal);
-      if(size<1e-5)continue;
-      const flip=up!==undefined&&(normal[1]>0)!==up;
-      const points=flip?[a,c,b]:[a,b,c];
-      if(cuts)contacts.push({points,...(cuts==='surveyed'?{surveyedCutMeters:4.5}:
+      const order=[0,i,i+1],points=order.map(j=>projected[j]);
+      if(cuts)contacts.push({points,...(cuts==='retained'?{retained:true,retainingEdges:[]}:cuts==='surveyed'?{surveyedCutMeters:4.5}:
         typeof cuts==='number'?{surveyedCutMeters:cuts}:{})});
-      if(!material)continue;
-      const order=flip?[0,i+1,i]:[0,i,i+1];
-      const scale=(flip?-1:1)/size;
-      const shade=normal.map(n=>Math.fround(n*scale));
-      for(const [j,point] of points.entries()){
-        const [px,pz]=polygon[order[j]];
-        const tex=[clamp((px-x)/(e-x)),clamp((pz-z)/(s-z))].map(Math.fround);
-        const detail=[Math.fround(px),Math.fround(pz),material.mode];
-        const key=[...point,...shade,...material.color,...tex,...detail].join(',');
-        let index=verticesByAttributes.get(key);
-        if(index===undefined){
-          index=positions.length/3;
-          verticesByAttributes.set(key,index);
-          positions.push(...point);normals.push(...shade);colors.push(...material.color);
-          uvs.push(...tex);paint.push(...detail);
-        }
-        indices.push(index);
-        if(collision)walkable.push(index);
-      }
+      if(material)emit(points,order.map(j=>polygon[j]),material,collision,up);
     }
   }
-  if(!indices.length&&!contacts.length)return null;
   return {contacts,preserveGrade,appendTo(road){
+    if(!indices.length)return road;
     const vertexOffset=road.positions.length/3;
     if(vertexOffset+positions.length/3>ROAD_SURFACE_LIMITS.maxVertices||
       road.indices.length+indices.length>ROAD_SURFACE_LIMITS.maxTriangles*3||

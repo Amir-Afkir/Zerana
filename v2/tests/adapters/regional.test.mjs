@@ -185,7 +185,7 @@ test('Place d’Arc surveyed passages keep the junctions and the upper slab dist
   const sample=(station,height,direction,distance)=>{
     const pos=roadPoint(station,height),id=scheme.getCellAt(pos,level),key=`${id.x}/${id.y}`;
     if(!cache.has(key)){
-      const terrain=buildTerrainCell(id,new TerrainSampler(placeArcCell(id,datum).terrain(source)),32);
+      const terrain=buildTerrainCell(id,new TerrainSampler(source),32);
       const roads=prepareBridgeMeshes(terrain,profiles,{cutGround:true});
       const place=preparePlaceArc(terrain,source,datum);
       const base=roads.appendTo(buildRoadSurface(graph,terrain,undefined,undefined,roads.contacts));
@@ -247,36 +247,46 @@ test('a shared road section resolves slab edges and openings between the regular
   assert.equal(section.approaches.length,2);
   assert.ok(section.covered.includes(2),'the tunnel shell shares the road and slab break at 11 m');
   const west=section.approaches[0];
-  assert.ok(west.groundAt([4.4,1.9],5,0)<5);
-  assert.equal(west.groundAt([4.4,1.9],1,0),1,'earthworks never raise the original terrain');
-  assert.equal(west.groundAt([4.4,5],5,0),5,'grade outside the approach stays intact');
-  for(const approach of section.approaches)assert.equal(approach.groundAt([12,0],5,0),5,'natural ground above the tunnel stays intact');
+  assert.ok(inRing([4.4,1.5],west.pavement));
+  assert.ok(!inRing([12,0],west.pavement),'the open excavation stops at the portal');
 });
 
-test('Place d’Arc grades open verges without moving the tunnel roof or the surrounding terrain',()=>{
+test('Place d’Arc contains open earthworks with concrete while the roof keeps its terrain',()=>{
   const scheme=new MercatorCellScheme(),datum=-116,level=19;
   const source={...syntheticElevation('flat'),heightAt:()=>meters(1)};
-  const at=(lon,lat)=>{
-    const p=geodeticDegrees(lon,lat,0),id=scheme.getCellAt(p,level);
-    return {h:placeArcCell(id,datum).terrain(source).heightAt(p),p,id};
+  const cells=new Map();
+  const sample=(lon,lat)=>{
+    const p=geodeticDegrees(lon,lat,0),id=scheme.getCellAt(p,level),key=`${id.x}/${id.y}`;
+    if(!cells.has(key)){
+      const section=placeArcCell(id,datum);
+      const terrain=buildTerrainCell(id,new TerrainSampler(source),32);
+      const bridges=prepareBridgeMeshes(terrain,section.roads.profiles,{cutGround:true});
+      const place=preparePlaceArc(terrain,source,datum,section);
+      const cut=cutTerrainForRoads(terrain,[...bridges.terrainContacts,...place.contacts],undefined,place.preserveGrade);
+      const road=bridges.appendTo(buildRoadSurface(buildRoadGraph([]),terrain));
+      const packed=place.appendTo(road);
+      cells.set(key,{section,cut,packed});
+    }
+    return {p,...cells.get(key)};
   };
-  const ramp=[1.90646,47.906379];
-  const [center,lip,verge,park]=[0,2.8,4.2,8].map(m=>at(ramp[0]+m*.25/74500,ramp[1]+m*.97/111100).h);
-  assert.ok(center<-.7);
-  assert.ok(lip<verge&&verge<park,`verge heights ${[center,lip,verge,park]}`);
-  assert.equal(park,1);
-  const roof=[1.90595,47.906465];
-  assert.equal(at(...roof).h,1);
+  const ramp=[1.90646,47.906379],roof=[1.90595,47.906465];
+  const opening=sample(...ramp),closed=sample(...roof);
+  assert.ok(opening.cut.retainingStart<opening.cut.indices.length);
+  assert.ok(opening.packed.triangleCount>0);
+  const height=({cut,p})=>{
+    const collider=new TerrainPhysics([cut],cut.anchor);
+    const origin=ecefToThreeLocal(geodeticToEcef(geodeticRadians(p.longitudeRad,p.latitudeRad,meters(3))),cut.anchor);
+    const hit=collider.raycast(origin,[0,-1,0],5);
+    collider.dispose();
+    return hit?3-hit.distance:-Infinity;
+  };
+  assert.ok(height(opening)<.1,'terrain does not cross the exposed lanes or the median');
+  assert.ok(Math.abs(height(closed)-1)<.01,'the buried tunnel keeps its cover');
+  const park=sample(ramp[0]+8*.25/74500,ramp[1]+8*.97/111100);
+  assert.ok(Math.abs(height(park)-1)<.01,'the original surface remains outside the excavation');
   const contains=(location,area)=>inRing(regionalMercator(location),area.rings[0]);
-  const cover=placeArcCell(at(...ramp).id,datum).cover;
-  assert.ok(cover.some(area=>area.cover==='ASPHALT'&&contains(ramp,area)));
-  assert.ok(!placeArcCell(at(...roof).id,datum).cover.some(area=>contains(roof,area)));
-  const boundary=264921,longitude=(boundary/2**level-.5)*360;
-  const seam=geodeticDegrees(longitude,47.906417-(longitude-1.906253)*.185,0);
-  const {y}=scheme.getCellAt(seam,level);
-  const shared=[boundary-1,boundary].map(x=>placeArcCell(cellId(level,x,y),datum).terrain(source).heightAt(seam));
-  assert.ok(shared[0]<1);
-  assert.equal(shared[0],shared[1]);
+  assert.ok(opening.section.cover.some(area=>area.cover==='ASPHALT'&&contains(ramp,area)));
+  assert.ok(!closed.section.cover.some(area=>contains(roof,area)));
 });
 
 test('Semoy mapped public surfaces paint the parvis and preserve its smaller green islands', () => {

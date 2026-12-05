@@ -50,6 +50,9 @@ const SHORE_WALL = /* glsl */`
   vec2 weathering=zeranaBankWeathering(vZeranaTileUv.y,.68*zeranaDetail.r+.32*zeranaDetail.b);
   diffuseColor.rgb*=zeranaBankTint(weathering)*mix(.83,1.18,zeranaDetail.g);
 `;
+const RETAINING_WALL = /* glsl */`
+  diffuseColor.rgb*=mix(.85,1.15,zeranaDetail.g);
+`;
 const EARTH_BANK = /* glsl */`
   float grain=.62*zeranaDetail.r+.38*zeranaDetail.g;
   float damp=1.-smoothstep(-.02+.11*grain,.16+.33*grain,vZeranaTileUv.y);
@@ -426,9 +429,10 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const sport = cover && courts;
   const road = kind === 'road' || kind === 'district-road';
   const earthBank = kind === 'shore-earth';
+  const retaining = kind === 'retaining-wall';
   const shore = kind === 'shore-wall' || earthBank;
   const wetRoad = road && sky;
-  const scanned = scans && (road || cover || district || shore);
+  const scanned = scans && (road || cover || district || shore || retaining);
   const scanSample = cover ? sampleGroundScan :
     shore ? sampleScan.replace('if(scanWeight>0.)','scanWeight*=.42; if(scanWeight>0.)') : sampleScan;
   const scanColor = scanned ? /* glsl */`
@@ -440,8 +444,8 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       if(concrete){scanLayer=${SCAN.concrete}.; scanPeriod=2.;}
       if(earth||ballast){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
       if(stoneWall){scanLayer=${SCAN.stone}.; scanPeriod=4.;}
-    ` : shore ? `
-      scanLayer=${earthBank?SCAN.forestFloor:SCAN.stone}.; scanPeriod=${earthBank?'2.':'4.'};
+    ` : shore || retaining ? `
+      scanLayer=${retaining?SCAN.concrete:earthBank?SCAN.forestFloor:SCAN.stone}.; scanPeriod=${earthBank||retaining?'2.':'4.'};
     ` : district ? `
       scanLayer=${SCAN.grass}.; scanPeriod=2.;
       if(soil>.40) scanLayer=${SCAN.forestFloor}.;
@@ -461,7 +465,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const paths = district?.paths;
   const tileUv = district || cover || shore;
   const appearance = road ? ROAD(kind === 'district-road') : kind === 'imagery' ? IMAGERY :
-    earthBank ? EARTH_BANK : shore ? SHORE_WALL : district ? DISTRICT_GROUND(paths) : cover ? COVER_GROUND : GROUND;
+    retaining ? RETAINING_WALL : earthBank ? EARTH_BANK : shore ? SHORE_WALL : district ? DISTRICT_GROUND(paths) : cover ? COVER_GROUND : GROUND;
   const { ecefToEnu: r, ecef } = anchor;
   const basis = new THREE.Matrix3().set(r[0], r[6], -r[3], r[1], r[7], -r[4], r[2], r[8], -r[5]);
   const offset = new THREE.Vector3(

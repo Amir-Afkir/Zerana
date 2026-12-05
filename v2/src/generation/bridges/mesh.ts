@@ -98,14 +98,16 @@ function positionAt(point: Pick<BridgeVertex, 'u' | 'v'>, height: number, terrai
 }
 
 function localVertex(point: BridgeVertex, terrain: TerrainCellPacket, length: number, approach: boolean,
-  groundStart: boolean, groundEnd: boolean): Vec3 {
+  groundStart: boolean, groundEnd: boolean, sampleBounds?: Bounds): Vec3 {
   const result = positionAt(point, point.height, terrain);
   const distance = Math.min(groundStart ? point.along : Infinity, groundEnd ? length - point.along : Infinity);
   const blend = 1 - smooth(clamp(distance / APPROACH_BLEND_METERS, 0, 1));
   if (!approach || blend <= 0) return result;
-  const gauge = positionAt(point, point.deckHeight, terrain);
-  const ground = sampleTerrainPoint({u: fraction(Math.round(point.u * SAMPLE_SCALE), SAMPLE_SCALE),
-    v: fraction(Math.round(point.v * SAMPLE_SCALE), SAMPLE_SCALE)}, terrain);
+  const sample = sampleBounds ? {u:clamp(point.u,sampleBounds[0],sampleBounds[2]),
+    v:clamp(point.v,sampleBounds[1],sampleBounds[3])} : point;
+  const gauge = positionAt(sample, point.deckHeight, terrain);
+  const ground = sampleTerrainPoint({u: fraction(Math.round(sample.u * SAMPLE_SCALE), SAMPLE_SCALE),
+    v: fraction(Math.round(sample.v * SAMPLE_SCALE), SAMPLE_SCALE)}, terrain);
   // Use the same rendered triangles as the adjoining draped road. Apply the
   // correction to the entire section so the parapet and slab stay attached.
   return [result[0] + (ground[0] - gauge[0]) * blend, result[1] + (ground[1] - gauge[1]) * blend,
@@ -689,6 +691,16 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
       if (indices.length > ROAD_SURFACE_LIMITS.maxTriangles * 3 ||
           walkable.length > 8192 * 3) throw new Error('BRIDGE_MESH_BUDGET');
     };
+    const terrainContact = (points: Face, local: readonly Vec3[]): void => {
+      const buried = profile.buriedSpan;
+      const along = (points[0].along + points[1].along + points[2].along) / 3;
+      if (buried && along >= buried[0] && along <= buried[1]) return;
+      terrainContacts.push({points:[local[0]!,local[1]!,local[2]!],
+        ...(profile.retainedEarthwork?{retained:true,retainingEdges:([[0,1],[1,2],[2,0]] as const).filter(([a,b])=>
+          Math.abs(points[a].across)>1-1e-6&&Math.abs(points[a].across-points[b].across)<1e-6)}:{}),
+        ...(profile.surveyedCutMeters===undefined?{}:{surveyedCutMeters:profile.surveyedCutMeters})});
+    };
+    const contactBounds: Bounds = [bounds[0]-.22/mx,bounds[1]-.22/my,bounds[2]+.22/mx,bounds[3]+.22/my];
     const appendTriangle = (points: Face, local: readonly Vec3[], surface: Surface, collidable: boolean,
       topSurface: boolean | undefined, surfaceNormal?: Vec3): void => {
       if (topSurface) {
@@ -697,13 +709,8 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
         if (area >= 1e-10 && turn[1] > 0) {
           const top = topTriangle(points, local);
           contacts.push(top);
-          const buried = profile.buriedSpan;
-          const along = (points[0].along + points[1].along + points[2].along) / 3;
-          if (options.cutGround && collidable && profile.attributes.category !== 'RAILWAY' &&
-              (!buried || along < buried[0] || along > buried[1])) {
-            terrainContacts.push({points:[local[0]!,local[1]!,local[2]!],
-              ...(profile.surveyedCutMeters===undefined?{}:{surveyedCutMeters:profile.surveyedCutMeters})});
-          }
+          if (options.cutGround && collidable && profile.attributes.category !== 'RAILWAY' && !profile.retainedEarthwork)
+            terrainContact(points,local);
           const painted = surface.asphalt ? paintCrossings?.(top) : undefined;
           if (painted) {
             const shade: Vec3 = surfaceNormal ?? [Math.fround(turn[0] / area),Math.fround(turn[1] / area),
@@ -732,13 +739,23 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
     };
     const append = (source: readonly BridgeVertex[], surface: Surface, collidable: boolean, approach: boolean,
       topSurface: boolean | undefined): void => {
+      const localAt = (p: BridgeVertex, sampleBounds?: Bounds): Vec3 => (p.groundCap&&profile.coveredClearanceMeters!==undefined
+        ? groundSurfaceUnderpassCap(p,terrain,profile.coveredClearanceMeters)
+        : localVertex(p, terrain, length, approach, groundStart, groundEnd, sampleBounds)).map(Math.fround) as unknown as Vec3;
+      if (options.cutGround && profile.retainedEarthwork && collidable && topSurface) {
+        // The terrain's chord at a cell edge can sit just past the geographic clip of the deck.
+        // Give the excavation a collar so a sliver of uncut ground cannot block the next cell.
+        const contact = clip(source, contactBounds);
+        for (let i=1;i+1<contact.length;i++) {
+          const points = [contact[0]!,contact[i]!,contact[i+1]!] as const;
+          const local = points.map(p=>localAt(p,bounds));
+          if (normal(local[0]!,local[1]!,local[2]!)[1]>1e-10) terrainContact(points,local);
+        }
+      }
       const polygon = clip(source, bounds);
       for (let i = 1; i + 1 < polygon.length; i++) {
         const points = [polygon[0]!, polygon[i]!, polygon[i + 1]!] as const;
-        const local = points.map(p => (p.groundCap&&profile.coveredClearanceMeters!==undefined
-          ? groundSurfaceUnderpassCap(p,terrain,profile.coveredClearanceMeters)
-          : localVertex(p, terrain, length, approach, groundStart, groundEnd))
-          .map(Math.fround) as unknown as Vec3);
+        const local = points.map(p=>localAt(p));
         const conformed = !options.cutGround && topSurface && approach && profile.attributes.category !== 'RAILWAY' &&
           points.some(point => groundFit(point.along) > 0)
           ? fitBridgeTopToTerrain(terrain, topTriangle(points, local)) : null;

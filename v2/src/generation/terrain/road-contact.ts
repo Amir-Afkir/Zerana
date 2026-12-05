@@ -8,9 +8,13 @@ import type { TerrainCellPacket } from './terrain-builder.js';
 type Triangle = readonly [Vec3, Vec3, Vec3];
 type Box = readonly [number, number, number, number];
 type Plane = { readonly polygon: ConvexPolygon; readonly height: (p: Point2) => number };
-type CutPlane = Plane & { readonly maxCoverMeters: number };
+type CutPlane = Plane & {
+  readonly maxCoverMeters: number;
+  readonly retained: boolean;
+  readonly retainingEdges?: readonly (readonly [Point2, Point2])[];
+};
 interface Removed { readonly polygon: ConvexPolygon; readonly road: Plane; readonly terrain: GroundFace }
-interface CutEdge { readonly polygon: readonly [Point2, Point2]; readonly bounds: Box; readonly road: Plane }
+interface CutEdge { readonly polygon: readonly [Point2, Point2]; readonly bounds: Box; readonly road: CutPlane }
 interface ShoulderVertex {
   readonly polygon: readonly [Point2];
   readonly height: number;
@@ -36,7 +40,14 @@ export interface TerrainRoadFace {
   readonly points: Triangle;
   /** Maximum excavation depth within a surveyed road footprint. */
   readonly surveyedCutMeters?: number;
+  /** Keep the upper terrain at a concrete retaining edge. */
+  readonly retained?: true;
+  /** Edges of the original triangle where the cut can expose a side wall. */
+  readonly retainingEdges?: readonly (readonly [0 | 1 | 2, 0 | 1 | 2])[];
 }
+
+/** A terrain edge and its matching toe at the carriageway. */
+type TerrainRetainingPanel = readonly [topA: Vec3, topB: Vec3, toeB: Vec3, toeA: Vec3];
 
 const EDGE_TOLERANCE = .00002;
 const MIN_AREA = 1e-9;
@@ -150,10 +161,14 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   };
 
   const roads = new Map<number, CutPlane[]>();
-  for (const contact of contacts) {
+  const orderedContacts = contacts.some(contact => contact.retained)
+    ? [...contacts.filter(contact => contact.retained), ...contacts.filter(contact => !contact.retained)] : contacts;
+  for (const contact of orderedContacts) {
     const plane = face(contact.points);
     const depth=contact.surveyedCutMeters;
-    if (plane) index(roads, {...plane,maxCoverMeters:depth===undefined||!Number.isFinite(depth)
+    if (plane) index(roads, {...plane,retained:contact.retained===true,
+      ...(contact.retainingEdges ? {retainingEdges:contact.retainingEdges.map(([a,b])=>[point(contact.points[a]),point(contact.points[b])] as const)} : {}),
+      maxCoverMeters:depth===undefined||!Number.isFinite(depth)
       ? MAX_GROUND_ABOVE_ROAD_METERS : Math.max(MAX_GROUND_ABOVE_ROAD_METERS,Math.min(12,depth))});
   }
   if (!roads.size) return terrain;
@@ -167,12 +182,14 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   }
 
   const existingWallStart = terrain.wallStart ?? terrain.indices.length;
+  const existingRetainingStart = terrain.retainingStart ?? terrain.indices.length;
   const positions = Array.from(terrain.positions), normals = Array.from(terrain.normals), uvs = Array.from(terrain.uvs);
   const ground: number[] = [];
   const min = [...terrain.bounds.min], max = [...terrain.bounds.max];
   const vertices = new Map<string, number>();
   const removedEdges = new Map<number, CutEdge[]>();
   const removedPieces: Removed[] = [];
+  const panels: TerrainRetainingPanel[] = [];
   const surroundings: GroundPanel[] = [];
   let operations = 0, overBudget = false;
 
@@ -240,7 +257,7 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
       if (++operations > MAX_OPERATIONS) return terrain;
       const overlap = clipByGap(intersectConvex(t.polygon, road.polygon),
         p => t.height(p) - road.height(p) + BELOW_ROAD_METERS);
-      const cut = clipByGap(overlap, p => road.maxCoverMeters - t.height(p) + road.height(p));
+      const cut = road.retained ? overlap : clipByGap(overlap, p => road.maxCoverMeters - t.height(p) + road.height(p));
       if (signedArea(cut) <= MIN_AREA) continue;
       let apertures = [cut];
       for (const waterFace of protectedFaces) {
@@ -295,7 +312,7 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   };
   for (const { polygon, terrain: t } of surroundings) {
     for (const [a, b] of edges(polygon)) {
-      const intervals: { range: Point2; road: Plane }[] = [];
+      const intervals: { range: Point2; road: CutPlane }[] = [];
       const edgeBounds = extent([a,b]);
       const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
       for (const {polygon:[c,d],bounds,road} of nearby(removedEdges, edgeBounds)) {
@@ -304,16 +321,31 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
         const range = opposingInterval(a, b, c, d);
         if (range) intervals.push({ range, road });
       }
-      intervals.sort((l, r) => l.range[0] - r.range[0] || l.range[1] - r.range[1]);
+      intervals.sort((l, r) => l.range[0] - r.range[0] || Number(r.road.retained) - Number(l.road.retained) || l.range[1] - r.range[1]);
       let covered = 0;
       for (const { range, road } of intervals) {
         const from = Math.max(range[0], covered), to = range[1];
         if ((to - from) * length <= EDGE_TOLERANCE) continue;
         covered = to;
-        for (const p of [add(a, b, from), add(a, b, to)]) {
-          if (preserveGrade?.(p)) continue;
-          const height = road.height(p);
-          if (t.height(p) - height > .00001) addShoulder(p, height);
+        const p = add(a, b, from), q = add(a, b, to);
+        if (road.retained) {
+          const onSide = !road.retainingEdges || road.retainingEdges.some(([a,b]) => {
+            const length = Math.hypot(b[0]-a[0], b[1]-a[1]);
+            return length>EDGE_TOLERANCE && Math.abs(cross2(a,b,p))<length*EDGE_TOLERANCE &&
+              Math.abs(cross2(a,b,q))<length*EDGE_TOLERANCE;
+          });
+          if (onSide && !preserveGrade?.(add(p, q, .5))) {
+            const topA = t.height(p), topB = t.height(q), toeA = road.height(p), toeB = road.height(q);
+            if (Math.max(topA - toeA, topB - toeB) > .05)
+              panels.push([[p[0],topA,p[1]], [q[0],topB,q[1]],
+                [q[0],Math.min(toeB,topB)-.035,q[1]], [p[0],Math.min(toeA,topA)-.035,p[1]]]);
+          }
+          continue;
+        }
+        for (const p0 of [p, q]) {
+          if (preserveGrade?.(p0)) continue;
+          const height = road.height(p0);
+          if (t.height(p0) - height > .00001) addShoulder(p0, height);
         }
       }
     }
@@ -443,11 +475,44 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   if (!ground.length) for (const entry of removedPieces) {
     emitPanel(entry.polygon, entry.terrain, p => entry.road.height(p) - .04);
   }
-  if (overBudget || ground.length + terrain.indices.length - existingWallStart > MAX_TRIANGLES * 3) return terrain;
-  const indices = new Uint16Array(ground.length + terrain.indices.length - existingWallStart);
+  const retaining: number[] = [];
+  const appendFace = (corners: readonly Vec3[], normal: Vec3): void => {
+    const ids = corners.map(corner => {
+      const p = rounded(corner), uv: Point2 = [0,0];
+      const key = `${vertexKey(p, uv)},${normal.map(n => Math.round(n*2048)).join(',')}`;
+      let id = vertices.get(key);
+      if (id === undefined) {
+        id = positions.length / 3;
+        positions.push(...p); normals.push(...normal); uvs.push(...uv);
+        vertices.set(key, id);
+        for (let axis = 0; axis < 3; axis++) {
+          min[axis] = Math.min(min[axis]!, p[axis]!);
+          max[axis] = Math.max(max[axis]!, p[axis]!);
+        }
+      }
+      return id;
+    });
+    const [a,b,c,d] = ids as [number,number,number,number];
+    retaining.push(a,b,c,a,c,d);
+  };
+  for (const [a,b,c,d] of panels) {
+    const length = Math.hypot(b[0]-a[0], b[2]-a[2]);
+    const normal = vector((b[2]-a[2])/length,0,(a[0]-b[0])/length);
+    const crest = (p: Vec3): Vec3 => [p[0], p[1]+.045, p[2]];
+    const lip = (p: Vec3): Vec3 => [p[0]+normal[0]*.15, p[1]-.02, p[2]+normal[2]*.15];
+    const topA = crest(a), topB = crest(b);
+    appendFace([topA,topB,c,d], normal);
+    appendFace([topA,topB,lip(topB),lip(topA)], vector(0,1,0));
+  }
+  const retainingStart = ground.length + existingRetainingStart - existingWallStart;
+  if (overBudget || ground.length + terrain.indices.length - existingWallStart + retaining.length > MAX_TRIANGLES*3 ||
+      positions.length / 3 >= 65536) return terrain;
+  const indices = new Uint16Array(ground.length + terrain.indices.length - existingWallStart + retaining.length);
   indices.set(ground); indices.set(terrain.indices.subarray(existingWallStart), ground.length);
+  indices.set(retaining, ground.length + terrain.indices.length - existingWallStart);
   return {
     ...terrain, indices, wallStart: ground.length,
+    ...(retainingStart < indices.length ? {retainingStart} : {}),
     positions: new Float32Array(positions), normals: new Float32Array(normals), uvs: new Float32Array(uvs),
     bounds: { min: vector(min[0]!, min[1]!, min[2]!), max: vector(max[0]!, max[1]!, max[2]!) },
   };

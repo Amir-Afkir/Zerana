@@ -427,8 +427,7 @@ export class HydroSource {
     const source=r.field?{...r.source,heightAt:position=>engineeredHeight(position,true)}:r.source;
     const arcDatum=job.visuals ? placeArcDatum(r.raw,job.id) : undefined;
     const arcCell=placeArcCell(job.id,arcDatum);
-    const terrainSource=arcCell?.terrain(source)??source;
-    const sampler=new TerrainSampler(terrainSource,undefined,{allowUnresolvedDatumPreview:true});
+    const sampler=new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:true});
     let packet;try{packet=buildTerrainCell(job.id,sampler,32);}finally{sampler.clear();}
     abort(signal);
     const openWaterTriangles=r.region.geometry.basins.length?[]:null;
@@ -536,7 +535,7 @@ export class HydroSource {
       const position=geodeticRadians(longitudeRad,latitudeRad,meters(0));
       const raw=r.raw.heightAt(position),cut=raw-(r.roadCut?.loweringAt(position)??0);
       if(island)return localAt(position,cut);
-      const base=terrainSource===source&&r.field?engineeredHeight(position,false):terrainSource.heightAt(position);
+      const base=r.field?engineeredHeight(position,false):source.heightAt(position);
       const sample=r.field||restoreBanks&&cut-base>1e-7?r.source.sampleUV(u,v,cut):null;
       const restoration=restoreAt(u,v,base,raw,cut,sample);
       const dry=restoration?base+(restoration.target-base)*restoration.influence:base;
