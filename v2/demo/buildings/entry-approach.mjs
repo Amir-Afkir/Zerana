@@ -1,13 +1,10 @@
 import { rayTriangle } from '../../src/physics/geometry.ts';
 import { sampleTerrainGrid } from '../../src/generation/terrain/surface-query.ts';
-import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
-import { ENTRY_RISER_METERS } from '../../src/generation/buildings/storeys.ts';
+import { entryFlight } from '../../src/generation/buildings/entry-stairs.ts';
 import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts';
 import { districtMapPoint } from '../render/district-paving.mjs';
 
-const TREAD = .27;
-const MIN_TREAD = .22;
-const MAX_RISERS = BUILDING_LIMITS.maxEntryRisers;
+export { entryCharacter } from '../../src/generation/buildings/entry-stairs.ts';
 
 function approachHeight(point,height,street) {
   if(!street)return height;
@@ -49,13 +46,6 @@ export function entranceGround(terrain, street, findNeighbour) {
   };
 }
 
-export function entryCharacter(building, use, loading) {
-  if(loading||use==='service'||use==='loading'||building.kind==='industrial')return 'service';
-  if(use==='public'||building.kind==='civic')return 'public';
-  if(use==='retail'||use==='office'||use==='lobby'||building.typology==='apartment')return 'street';
-  return building.kind==='residential' ? 'house' : 'street';
-}
-
 export function planEntryCover({building,use,character,head,ceiling,setback,margin}) {
   const room=ceiling-head;
   if(room<.245||margin<.10)return null;
@@ -76,41 +66,18 @@ export function planEntryApproach({at, width, floor, ground, setback, margin, ch
   const left=-extra,right=width+extra;
   const makePlan=(depth,count,landingDepth)=>({surfaces,treads,sides,risers,depth,count,landingDepth,left,right});
   const grade=z=>ground(width*.5,z);
-  const thresholdRise=floor-grade(0);
-  if(garage)return thresholdRise<=.09 ? makePlan(0,0,0) : null;
-  const landing=porch ? 1.06 : character==='public' ? .86 :
-    character==='house' ? .66 : character==='service' ? .72 : .53;
-  // Fit the flight inside the available frontage. A doorway at street level
-  // can sit directly against the pavement when there is no room for a slab.
-  const nominalLanding=Math.min(landing,setback);
-  if(nominalLanding<.16)return thresholdRise<=.09 ? makePlan(0,0,0) : null;
-  const toe=grade(nominalLanding);
-  if(!porch&&Math.max(thresholdRise,floor-toe)<.025)return makePlan(0,0,0);
-  const minLanding=porch ? .79 : .16;
-  let count=1,depth=nominalLanding,groundY=toe;
-  for (;count<=MAX_RISERS;count++) {
-    depth=Math.min(setback,nominalLanding+(count-1)*TREAD);
-    if (depth < minLanding+(count-1)*MIN_TREAD-1e-8) return null;
-    if(count>1)groundY=grade(depth);
-    if(floor-groundY<=ENTRY_RISER_METERS*count)break;
-  }
-  if(count>MAX_RISERS)return null;
-
-  const tread=count>1 ? Math.min(TREAD,(depth-minLanding)/(count-1)) : 0;
-  const riser=Math.max(0,(floor-groundY)/count);
-  const landingDepth=depth-(count-1)*tread;
+  const flight=entryFlight({floor,grade,setback,character,garage,porch});
+  if(!flight)return null;
+  const {depth,count,landingDepth,tread,riser,rampStart,rampEnd,rampFloor}=flight;
+  if(!count)return makePlan(0,0,0);
   const top=(a,b,c,d)=>surfaces.push(a,b,c,a,c,d);
   if(riser<=.025){
     top(at(left,floor,0),at(right,floor,0),at(right,floor,depth),at(left,floor,depth));
   }else{
     // The capsule can touch two nosings at once. Ease the flight beneath the
     // treads so movement follows the steps without catching between them.
-    const start=Math.min(setback,depth+.19);
-    const low=Math.min(floor,grade(start));
-    if(floor-low>start*.97)return null;
-    const end=Math.min(landingDepth,Math.max(0,start-(floor-low)/.78));
-    if(end>.005)top(at(left,floor,0),at(right,floor,0),at(right,floor,end),at(left,floor,end));
-    top(at(left,floor,end),at(right,floor,end),at(right,low,start),at(left,low,start));
+    if(rampEnd>.005)top(at(left,floor,0),at(right,floor,0),at(right,floor,rampEnd),at(left,floor,rampEnd));
+    top(at(left,floor,rampEnd),at(right,floor,rampEnd),at(right,rampFloor,rampStart),at(left,rampFloor,rampStart));
   }
   let back=0;
   for (let step=0;step<count;step++) {

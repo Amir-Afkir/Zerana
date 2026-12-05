@@ -1,4 +1,5 @@
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
+import { validStoreyStepHeight } from './storeys.js';
 
 export type BuildingPoint = readonly [u: number, v: number];
 export type BuildingVertex = readonly [x: number, groundY: number, z: number];
@@ -176,6 +177,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly roofColor: number;
   readonly trimColor: number;
   readonly entryEdge: number;
+  readonly entryBlocked?: true;
   readonly entryFraction?: number;
   /** Estimated clear depth at the front entrance, in metres. */
   readonly entrySetback?: number;
@@ -211,7 +213,7 @@ export function buildingSeed(value: string): number {
 }
 
 export function buildingBytes(b: GeneratedBuilding): number {
-  return 512 + (b.constructionYear===undefined?0:8) + (b.entrySetback===undefined?0:8) +
+  return 512 + (b.constructionYear===undefined?0:8) + (b.entrySetback===undefined?0:8) + (b.entryBlocked?8:0) +
     ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
     (b.storefrontCategory===undefined?0:24) + (b.storefrontLocale===undefined?0:16) +
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
@@ -236,7 +238,7 @@ function validStoreyStep(b: GeneratedBuilding): boolean {
   const step=b.storeyStep;
   if(step===undefined)return true;
   return b.roofFitted===true && b.minHeightMeters===undefined && !b.holes.length && b.floors>=2 && !!step &&
-    Number.isFinite(step.height) && step.height>=2.55 && step.height<=b.height-2.15+1e-8 &&
+    validStoreyStepHeight(step.height,b.height) &&
     [step.start,step.end].every(station=>Array.isArray(station)&&station.length===2&&Number.isInteger(station[0])&&
       station[0]>=0&&station[0]<b.outer.length&&station[1]>0&&station[1]<1) && step.start[0]!==step.end[0];
 }
@@ -294,6 +296,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       b.outer.length<3||b.outer.length>BUILDING_LIMITS.maxOuterPoints||
       !Number.isInteger(b.entryEdge)||b.entryEdge<0||b.entryEdge>=b.outer.length||
       (b.entryFraction!==undefined&&(!Number.isFinite(b.entryFraction)||b.entryFraction<0||b.entryFraction>1))||
+      (b.entryBlocked!==undefined&&(b.entryBlocked!==true||lifted||b.kind!=='residential'))||
       (b.entrySetback!==undefined&&(!Number.isFinite(b.entrySetback)||b.entrySetback<0||b.entrySetback>2))||
       (b.secondaryEntrance!==undefined&&(!b.secondaryEntrance||lifted||
         typeof b.secondaryEntrance.id!=='string'||!/^(?:\d{1,20}|service)$/.test(b.secondaryEntrance.id)||

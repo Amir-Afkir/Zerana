@@ -31,7 +31,7 @@ import { collectRoadCrossings, metricAt } from '../../src/generation/roads/footp
 import { placeTrafficControls } from '../../src/generation/roads/traffic-layout.ts';
 import { DEFAULT_ROAD_WIDTHS, MAX_ROAD_WIDTH_METERS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
-import { mappedPedestrianPlazas, plazaNeighbourFootprints } from '../../src/generation/environment/street-frontages.ts';
+import { mappedPedestrianPlazas, plazaNeighbourFootprints, residentialApproachNeighbours } from '../../src/generation/environment/street-frontages.ts';
 import { cutShore, mappedBanks, restoredShoreNormals, shoreFace } from './shore-mesh.mjs';
 import { surveyedQuayShoulder } from './quay-shoulder.mjs';
 import { surveyedStoneBankGrade } from './stone-bank-grade.mjs';
@@ -296,22 +296,26 @@ export class HydroSource {
     const storedBytes=retainedBytes+(keepParking?parkingBytes:0)+(keepTraffic?trafficBytes:0);
     const plazas=keepStreetGround ? mappedPedestrianPlazas(footprintTile.streetGround) : [];
     const mappedEntrances=buildingFootprints.some(building=>building.mappedEntrances?.length);
+    const adjacent=buildingFootprints.length ? data.tiles.flatMap(tile=>tile===footprintTile?[]:tile.buildings??[]) : [];
     const plazaNeighbours=buildingFootprints.length&&(plazas.length||mappedEntrances) ? plazaNeighbourFootprints(
-      keepStreetGround?footprintTile.streetGround:[],data.tiles.flatMap(tile=>tile===footprintTile?[]:tile.buildings??[]),
+      keepStreetGround?footprintTile.streetGround:[],adjacent,
       Math.min(128*1024,WATER_LIMITS.regionBytes-storedBytes),buildingFootprints) : null;
+    const approachNeighbours=residentialApproachNeighbours({z,x,y},buildingFootprints,adjacent,
+      Math.min(64*1024,WATER_LIMITS.regionBytes-storedBytes-(plazaNeighbours?.bytes??0)));
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
     const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       streetGround:keepStreetGround?footprintTile.streetGround:[],
       mappedPlazas:plazaNeighbours?plazas:[],plazaNeighbours:plazaNeighbours?.footprints??[],
+      approachNeighbours:approachNeighbours?.footprints??[],
       allowMappedEntrances:!!plazaNeighbours,
       parkingRows:keepParking?footprintTile.parkingRows:[],
       traffic:keepTraffic?traffic:[],
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
         ...(loireCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),...(surveyUsed?[BASIN_SURVEY_CREDIT]:[]),
         ...(combleuxWater?[LOIRE_QUAYS_CREDIT]:[]),...(bionneStreams?[BIONNE_STREAM_CREDIT]:[])])],
-      estimatedBytes:storedBytes+(plazaNeighbours?.bytes??0)};
+      estimatedBytes:storedBytes+(plazaNeighbours?.bytes??0)+(approachNeighbours?.bytes??0)};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
   }
@@ -580,7 +584,8 @@ export class HydroSource {
     if(footprints.length)try{
       buildings=buildBuildingPacket(packet,footprints,source,{roadGraph:r.graph,waterFootprints:r.profile.footprints,
         pedestrianAreas:[...(catalog.pedestrianAreas??[]),...(regional?.pedestrianAreas??[])],
-        mappedPlazas:r.mappedPlazas,plazaNeighbours:r.plazaNeighbours,allowMappedEntrances:r.allowMappedEntrances});
+        mappedPlazas:r.mappedPlazas,plazaNeighbours:r.plazaNeighbours,approachNeighbours:r.approachNeighbours,
+        allowMappedEntrances:r.allowMappedEntrances});
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
     const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[])];
     const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,

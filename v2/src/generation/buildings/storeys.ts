@@ -14,6 +14,10 @@ export function minimumFacadeHeight(floors: number): number {
   return FINISHED_FLOOR_OFFSET + MIN_CEILING_HEIGHT + MIN_SLAB_DEPTH + (floors - 1) * MIN_UPPER_STOREY;
 }
 
+export function validStoreyStepHeight(height:number,eave:number):boolean {
+  return Number.isFinite(height)&&height>=minimumFacadeHeight(1)-1e-8&&eave-height>=MIN_UPPER_STOREY-1e-8;
+}
+
 /** Use one vertical layout for visible rows, door clearances and interior slabs.
  * A conflicting height takes precedence over a storey count that cannot fit. */
 export function facadeLevels(building: { readonly floors: number; readonly minHeightMeters?: number }, wallHeight: number, use: GroundFloorUse) {

@@ -10,6 +10,8 @@ import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { buildBuildingPacket, buildingVisualStyle, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { buildingSeed } from '../../src/generation/buildings/model.ts';
 import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
+import { minimumFacadeHeight } from '../../src/generation/buildings/storeys.ts';
+import { residentialApproachNeighbours } from '../../src/generation/environment/street-frontages.ts';
 import { fitSurveyRoof } from '../../src/generation/buildings/roof.ts';
 import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { sampleTerrainGrid, sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
@@ -417,6 +419,14 @@ test('a surveyed low wing shares the ground floor while upper slabs and walls fi
   assert.ok(insideBuildingLevel(lx,floor,lz,building));
   assert.ok(!insideBuildingLevel(lx,elevation,lz,building));
   assert.ok(insideBuildingLevel(ux,elevation,uz,building));
+  const compact={...shell,id:'low-eaves',use:'residential',groundFloorUse:'residential',
+    heightMeters:minimumFacadeHeight(2),
+    outer:[[-10,-6],[10,-6],[10,6],[-10,6]].map(point),
+    surveyedRoofHeights:{...shell.surveyedRoofHeights,heights:Uint8Array.from(heights,h=>h===36?26:h===49?39:65)}};
+  const narrow=buildBuildingPacket(terrain,[compact],source);
+  assert.ok(narrow.buildings[0].storeyStep);
+  assert.ok(Math.abs(narrow.buildings[0].storeyStep.height-minimumFacadeHeight(1))<1e-8);
+  validateBuildingPacket(narrow,terrain);
 
   const z=Math.max(...building.outer.map(p=>p[2]));
   const anchor=(x,y,inset)=>[ux+x-.75,y,z+inset];
@@ -1008,6 +1018,7 @@ test('exterior landings and risers fit their frontage and the player can cross t
   assert.equal(compact.depth,.41);
   assert.equal(planEntryApproach({...options,setback:.40}),null);
   assert.equal(planEntryApproach({...options,floor:.01}).treads.length,0);
+  assert.equal(planEntryApproach({...options,floor:-.20}),null);
   const risingGround=planEntryApproach({...options,setback:.26,floor:.10,ground:(_x,z)=>z>.25 ? .14 : 0});
   assert.equal(risingGround.treads.length,6);
   assert.equal(entryCharacter({kind:'civic'},'public',false),'public');
@@ -1041,6 +1052,55 @@ test('exterior landings and risers fit their frontage and the player can cross t
   assert.ok(outside[2]<-1.82&&Math.abs(outside[1])<.035,`exit reached ${outside}`);
   assert.equal(player.state.grounded,true);
   world.dispose();
+});
+
+test('a steep inferred street entrance moves to an approach with walkable steps',()=>{
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19), n=2**id.level;
+  const center=[(id.x+.5)/n,(id.y+.5)/n], [mx,mz]=metricAt(center);
+  const point=([x,z])=>[center[0]+x/mx,center[1]+z/mz];
+  const source={...syntheticElevation('flat'),heightAt({longitudeRad,latitudeRad}){
+    const south=(projectMercator(longitudeRad,latitudeRad).v-center[1])*mz;
+    return -Math.max(0,south*.45);
+  }};
+  const terrain=buildTerrainCell(id,new TerrainSampler(source),32);
+  const fractionPoint=(x,z)=>{
+    const [u,v]=point([x,z]), scale=2**48;
+    return {u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
+  };
+  const roadGraph={edges:[{a:fractionPoint(-13,10),b:fractionPoint(13,10),key:'street',
+    attributes:{category:'STREET',sourceClass:'street',sourceType:'residential',structure:'ground',layer:0,access:'unknown'}}],nodes:[]};
+  const footprint={id:'steep-street-entry',sourceKey:'fixture',kind:'residential',typology:'house',use:'residential',
+    heightMeters:6,levels:1,holes:[],outer:[[-7,-1],[7,-1],[7,6],[-7,6]].map(point)};
+  const build=(shell)=>buildBuildingPacket(terrain,[shell],source,{roadGraph});
+  const baseline=build({...footprint,entryEdge:2}).buildings[0];
+  assert.equal(baseline.entryEdge,2);
+  const packet=build(footprint),[building]=packet.buildings;
+  validateBuildingPacket(packet,terrain);
+  assert.notEqual(building.entryEdge,2);
+  assert.equal(building.entryBlocked,undefined);
+  assert.deepEqual(building.outer,baseline.outer);
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const cell={root:new Group(),resources:new Set(),packet:terrain};
+  const handle=view.stage(cell,packet);
+  assert.equal(handle.doors.length,1);
+  assert.equal(handle.doors[0].collision.edge,building.entryEdge);
+  assert.equal(handle.doors[0].id,`${building.sourceKey}/${building.id}`);
+  view.remove(handle);
+
+  const [a,b]=[footprint.outer[building.entryEdge],footprint.outer[(building.entryEdge+1)%footprint.outer.length]];
+  const dx=(b[0]-a[0])*mx,dz=(b[1]-a[1])*mz, length=Math.hypot(dx,dz);
+  const offset=([u,v],d)=>[u+dz/length*d/mx,v-dx/length*d/mz];
+  const blocking={id:'across-the-source-boundary',outer:[offset(a,.55),offset(b,.55),offset(b,2),offset(a,2)],holes:[]};
+  const bordered=buildBuildingPacket(terrain,[footprint],source,{roadGraph,approachNeighbours:[blocking]});
+  validateBuildingPacket(bordered,terrain);
+  assert.ok(bordered.buildings[0].entryBlocked||bordered.buildings[0].entryEdge!==building.entryEdge);
+
+  const edge=-mx/(2*n), west=(min,max)=>[point([min,-1]),point([max,-1]),point([max,5]),point([min,5])];
+  const nearby={...footprint,id:'adjacent-tile',outer:west(edge-6,edge)};
+  const distant={...nearby,id:'distant',outer:west(edge-25,edge-16)};
+  const owner={...footprint,outer:west(edge+.5,edge+8)};
+  const retained=residentialApproachNeighbours({x:id.x,y:id.y,z:id.level},[owner],[nearby,distant],4096);
+  assert.deepEqual(retained.footprints.map(b=>b.id),['adjacent-tile']);
 });
 
 test('a recessed house can have a porch over a level deck and street buildings use a wall-mounted canopy',()=>{

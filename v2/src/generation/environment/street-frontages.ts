@@ -31,6 +31,26 @@ export function plazaNeighbourFootprints(areas:readonly StreetGroundArea[], adja
     const [mx,my]=metricAt([u,v]);
     boxes.push([u-4/mx,v-4/my,u+4/mx,v+4/my]);
   }
+  return retainNeighbourFootprints(boxes,adjacent,budget);
+}
+
+/** Reuse the tiles already loaded for roads and relief. Only homes whose
+ * frontage can cross the source-tile boundary need additional obstacles. */
+export function residentialApproachNeighbours(tile:{z:number;x:number;y:number},owned:readonly BuildingFootprint[],
+  adjacent:readonly BuildingFootprint[],budget:number){
+  const scale=2**tile.z, west=tile.x/scale,north=tile.y/scale,east=(tile.x+1)/scale,south=(tile.y+1)/scale;
+  const boxes:Bounds[]=[];
+  for(const building of owned){
+    if(building.kind!=='residential'||building.minHeightMeters!==undefined||building.outer.length<3||
+      ![undefined,'unknown','residential'].includes(building.groundFloorUse))continue;
+    const [w,n,e,s]=bounds(building.outer),[mx,mz]=metricAt([(w+e)*.5,(n+s)*.5]);
+    const box=[w-3.2/mx,n-3.2/mz,e+3.2/mx,s+3.2/mz] as const;
+    if(box[0]<west||box[1]<north||box[2]>east||box[3]>south)boxes.push(box);
+  }
+  return retainNeighbourFootprints(boxes,adjacent,budget);
+}
+
+function retainNeighbourFootprints(boxes:readonly Bounds[],adjacent:readonly BuildingFootprint[],budget:number){
   const footprints:PlazaNeighbour[]=[];
   let bytes=0;
   if(boxes.length)for(const {id,outer,holes,minHeightMeters} of adjacent){

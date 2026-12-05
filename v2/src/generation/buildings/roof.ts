@@ -1,5 +1,6 @@
 import type { BuildingFootprint, BuildingPoint, BuildingProfile, BuildingStoreyStep, BuildingVertex, RoofOrientation, SurveyRoofHeightGrid, WallStation } from './model.js';
 import { splitStoreyStep } from './storey-step.js';
+import { validStoreyStepHeight } from './storeys.js';
 
 export function surveyRoofSamples(footprint:BuildingFootprint,outer:readonly BuildingVertex[]){
   const grid=footprint.surveyedRoofHeights;
@@ -249,7 +250,7 @@ function storeyCut(ring:readonly BuildingVertex[], along:readonly number[], boun
  * roof heights separate cleanly. The ground-storey floor plan stays whole. */
 export function surveyedStoreyStep(footprint:BuildingFootprint,outer:readonly BuildingVertex[],height:number,eave:number): BuildingStoreyStep|null {
   const grid=footprint.surveyedRoofHeights;
-  if(!grid||footprint.holes.length||eave-height<2.15-1e-8||outer.length!==footprint.outer.length)return null;
+  if(!grid||footprint.holes.length||!validStoreyStepHeight(height,eave)||outer.length!==footprint.outer.length)return null;
   const xs=outer.map(p=>p[0]),zs=outer.map(p=>p[2]),west=Math.min(...xs),north=Math.min(...zs);
   const width=Math.max(...xs)-west,depth=Math.max(...zs)-north;
   if(Math.min(width,depth)<6||Math.max(width,depth)>46)return null;

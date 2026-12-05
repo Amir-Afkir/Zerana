@@ -1251,7 +1251,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     });
     const bayBudget=raised ? (building.minHeightMeters<=SOFFIT_DETAIL_HEIGHT?lowRaisedBays:0) : detailedBaysPerBuilding;
     let remainingBays = bayBudget;
-    const facadeEdges = perimeterEdges(building.outer, true, building.entryEdge, building.entryFraction, building.shopFrontEdges);
+    const facadeEdges = perimeterEdges(building.outer, true, building.entryBlocked?-1:building.entryEdge, building.entryFraction, building.shopFrontEdges);
     const front = facadeEdges.find(edge=>edge.isEntrance);
     const partyWalls = new Set(building.partyWallEdges);
     const partyHeights = building.partyWallHeights ? new Map(building.partyWallHeights) : null;
