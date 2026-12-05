@@ -13,7 +13,7 @@ import { districtApproach } from './district-paving.mjs';
 import { facadeWeathering } from './facade-weathering.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT, houseWindowFunctions, houseWindowSurface, houseWindowShadow } from './facade-glazing.mjs';
 import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, PLAIN_WINDOW_SLOT, windowCondition, windowConditionPhase, windowConditionFunctions } from './window-condition.mjs';
-import { STOREFRONT_ASPECT, STOREFRONT_SLOT, createStorefrontAtlas, storefrontSignFunctions, storefrontSlot } from './storefront-signs.mjs';
+import { STOREFRONT_ASPECT, STOREFRONT_SLOT, drawStorefrontMask, storefrontSignFunctions, storefrontSlot, storefrontTexture } from './storefront-signs.mjs';
 
 const MAX_DETAILED_BAYS = 120;
 const MAX_SOFFIT_LEVEL_BAYS = 24;
@@ -1672,6 +1672,31 @@ export class BuildingView {
     return this.interiorWood;
   }
 
+  async loadStorefrontAtlas(signal) {
+    if(typeof Worker==='function'&&typeof OffscreenCanvas==='function'){
+      const mask=await new Promise(resolve=>{
+        let worker;
+        try{worker=new Worker(new URL('./storefront-signs.worker.mjs',import.meta.url),{type:'module'});}
+        catch{resolve(null);return;}
+        const stop=()=>finish(null);
+        const finish=value=>{
+          clearTimeout(timeout);
+          worker.terminate();
+          signal.removeEventListener('abort',stop);
+          resolve(value);
+        };
+        const timeout=setTimeout(stop,4000);
+        signal.addEventListener('abort',stop,{once:true});
+        worker.onmessage=({data})=>finish(data);
+        worker.onerror=worker.onmessageerror=stop;
+      });
+      if(signal.aborted)return null;
+      const texture=storefrontTexture(mask);
+      if(texture)return texture;
+    }
+    return storefrontTexture(drawStorefrontMask(document.createElement('canvas')));
+  }
+
   dispose() {
     this.facadeAtlas?.zeranaFacadeAtlas.value?.dispose();
     this.facadeAtlas = null;
@@ -1679,6 +1704,7 @@ export class BuildingView {
     this.interiorWood=null;
     this.houseShadow?.dispose();
     this.houseShadow=null;
+    this.storefrontAtlasController?.abort();
     this.shopSigns?.zeranaStorefrontSigns.value?.dispose();
     if(this.shopSigns)this.shopSigns.zeranaStorefrontSigns.value=null;
   }
@@ -1691,8 +1717,13 @@ export class BuildingView {
     const { geometry, stairs, renderedBuildings, doors, approaches, gardenWalls, gardenSolids, soffits, stats } = result;
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
     const wood = !this.showUses&&(stats.hasShutters||doors.some(door=>door.storeys>0))?this.loadInteriorWood():undefined;
-    if(stats.storefrontSigns&&this.view.renderer&&this.shopSigns&&!this.shopSigns.zeranaStorefrontSigns.value&&typeof document!=='undefined')
-      this.shopSigns.zeranaStorefrontSigns.value=createStorefrontAtlas();
+    if(stats.storefrontSigns&&this.view.renderer&&this.shopSigns&&!this.storefrontAtlasLoading&&typeof document!=='undefined'){
+      const controller=this.storefrontAtlasController=new AbortController();
+      this.storefrontAtlasLoading=this.loadStorefrontAtlas(controller.signal).then(texture=>{
+        if(controller.signal.aborted){texture?.dispose();return;}
+        this.shopSigns.zeranaStorefrontSigns.value=texture;
+      },()=>{ /* Storefronts keep their fascia if neither canvas can draw the lettering. */ });
+    }
     const material = buildingMaterial(this.view.surfaceDetail,
       this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length,wood,!!stats.houseWindows,this.shopSigns);
     if (doors.length) material.side = THREE.DoubleSide;
@@ -1730,6 +1761,7 @@ export class BuildingView {
     if (!handle) return;
     if (waitForAssets && handle.stats.facadeModules) await this.facadeAtlasLoading;
     if (waitForAssets && handle.wood) await this.interiorWoodLoading;
+    if (handle.stats.storefrontSigns) await this.storefrontAtlasLoading;
     if (!handle.disposed) await this.view.renderer.compileAsync(handle.mesh, this.view.camera, this.view.scene);
   }
 

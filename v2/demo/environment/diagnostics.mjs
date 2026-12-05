@@ -107,9 +107,9 @@ export class EnvironmentDiagnostics {
   offer(key,bundle,cell,packet,error,decodedSnapshots){
     if(Number.isInteger(decodedSnapshots))this.decodedSnapshots=decodedSnapshots;
     if(error){this.error=error;return;}
-    if(!packet)return;
+    if(!packet||this.records.has(key))return;
     try{
-      validateEnvironmentPacket(packet,bundle.packet);if(this.records.has(key))return;
+      validateEnvironmentPacket(packet,bundle.packet);
       const revisions=new Map(packet.sourceTiles.map(s=>s.split('@')));
       for(const r of this.records.values())if(this.current(r))for(const s of r.packet.sourceTiles){
         const [tile,digest]=s.split('@');if(revisions.has(tile)&&revisions.get(tile)!==digest)throw new Error('ENV_SNAPSHOT_CONFLICT');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Box3, BoxGeometry, Color, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { Box3, BoxGeometry, Color, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Texture, Vector3 } from 'three';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { frameTransform } from '../../src/geo/floating-origin.ts';
@@ -19,22 +19,25 @@ test('streamed vegetation uploads real instance buffers in small batches without
   geometry.setDrawRange(6,12);
   scene.add(group);
   group.visible=false;
+  const map=new Texture();
   const meshes=Array.from({length:5},(_,i)=>{
     const mesh=new InstancedMesh(geometry,undefined,2);
+    mesh.material.map=map;
     mesh.setColorAt(0,new Color(i%2 ? 0xeeeeee : 0xffffff));
     group.add(mesh);
     return mesh;
   });
   let target=null, fail=false;
-  const batches=[];
+  const batches=[], texturing=[];
   const view=Object.assign(Object.create(TerrainView.prototype),{scene,renderer:{
     shadowMap:{autoUpdate:false,needsUpdate:true},
     getRenderTarget:()=>target,
     setRenderTarget:value=>{target=value;},
+    initTexture:texture=>texturing.push(texture),
     render(warmScene){
-      assert.equal(geometry.drawRange.count,0);
+      assert.equal(geometry.drawRange.count,12);
       assert.equal(this.shadowMap.needsUpdate,false);
-      assert.ok(warmScene.children.every(proxy=>proxy.isInstancedMesh&&proxy.geometry===geometry));
+      assert.ok(warmScene.children.every(proxy=>proxy.isInstancedMesh&&proxy.geometry===geometry&&!proxy.material.visible));
       const actual=warmScene.children.map(proxy=>meshes.findIndex(mesh=>
         mesh.instanceMatrix===proxy.instanceMatrix&&mesh.instanceColor===proxy.instanceColor));
       batches.push(actual);
@@ -45,8 +48,11 @@ test('streamed vegetation uploads real instance buffers in small batches without
   assert.equal(greenery.warmNext(handle),false);
   assert.equal(greenery.warmNext(handle),true);
   assert.deepEqual(batches,[[0,1,2],[3,4]]);
+  assert.deepEqual(texturing,[map]);
+  map.needsUpdate=true;
   fail=true;
   assert.throws(()=>view.warmMesh(meshes[0]),/test upload failure/);
+  assert.deepEqual(texturing,[map,map]);
   assert.deepEqual(geometry.drawRange,{start:6,count:12});
   assert.equal(view.warmScene.children.length,0);
   assert.equal(view.renderer.shadowMap.needsUpdate,true);
@@ -54,6 +60,7 @@ test('streamed vegetation uploads real instance buffers in small batches without
   assert.equal(group.visible,false);
   assert.deepEqual(group.children,meshes);
   view.warmTarget.dispose();
+  view.warmMaterial.dispose();
 });
 
 test('ground plant batches keep all roots within the fade through movement, reflections and a rebase',()=>{

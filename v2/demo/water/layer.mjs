@@ -62,9 +62,15 @@ export class WaterLayer {
     // eviction. Recheck on terrain membership changes, not on every frame.
     const revision=`${this.stream.epoch}/${this.stream.installed}/${this.stream.evicted}`;
     if(revision!==this.groundRevision){
-      this.groundRevision=revision;const reads=[...this.stream.loaded.values()].map(b=>elevationReads(b.evidence));
-      for(const [key,r] of this.records)try{assertWaterReadSets(r.packet.readSet,reads);}
-      catch{this.remove(key);this.fail(key,r.bundle,'WATER_SOURCE_REVISION_CONFLICT');}
+      this.groundRevision=revision;
+      // The hydro cohort already checked compatibility at terrain admission.
+      // Only water layered onto other terrain can have an independent revision.
+      const independent=[...this.records.values()].filter(r=>!r.bundle.hydro);
+      if(independent.length){
+        const reads=[...this.stream.loaded.values()].map(b=>elevationReads(b.evidence));
+        for(const r of independent)try{assertWaterReadSets(r.packet.readSet,reads);}
+        catch{this.remove(r.key);this.fail(r.key,r.bundle,'WATER_SOURCE_REVISION_CONFLICT');}
+      }
     }
     for(const [key,r] of this.records){
       if(!this.current(r)){this.remove(key);continue;}

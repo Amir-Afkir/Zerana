@@ -12,9 +12,9 @@ function fillSurface(ctx, surface, color) {
     ctx.moveTo(positions[a], positions[a + 2]);
     ctx.lineTo(positions[b], positions[b + 2]);
     ctx.lineTo(positions[c], positions[c + 2]);
-    ctx.closePath();
   }
   ctx.fillStyle = color;
+  // Filling implicitly closes each triangle's subpath.
   ctx.fill();
 }
 

@@ -213,9 +213,7 @@ export class TerrainView{
     const cell=this.findCell(id);if(!cell)throw new Error('MISSING_RENDER_CELL');
     return this.renderer.compileAsync(cell.mesh,this.camera,this.scene);
   }
-  /** A bounded one-cell offscreen draw uploads vertex buffers without revealing
-   * the new cell. WebGL commands remain non-preemptible, so callers measure this
-   * separately instead of claiming a hard millisecond guarantee. */
+  /** Upload a hidden cell's buffers after compiling its display shaders. */
   warmCell(id){
     const cell=this.findCell(id);if(!cell)throw new Error('MISSING_RENDER_CELL');
     this.warmMesh(cell.mesh);
@@ -228,51 +226,41 @@ export class TerrainView{
     if(!this.warmTarget){
       this.warmTarget=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false});
       this.warmScene=new THREE.Scene();
-      this.warmLights=this.scene.children.filter(object=>object.isLight).map(light=>[light,light.clone()]);
-      for(const [,copy] of this.warmLights)this.warmScene.add(copy);
-      this.warmCamera=new THREE.PerspectiveCamera(50,1,.01,50000);
+      this.warmCamera=new THREE.Camera();
+      this.warmMaterial=new THREE.MeshBasicMaterial({visible:false});
+      this.warmTextureVersions=new WeakMap();
     }
-    for(const [light,copy] of this.warmLights??[]){copy.castShadow=light.castShadow;copy.visible=light.visible;}
-    this.warmScene.fog=this.scene?.fog??null;
-    const geometry=sources[0].geometry;
-    if(!geometry.boundingSphere)geometry.computeBoundingSphere();
-    const sphere=geometry.boundingSphere,extent=Math.max(1,sphere.radius);
-    this.warmCamera.position.copy(sphere.center).add(new THREE.Vector3(0,extent*2,extent*2));
-    this.warmCamera.lookAt(sphere.center);
     const renderer=this.renderer,previous=renderer.getRenderTarget(),shadow=renderer.shadowMap;
     const autoUpdate=shadow?.autoUpdate,needsUpdate=shadow?.needsUpdate;
-    const ranges=new Map(), maps=new Set(), meshes=[];
+    const maps=new Set();
     try{
       for(const source of sources){
         const {geometry,material}=source;
-        const mesh=source.isInstancedMesh ? new THREE.InstancedMesh(geometry,material,0) :
-          source.isLineSegments ? new THREE.LineSegments(geometry,material) : new THREE.Mesh(geometry,material);
+        const mesh=source.isInstancedMesh ? new THREE.InstancedMesh(geometry,this.warmMaterial,0) :
+          source.isLineSegments ? new THREE.LineSegments(geometry,this.warmMaterial) : new THREE.Mesh(geometry,this.warmMaterial);
         if(source.isInstancedMesh){
-          // Use the real buffers so first visibility does not upload the instances.
           mesh.instanceMatrix=source.instanceMatrix;
           mesh.instanceColor=source.instanceColor;
           mesh.boundingSphere=source.boundingSphere;
         }
         mesh.frustumCulled=false;
-        mesh.receiveShadow=source.receiveShadow;
-        meshes.push(mesh);
+        // Three uploads visible objects before it checks material.visible.
+        // The invisible material keeps the object out of the draw list and
+        // avoids compiling an extra colour/tone-mapping variant for this target.
         this.warmScene.add(mesh);
-        for(const surface of Array.isArray(material)?material:[material])if(surface.map)maps.add(surface.map);
-        if(!ranges.has(geometry)){
-          const {start,count}=geometry.drawRange;
-          ranges.set(geometry,{start,count});
-          // Three uploads geometry and instance buffers before checking this draw range.
-          geometry.setDrawRange(start,0);
-        }
+        for(const surface of Array.isArray(material)?material:[material])
+          for(const map of [surface.map,surface.normalMap,surface.roughnessMap,surface.aoMap,surface.alphaMap])if(map)maps.add(map);
       }
-      for(const map of maps)renderer.initTexture(map);
+      for(const map of maps)if(this.warmTextureVersions.get(map)!==map.version){
+        renderer.initTexture(map);
+        this.warmTextureVersions.set(map,map.version);
+      }
       if(shadow){shadow.autoUpdate=false;shadow.needsUpdate=false;}
       renderer.setRenderTarget(this.warmTarget);renderer.render(this.warmScene,this.warmCamera);
     }finally{
-      for(const [geometry,{start,count}] of ranges)geometry.setDrawRange(start,count);
       if(shadow){shadow.autoUpdate=autoUpdate;shadow.needsUpdate=needsUpdate;}
       renderer.setRenderTarget(previous);
-      for(const mesh of meshes)mesh.removeFromParent();
+      this.warmScene.clear();
     }
   }
   /** Imagery changes the material only; terrain vertices/collision are untouched. */
@@ -499,6 +487,6 @@ export class TerrainView{
     if(this.disposed)return;this.disposed=true;cancelAnimationFrame(this.frame);
     this.observer.disconnect();this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost',this.contextLost);
-    this.clearPatch();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterRipples.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
+    this.clearPatch();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterRipples.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.warmMaterial?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
   }
 }

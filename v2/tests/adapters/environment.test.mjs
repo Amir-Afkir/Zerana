@@ -106,29 +106,30 @@ test('the sunlight shadow fades at its coverage edge while the flashlight keeps 
  assert.match(shader.fragmentShader,/return smoothstep\(/);
  material.dispose();
 });
-test('environment warm-up computes missing bounds and preserves line primitives',()=>{
+test('environment buffer upload keeps line primitives out of the shader and draw list',()=>{
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,10,2,0],3));
  const material=new THREE.LineBasicMaterial(),line=new THREE.LineSegments(geometry,material),parent=new THREE.Group();parent.add(line);
  line.receiveShadow=true;
  geometry.setDrawRange(1,1);
- const originalTarget={},warmTarget={},targetCalls=[];let draws=0;
+ const originalTarget={},targetCalls=[];let passes=0;
  const shadowMap={enabled:true,autoUpdate:true,needsUpdate:true};
  const scene=new THREE.Scene(),sun=new THREE.DirectionalLight();scene.fog=new THREE.Fog(0x0f0f0f,10,200);sun.castShadow=true;scene.add(sun);
- const lightCopy=sun.clone(),warmScene=new THREE.Scene();lightCopy.castShadow=false;warmScene.add(lightCopy);
- const view=Object.assign(Object.create(TerrainView.prototype),{scene,warmTarget,warmScene,warmLights:[[sun,lightCopy]],warmCamera:new THREE.PerspectiveCamera(),renderer:{
-  shadowMap,getRenderTarget:()=>originalTarget,setRenderTarget:t=>targetCalls.push(t),render:scene=>{
-   draws++;const mesh=scene.children[1];assert.equal(mesh.isLineSegments,true);assert.strictEqual(mesh.geometry,geometry);assert.strictEqual(mesh.material,material);
-   assert.deepEqual(geometry.drawRange,{start:1,count:0});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:false,needsUpdate:false});
-   assert.equal(mesh.receiveShadow,true);assert.equal(lightCopy.castShadow,true);assert.equal(scene.fog,view.scene.fog);
+ const view=Object.assign(Object.create(TerrainView.prototype),{scene,renderer:{
+  shadowMap,getRenderTarget:()=>originalTarget,setRenderTarget:t=>targetCalls.push(t),render:warmScene=>{
+   passes++;const [mesh]=warmScene.children;assert.equal(mesh.isLineSegments,true);assert.strictEqual(mesh.geometry,geometry);
+   assert.equal(mesh.visible,true);assert.equal(mesh.material.visible,false);assert.equal(mesh.frustumCulled,false);
+   assert.deepEqual(geometry.drawRange,{start:1,count:1});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:false,needsUpdate:false});
+   assert.deepEqual(warmScene.children,[mesh]);assert.equal(warmScene.fog,null);
   }
  }});
- assert.equal(geometry.boundingSphere,null);view.warmMesh(line);
- assert.ok(geometry.boundingSphere.radius>0);assert.equal(draws,1);assert.deepEqual(targetCalls,[warmTarget,originalTarget]);
+ view.warmMesh(line);
+ assert.equal(passes,1);assert.deepEqual(targetCalls,[view.warmTarget,originalTarget]);
  assert.deepEqual(geometry.drawRange,{start:1,count:1});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:true,needsUpdate:true});
- assert.deepEqual(warmScene.children,[lightCopy]);assert.strictEqual(line.parent,parent);
+ assert.deepEqual(view.warmScene.children,[]);assert.strictEqual(line.parent,parent);
  view.renderer.render=()=>{throw Error('draw failure');};assert.throws(()=>view.warmMesh(line),/draw failure/);
- assert.strictEqual(targetCalls.at(-1),originalTarget);assert.deepEqual(warmScene.children,[lightCopy]);
+ assert.strictEqual(targetCalls.at(-1),originalTarget);assert.deepEqual(view.warmScene.children,[]);
  assert.deepEqual(geometry.drawRange,{start:1,count:1});assert.deepEqual(shadowMap,{enabled:true,autoUpdate:true,needsUpdate:true});
+ view.warmTarget.dispose();view.warmMaterial.dispose();
  geometry.dispose();material.dispose();
 });
 

@@ -332,7 +332,6 @@ export class StreetGreeneryView {
     this.furniture = null;
     this.disposed = false;
     this.windTime = {value:0};
-    this.warmedModels = new WeakSet();
   }
 
   stage(cell, bundle, gardenPlants = [], building) {
@@ -543,18 +542,7 @@ export class StreetGreeneryView {
 
   warmNext(handle) {
     const end=Math.min(handle.meshes.length,handle.uploadCursor+MAX_MESHES_PER_UPLOAD);
-    const batch=handle.meshes.slice(handle.uploadCursor,end);
-    for (const mesh of batch) {
-      const kind = mesh.userData.streetModel;
-      if (kind?.endsWith('-mesh') && !this.warmedModels.has(mesh.geometry)) {
-        const { renderer } = this.view;
-        for (const surface of [mesh.material].flat()) {
-          for (const map of [surface.normalMap, surface.roughnessMap, surface.aoMap]) if (map) renderer.initTexture(map);
-        }
-        this.warmedModels.add(mesh.geometry);
-      }
-    }
-    this.view.warmMeshes(batch);
+    this.view.warmMeshes(handle.meshes.slice(handle.uploadCursor,end));
     handle.uploadCursor=end;
     return end===handle.meshes.length;
   }

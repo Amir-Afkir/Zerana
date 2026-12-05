@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { canonicalizeEnvironmentTile, pointInRing } from '../../src/generation/environment/kernel.ts';
 import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
 import { WaterSource } from '../../demo/water/source.mjs';
+import { WaterLayer } from '../../demo/water/layer.mjs';
 import { prepareHydroWaterGeometries, prepareWaterGeometry } from '../../demo/water/prepare.mjs';
 import { applyCombleuxWater } from '../../demo/hydro/combleux-water-survey.mjs';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
@@ -33,6 +34,25 @@ const sig=()=>new AbortController().signal;
 function input(extra={}){return {tiles:context(),terrain,source:'mapbox',profile:'flat',token:'pk.fixture',signal:sig(),...extra};}
 const heights={id:'fixture/dem',verticalReference:'UNRESOLVED_DATUM_PREVIEW',provenance:'estimated',heightAt:()=>11};
 const preview={...terrain,verticalReference:'UNRESOLVED_DATUM_PREVIEW',altitudeAuthority:'preview-only',sourceId:'mapbox.terrain-rgb/fixture/unresolved-preview-v1'};
+
+test('new terrain revisions still reject conflicting independently streamed water',()=>{
+ const terrainRead={layer:'elevation',tile:'15/16384/16384',sha256:'a'.repeat(64)};
+ const integrated={hydro:{readSet:[terrainRead]},evidence:[terrainRead],packet:{id:{}}};
+ const independent={evidence:[terrainRead],packet:{id:{}}};
+ const loaded=new Map([['integrated',integrated],['independent',independent]]);
+ const cell={root:{visible:true}};
+ const records=new Map([
+  ['integrated',{key:'integrated',bundle:integrated,cell,bytes:4,packet:{readSet:[terrainRead]}}],
+  ['independent',{key:'independent',bundle:independent,cell,bytes:4,packet:{readSet:[{...terrainRead,sha256:'b'.repeat(64)}]}}],
+ ]);
+ const layer=Object.assign(Object.create(WaterLayer.prototype),{stream:{loaded,installed:2,epoch:1,evicted:0},
+  view:{findCell:()=>cell},records,failures:new Map(),groundRevision:'',bytes:8,evicted:0,nextReport:Infinity});
+ layer.update(Infinity,false);
+ assert.ok(layer.records.has('integrated'));
+ assert.equal(layer.records.has('independent'),false);
+ assert.equal(layer.failures.get('independent'),independent);
+ assert.equal(layer.error,'WATER_SOURCE_REVISION_CONFLICT');
+});
 
 test('the surveyed canal keeps the lock bank dry and meets the same open channel on either tile',async()=>{
  const y=22808,west=33129,east=33130;

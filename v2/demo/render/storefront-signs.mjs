@@ -5,6 +5,7 @@ export const STOREFRONT_SLOT = 64;
 export const STOREFRONT_ASPECT = 5.3;
 const CELL_WIDTH = 192, CELL_HEIGHT = 36, COLUMNS = 8;
 const ROWS = Math.ceil(storefrontCategories.length * storefrontLocales.length / COLUMNS);
+const ATLAS_WIDTH=COLUMNS*CELL_WIDTH, ATLAS_HEIGHT=ROWS*CELL_HEIGHT;
 const LETTERING = {
   fr:['BOUTIQUE','RESTAURANT','CAFÉ','BOULANGERIE','ÉPICERIE','PRÊT-À-PORTER','LIBRAIRIE','FLEURISTE','COIFFURE'],
   en:['SHOP','RESTAURANT','CAFÉ','BAKERY','GROCERY','CLOTHING','BOOKSHOP','FLORIST','HAIR SALON'],
@@ -33,10 +34,9 @@ const MARKS = [
   [[[5,4],[29,4],[31,8],[29,12],[5,12],[5,4]],[[8,12],[8,21]],[[13,12],[13,21]],[[18,12],[18,21]],[[23,12],[23,21]],[[28,12],[28,21]]],
 ];
 
-export function createStorefrontAtlas() {
-  const canvas = document.createElement('canvas');
-  canvas.width = COLUMNS * CELL_WIDTH;
-  canvas.height = ROWS * CELL_HEIGHT;
+export function drawStorefrontMask(canvas) {
+  canvas.width = ATLAS_WIDTH;
+  canvas.height = ATLAS_HEIGHT;
   const ctx = canvas.getContext('2d', { willReadFrequently:true });
   if (!ctx) return null;
   ctx.fillStyle = ctx.strokeStyle = '#fff';
@@ -65,7 +65,12 @@ export function createStorefrontAtlas() {
   const image = ctx.getImageData(0,0,canvas.width,canvas.height).data;
   const mask = new Uint8Array(canvas.width*canvas.height);
   for(let i=0;i<mask.length;i++)mask[i]=image[i*4+3];
-  const texture=new THREE.DataTexture(mask,canvas.width,canvas.height,THREE.RedFormat);
+  return mask;
+}
+
+export function storefrontTexture(mask) {
+  if(!(mask instanceof Uint8Array)||mask.length!==ATLAS_WIDTH*ATLAS_HEIGHT)return null;
+  const texture=new THREE.DataTexture(mask,ATLAS_WIDTH,ATLAS_HEIGHT,THREE.RedFormat);
   texture.name='procedural-storefront-lettering';
   texture.minFilter=THREE.LinearMipmapLinearFilter;
   texture.magFilter=THREE.LinearFilter;
