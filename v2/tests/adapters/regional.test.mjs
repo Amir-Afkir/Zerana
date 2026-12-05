@@ -8,7 +8,7 @@ import {RegionalSource} from '../../demo/regional/regional-source.mjs';
 import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembly.mjs';
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {prepareRegionalData} from '../../scripts/regional-data.mjs';
-import {preparePlaceArc, placeArcDatum} from '../../demo/regional/place-arc.mjs';
+import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints} from '../../demo/regional/place-arc.mjs';
 import placeArc from '../../demo/regional/catalog/orleans-place-arc.json' with {type:'json'};
 import {geodeticDegrees} from '../../src/geo/geodetic.ts';
 import {geodeticToEcef} from '../../src/geo/ecef.ts';
@@ -58,6 +58,10 @@ test('Place d’Arc connects the hall, gallery, streets and transit levels acros
   const addresses=routes.flat().map(p=>scheme.getCellAt(geodeticDegrees(...p,0),level));
   const min=axis=>Math.min(...addresses.map(id=>id[axis])),max=axis=>Math.max(...addresses.map(id=>id[axis]));
   const elevation={...syntheticElevation('flat'),id:'fixture/orleans-station-lidar/v1',surveyDatumOffsetMeters:datum};
+  const otherAnnex={featureId:'118763251'};
+  assert.deepEqual(placeArcBuildingFootprints([
+    {featureId:String(placeArc.sources.passageWing)},otherAnnex,
+  ],elevation,datum),[otherAnnex]);
   const sampler=new TerrainSampler(elevation),graph=buildRoadGraph([]),packets=[],walkable=new Map();
   for(let y=min('y');y<=max('y');y++)for(let x=min('x');x<=max('x');x++){
     const id=cellId(level,x,y),terrain=buildTerrainCell(id,sampler,16);

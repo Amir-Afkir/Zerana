@@ -35,10 +35,11 @@ const offset=(p,n,d)=>[p[0]+n[0]*d,p[1]+n[1]*d];
 export const PLACE_ARC_REVISION=survey.revision;
 export const PLACE_ARC_HALL_FLOOR=survey.stationFloor;
 const mallId=String(survey.sources.mall);
+const passageWingId=String(survey.sources.passageWing);
 
 export function placeArcBuildingFootprints(footprints,source,datum){
   return footprints.flatMap(footprint=>{
-    if(footprint.featureId===mallId)return [];
+    if(footprint.featureId===mallId||footprint.featureId===passageWingId)return [];
     if(footprint.parentFeatureId!==mallId)return [footprint];
     if(footprint.heightMeters===null)return [];
     const [x,z,e,s]=areaBounds(footprint.outer.map(local));
@@ -269,6 +270,15 @@ function compileLowerStation(mesh){
   };
   const cuts=[-1,0,breakpoint/axis.distance,1,2];
   corridor(mesh,lower.copernic,4.7,hallFloor);
+  const [approach,,,exit]=heightStations(lower.copernic);
+  const wing=lower.passageWing.map(point);
+  const passage=closeRing(rectangle(approach.at,exit.at,4.85));
+  // The mapped annex contains an open passage at ground level.
+  mesh.plane([wing],120.2,roof);
+  mesh.plane([wing],119.88,ceiling,true,false);
+  walls(mesh,[wing],119.88,120.2,shell);
+  for(const part of polygonClipping.difference([closeRing(wing)],[passage]))
+    walls(mesh,part.map(ring=>ring.slice(0,-1)),115.3,119.88,shell);
   compileBusStation(mesh,lower);
   ribbon(mesh,lower.tramAccess,2.38,hallFloor);
   ribbon(mesh,lower.coveredBusway,4.6,lane);
