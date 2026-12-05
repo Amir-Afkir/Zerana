@@ -19,7 +19,7 @@ import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, H
   buildingBytes, buildingSeed, isHighRise } from './model.js';
 import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle, StorefrontLocale } from './model.js';
-import { compactRoofAxis, pitchedRoofFrame } from './roof.js';
+import { compactRoofAxis, pitchedRoofFrame, surveyedRoofRelief } from './roof.js';
 import { ENTRY_RISER_METERS, FINISHED_FLOOR_OFFSET, minimumFacadeHeight, PUBLIC_USES } from './storeys.js';
 
 export { syntheticBuildingFootprints } from './synthetic.js';
@@ -813,14 +813,16 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const roofLift=originalRoof.roofAuthority==='surveyed'&&originalRoof.height+originalRoof.roofHeight>=MIN_OCCUPIED_EAVE_METERS+.12
     ? Math.max(0,MIN_OCCUPIED_EAVE_METERS-originalRoof.height) : 0;
   const baselineRoof=roofLift ? {...originalRoof,height:MIN_OCCUPIED_EAVE_METERS,roofHeight:originalRoof.roofHeight-roofLift} : originalRoof;
-  const buildingRoof=districtRoof(footprint,local,profile,seed,floors,baselineRoof);
+  const districtShape=districtRoof(footprint,local,profile,seed,floors,baselineRoof);
+  const measured=surveyedRoofRelief(footprint,local[0]!,districtShape.height);
+  const buildingRoof=measured ? {...districtShape,...measured,roofStyle:'compound' as const,roofAuthority:'surveyed' as const} : districtShape;
   const section=buildingRoof.roofStyle==='gable'&&buildingRoof.roofAuthority==='surveyed'?footprint.roofSection:undefined;
   const roofSection=section&&roofLift
     ? [section[0],Math.max(0,section[1]*originalRoof.roofHeight-roofLift)/buildingRoof.roofHeight] as const : section;
   const use=footprint.use??footprint.kind;
   const typology=footprint.typology??(use==='residential'?(floors>=3?'apartment':'house'):'unknown');
   const groundFloorUse=groundUse(footprint,use,typology);
-  const limewash=buildingRoof!==baselineRoof && profile==='masonry' && footprint.kind==='residential' && (seed>>>6)%5<2;
+  const limewash=districtShape!==baselineRoof && profile==='masonry' && footprint.kind==='residential' && (seed>>>6)%5<2;
   const {wallStructure,constructionYear}=footprint;
   const neighborhood=windowlessShaft?undefined:footprint.neighborhood;
   const traditional=constructionYear===undefined||constructionYear<1948;
@@ -839,7 +841,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
   const workRoof=neighborhood==='industrial'&&contextualFinish==='metal'&&['flat','shed','gable'].includes(buildingRoof.roofStyle);
   const roofMaterial=footprint.roofMaterial??(workRoof?'metal':buildingRoof.roofStyle==='flat'||buildingRoof.roofStyle==='terrace'?'gravel':
-    buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||buildingRoof!==baselineRoof&&(seed>>>11)%5===0?'slate':
+    buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||districtShape!==baselineRoof&&(seed>>>11)%5===0?'slate':
       profile==='japanese'&&seed%3===0?'metal':'tile');
   const wallColors=footprint.wallMaterial||regionalFinish||contextualFinish||windowlessShaft ? wallsByMaterial[wallMaterial]??colors.walls :
     limewash ? palette.loire.walls : colors.walls;

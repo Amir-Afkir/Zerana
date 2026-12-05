@@ -82,6 +82,14 @@ La composition des entrées au niveau de la rue est indépendante de la grille d
 
 Les quatre parcours appariés à Manhattan et Tokyo affichent 25 cellules et un temps de trame au 95e centile de 33,4 ms dans les deux versions de l’essai. Un ralentissement ponctuel dans la première capture autour du Chrysler Building ne s’est pas reproduit lors du même parcours instrumenté.
 
+## Toits composés mesurés
+
+Le levé IGN autour de la boulangerie de Semoy regroupe environ 879 m² dans un contour, qui enveloppe plusieurs volumes Mapbox. Les hauteurs LiDAR classées bâtiment varient de près de 7 m entre les parties basses et hautes à l’intérieur de l’empreinte de la boulangerie. Un toit à deux versants ajusté à l’ensemble ne rendait pas compte de ces écarts.
+
+Les catalogues de Semoy et Combleux conservent désormais les hauteurs classées bâtiment sur les contours pour lesquels le moteur d’ajustement n’a pas trouvé de toit simple. Une seule grille de relevé peut renseigner plusieurs emprises lorsque le recouvrement est suffisant et que le rattachement est clair. Les hauteurs produisent un toit découpé sur les murs extérieurs et les cours réels. Le volume mesuré est ajouté au-dessus des façades jouables existantes. Les parties basses qui nécessiteraient de retirer un niveau occupé sont représentées au niveau du haut de façade. Cette limite préserve les accès et les étages sauvegardés et laisse une différence visible avec certains volumes réels.
+
+Les deux distances de rendu réutilisent la même grille de forme. Le raccord redescend vers un égout court au bord de chaque emprise pour contenir les hauts pans de mur issus d’un relevé partagé avec un volume voisin. Les surfaces planes contiguës sont regroupées. Le décor distant réserve ses sommets pour les façades et les toits simples avant de reprendre les détails du toit composé. Les grilles restent dans le catalogue régional existant et leur taille est comptée dans les budgets des tuiles et des bâtiments.
+
 ## Temps de génération des bâtiments proches
 
 Le générateur limite la recherche de voisins à la portée maximale d’un bâtiment dont le centre appartient à la cellule, augmentée du dégagement nécessaire à ses entrées. Cette marge conserve les murs mitoyens et les approches qui traversent plusieurs cellules. Les bâtiments suspendus sautent la recherche au sol. Le coût mémoire des bâtiments retenus est cumulé à mesure que le paquet est rempli.

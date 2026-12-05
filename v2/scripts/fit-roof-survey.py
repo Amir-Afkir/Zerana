@@ -4,6 +4,7 @@ Usage: python fit-roof-survey.py buildings.json surface.tif terrain.tif output.j
 Requires numpy, rasterio, pyproj and shapely. Input outlines are GeoJSON CRS84.
 """
 import argparse
+import base64
 from contextlib import ExitStack
 import json
 import math
@@ -104,12 +105,12 @@ def roof_fit(polygon, terrain, coords, heights, to_lon_lat, asymmetric_gables=Fa
     return (kind, eave - datum, rise, round(bearing, 1) % 360, section)
 
 
-def observed_roof(planar, surface, terrain, to_lon_lat, classes=None, asymmetric_gables=False):
+def roof_pixels(planar, surface, terrain, classes):
     if not box(*surface.bounds).covers(planar):
-        return None, None
+        return None
     window = from_bounds(*planar.bounds, transform=surface.transform).round_offsets().round_lengths()
     if window.width < 5 or window.height < 5:
-        return None, None
+        return None
     top = surface.read(1, window=window)
     ground = terrain.read(1, window=window)
     transform_at = surface.window_transform(window)
@@ -118,19 +119,41 @@ def observed_roof(planar, surface, terrain, to_lon_lat, classes=None, asymmetric
     inside = contains_xy(planar.buffer(-.53), xx, yy)
     valid = inside & np.isfinite(top) & np.isfinite(ground) & (top > 0) & (ground > 0)
     if valid.sum() < 24 or valid.sum() < .9 * inside.sum() or np.quantile(top[valid]-ground[valid], .15) < 1.4:
-        return None, None
+        return None
     if classes is not None:
         # The LiDAR surface also contains foliage and bridge decks. Fit only
         # pixels from the IGN class-6 building swatch.
         labels = classes.read((1,2,3,4), window=window)
         valid &= np.all(labels == np.array([180,20,20,255])[:,None,None], axis=0)
         if valid.sum() < 24 or valid.sum() < .54 * inside.sum():
-            return None, None
-    measured = np.quantile(top[valid],.93)-np.quantile(ground[valid],.12)
-    return roof_fit(planar, ground[valid], np.column_stack((xx[valid],yy[valid])), top[valid], to_lon_lat, asymmetric_gables), measured
+            return None
+    return (xx[valid], yy[valid], top[valid], ground[valid])
 
 
-def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=None, total_heights=False, asymmetric_gables=False):
+def compound_roof(pixels, to_lon_lat):
+    x, y, tops, ground = pixels
+    heights = tops-ground
+    low, high = np.quantile(heights, [.12,.94])
+    width, length = np.ptp(x), np.ptp(y)
+    if len(heights)<125 or min(width,length)<5.5 or max(width,length)>104 or high>23 or high-low<1.6:
+        return None
+    lon, lat = to_lon_lat(x,y)
+    west,east = math.floor(lon.min()*1e7),math.ceil(lon.max()*1e7)
+    south,north = math.floor(lat.min()*1e7),math.ceil(lat.max()*1e7)
+    columns, rows = (min(48,math.ceil(span/1.35)+1) for span in (width,length))
+    bins = [[] for _ in range(columns*rows)]
+    for column,row,height in zip(np.rint((lon*1e7-west)/(east-west)*(columns-1)).astype(int),
+                                 np.rint((north-lat*1e7)/(north-south)*(rows-1)).astype(int),heights):
+        if 1.7<=height<=25:
+            bins[column+row*columns].append(height)
+    values = bytes(round(float(np.median(samples))*10) if len(samples)>=2 else 0 for samples in bins)
+    if sum(value>0 for value in values)<40:
+        return None
+    return [[west,north,east,south],columns,rows,base64.b64encode(values).decode('ascii')]
+
+
+def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=None, total_heights=False,
+                 asymmetric_gables=False, compound_classes=None):
     # Only a single supported material can serve as a structural hint. The
     # digits in dmatgm describe two components without identifying the finish.
     forms = {'1': 'stone', '2': 'stone', '3': 'concrete', '4': 'brick', '5': 'concrete', '6': 'wood'}
@@ -149,7 +172,16 @@ def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=Non
             prepared = planar.simplify(.23, preserve_topology=True)
             if len(prepared.exterior.coords) > 40 or len(prepared.interiors) > 3:
                 continue
-            roof, measured = observed_roof(planar, surface, terrain, to_lon_lat, classes, asymmetric_gables)
+            pixels = roof_pixels(planar, surface, terrain, classes)
+            roof = measured = relief = None
+            if pixels is not None:
+                x,y,tops,ground = pixels
+                measured = np.quantile(tops,.93)-np.quantile(ground,.12)
+                roof = roof_fit(planar,ground,np.column_stack((x,y)),tops,to_lon_lat,asymmetric_gables)
+            if roof is None and compound_classes is not None:
+                classified = pixels if compound_classes is classes else roof_pixels(planar,surface,terrain,compound_classes)
+                if classified is not None:
+                    relief = compound_roof(classified,to_lon_lat)
             roof_material = properties.get('materiaux_de_la_toiture') or None
             height = None
             lidar_height = classes is not None and measured is not None and 1.8<=measured<=90
@@ -160,7 +192,7 @@ def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=Non
                     measured = higher-lower
                 if measured is not None and 1.8<=measured<=90:
                     height = round(float(measured),2)
-            if roof is None and not (structure or year or height or total_heights and roof_material):
+            if roof is None and not (structure or year or height or total_heights and roof_material or relief):
                 continue
             kind, eave, rise, bearing, section = roof if roof else (None, None, None, None, None)
             rings = []
@@ -171,7 +203,9 @@ def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=Non
             row = [identifier, rings, kind, round(float(eave),2) if roof else None,
                    round(float(rise),2) if roof else None, bearing, properties.get('nombre_d_etages'),
                    roof_material if roof or total_heights else None, structure, year]
-            if section is not None:
+            if relief is not None:
+                yield [*row,height,1,None,relief]
+            elif section is not None:
                 yield [*row,height,int(lidar_height),section]
             else:
                 yield [*row,height,int(lidar_height)] if height is not None else row
@@ -184,6 +218,7 @@ def main():
     parser.add_argument('--classes',type=Path,help='LiDAR classification RGBA GeoTIFF on the same grid')
     parser.add_argument('--total-heights',action='store_true',help='Keep supported total heights when a roof form cannot be fitted')
     parser.add_argument('--asymmetric-gables',action='store_true',help='Fit off-centre ridges and independently observed eaves')
+    parser.add_argument('--compound-classes',type=Path,help='LiDAR classification RGBA GeoTIFF for roofs without a single profile')
     args = parser.parse_args()
     features = json.loads(args.buildings.read_text())['features']
     to_lambert = Transformer.from_crs('EPSG:4326','EPSG:2154',always_xy=True).transform
@@ -192,14 +227,18 @@ def main():
         surface = stack.enter_context(rasterio.open(args.surface))
         terrain = stack.enter_context(rasterio.open(args.terrain))
         classes = stack.enter_context(rasterio.open(args.classes)) if args.classes else None
+        compound_classes = classes if args.compound_classes==args.classes else (
+            stack.enter_context(rasterio.open(args.compound_classes)) if args.compound_classes else None)
         grid = (surface.crs,surface.transform,surface.shape)
-        if any((raster.crs,raster.transform,raster.shape) != grid for raster in [terrain,classes] if raster):
+        if any((raster.crs,raster.transform,raster.shape) != grid for raster in [terrain,classes,compound_classes] if raster):
             raise ValueError('LiDAR rasters must share the same Lambert-93 grid')
-        roofs = list(observations(features, surface, terrain, to_lambert, to_lon_lat, classes, args.total_heights, args.asymmetric_gables))
+        roofs = list(observations(features, surface, terrain, to_lambert, to_lon_lat, classes,args.total_heights,
+                                  args.asymmetric_gables,compound_classes))
     args.out.write_text(json.dumps(roofs,ensure_ascii=False,separators=(',',':'))+'\n')
     print(len(roofs), dict(Counter(roof[2] for roof in roofs)), 'walls', sum(bool(row[8]) for row in roofs),
           'dates', sum(bool(row[9]) for row in roofs), 'total heights',sum(len(row)>=12 and row[10] is not None for row in roofs),
-          'asymmetric roofs',sum(len(row)==13 for row in roofs))
+          'asymmetric roofs',sum(len(row)>=13 and row[12] is not None for row in roofs),
+          'compound roofs',sum(len(row)==14 for row in roofs))
 
 
 if __name__ == '__main__':

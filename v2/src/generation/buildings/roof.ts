@@ -1,4 +1,5 @@
-import type { BuildingVertex, RoofOrientation } from './model.js';
+import { MAX_ROOF_GRID_SIDE } from './model.js';
+import type { BuildingFootprint, BuildingPoint, BuildingVertex, RoofHeightGrid, RoofOrientation, SurveyRoofHeightGrid } from './model.js';
 
 export interface PitchedRoofFrame {
   readonly points: readonly [BuildingVertex, BuildingVertex, BuildingVertex, BuildingVertex];
@@ -78,4 +79,63 @@ export function compactRoofAxis(ring: readonly BuildingVertex[], orientation?: R
   const span=across ? best.length : best.span;
   const direction=(Math.atan2(-z,-x)*180/Math.PI+360)%360;
   return {direction,span};
+}
+
+function roofHeightAt(grid: SurveyRoofHeightGrid, u: number, v: number): number {
+  const [west,north,east,south]=grid.bounds;
+  const x=(u-west)/(east-west)*(grid.columns-1), z=(v-north)/(south-north)*(grid.rows-1);
+  const col=Math.round(x), row=Math.round(z);
+  let total=0, weight=0;
+  for(let j=Math.max(0,row-1);j<=Math.min(grid.rows-1,row+1);j++){
+    for(let i=Math.max(0,col-1);i<=Math.min(grid.columns-1,col+1);i++){
+      const height=grid.heights[j*grid.columns+i]!;
+      if(!height)continue;
+      const factor=Math.max(0,1.8-Math.hypot(i-x,j-z))**3;
+      total+=height*factor;
+      weight+=factor;
+    }
+  }
+  return weight>.02 ? total/weight/10 : 0;
+}
+
+function contains([x,z]:BuildingPoint, ring:readonly BuildingPoint[]): boolean {
+  let inside=false;
+  for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+    const [a,b]=ring[i]!,[c,d]=ring[j]!;
+    if((b>z)!==(d>z) && x<(c-a)*(z-b)/(d-b)+a)inside=!inside;
+  }
+  return inside;
+}
+
+/** Use class-filtered heights only where they cover the mapped building. The
+ * roof starts above the occupied facade, so the existing floors still fit. */
+export function surveyedRoofRelief(footprint:BuildingFootprint, outer:readonly BuildingVertex[], eave:number):
+  { roofHeight:number; roofRelief:RoofHeightGrid } | null {
+  const grid=footprint.surveyedRoofHeights;
+  if(!grid||footprint.roofHint||footprint.minHeightMeters!==undefined||eave>22)return null;
+  const xs=footprint.outer.map(p=>p[0]), zs=footprint.outer.map(p=>p[1]);
+  const west=Math.min(...xs),north=Math.min(...zs),east=Math.max(...xs),south=Math.max(...zs);
+  const localX=outer.map(p=>p[0]),localZ=outer.map(p=>p[2]);
+  const width=Math.max(...localX)-Math.min(...localX), depth=Math.max(...localZ)-Math.min(...localZ);
+  if(Math.min(width,depth)<3.5||Math.max(width,depth)>100)return null;
+  const columns=Math.min(MAX_ROOF_GRID_SIDE,Math.max(3,Math.ceil(width/2.1)+1));
+  const rows=Math.min(MAX_ROOF_GRID_SIDE,Math.max(3,Math.ceil(depth/2.1)+1));
+  const heights=new Uint8Array(columns*rows);
+  let samples=0, observed=0, high=0, raised=0;
+  for(let row=0;row<rows;row++)for(let col=0;col<columns;col++){
+    const u=west+(east-west)*col/(columns-1),v=north+(south-north)*row/(rows-1);
+    const inside=contains([u,v],footprint.outer)&&!footprint.holes.some(ring=>contains([u,v],ring));
+    const actual=roofHeightAt(grid,u,v);
+    const rise=Math.round(Math.max(0,Math.min(5.5,actual-eave))*10);
+    heights[row*columns+col]=rise;
+    if(inside){
+      samples++;
+      observed+=Number(actual>0);
+      raised+=Number(rise>=6);
+      high=Math.max(high,rise);
+    }
+  }
+  if(samples<5||observed<.80*samples||raised<Math.max(2,.13*samples)||high<10)return null;
+  for(let i=0;i<heights.length;i++)heights[i]=Math.min(high,heights[i]!);
+  return {roofHeight:high/10,roofRelief:{columns,rows,heights}};
 }

@@ -22,7 +22,7 @@ const withoutTraffic=t=>({...t,controls:[],trafficBytes:0,roadDecodedBytes:t.roa
 const withoutStreetGround=t=>({...withoutParkingPaint(t),streetGround:[],streetGroundBytes:0,
   decodedBytes:t.decodedBytes-(t.streetGroundBytes||0)-(t.parkingRowsBytes||0)});
 const withoutBuildings=t=>({...withoutStreetGround(t),buildings:[],buildingBytes:0,roofSurveyRevision:undefined,
-  roofSurveyMatches:0,facadeSurveyMatches:0,heightSurveyMatches:0,roofMaterialMatches:0,
+  roofSurveyMatches:0,facadeSurveyMatches:0,heightSurveyMatches:0,roofMaterialMatches:0,compoundRoofMatches:0,
   decodedBytes:t.decodedBytes-(t.buildingBytes||0)-(t.streetGroundBytes||0)-(t.parkingRowsBytes||0)});
 const withoutEnvironment=t=>({...withoutBuildings(t),environment:null,environmentError:'ENV_BATCH_BUDGET',
   crossings:[],dressingFeatures:[],structureBytes:0,decodedBytes:t.roadDecodedBytes??t.decodedBytes});

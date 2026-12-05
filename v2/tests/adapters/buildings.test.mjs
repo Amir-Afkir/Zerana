@@ -351,6 +351,42 @@ test('survey roofs retain the mapped identity and reject competing footprint mat
   assert.equal(applyRoofSurvey({buildings:[{...mapped,roofHint:'flat'}]},survey).buildings[0].roofHint,'flat');
 });
 
+test('classified compound roof heights can refine two mapped shells inside one survey outline',()=>{
+  const outline=(west,east)=>[[west,47932000],[east,47932000],[east,47932180],[west,47932180]];
+  const ring=outline(1949000,1949440);
+  const heights=Uint8Array.from({length:48},(_,i)=>[72,84,93,76,71,91,85,72][i%8]);
+  const row=['joined-survey',[ring],null,null,null,null,null,null,null,null,null,1,null,
+    [[19490000,479321800,19494400,479320000],8,6,Buffer.from(heights).toString('base64')]];
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.9492,47.93209,0),19);
+  const source=syntheticElevation('flat');
+  const terrain=buildTerrainCell(address,new TerrainSampler(source),16);
+  const shells=[[1949020,1949220],[1949230,1949430]].map(([west,east],i)=>({id:`shell-${i}`,sourceKey:'fixture',
+    outer:outline(west,east).map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])),holes:[],kind:'residential',
+    heightMeters:6.7,levels:2}));
+  const fixture={buildings:shells,buildingBytes:900,decodedBytes:4500};
+  const survey=compileRoofSurvey([row]);
+  const result=applyRoofSurvey(fixture,survey,'survey-v2');
+  assert.equal(result.compoundRoofMatches,2);
+  assert.equal(result.roofSurveyRevision,'survey-v2');
+  assert.strictEqual(result.buildings[0].surveyedRoofHeights,result.buildings[1].surveyedRoofHeights);
+  assert.equal(result.buildingBytes,900+128+48+2*16);
+  assert.equal(result.decodedBytes,4500+128+48+2*16);
+  assert.equal(applyRoofSurvey(fixture,compileRoofSurvey([row,['competing',...row.slice(1)]])).compoundRoofMatches,0);
+  assert.equal(applyRoofSurvey({buildings:[{...shells[0],roofHint:'flat'}]},survey).compoundRoofMatches,0);
+  const plain=buildBuildingPacket(terrain,shells,source);
+  const enriched=buildBuildingPacket(terrain,result.buildings,source);
+  validateBuildingPacket(enriched,terrain);
+  assert.ok(enriched.buildings.length);
+  for(const building of enriched.buildings){
+    const previous=plain.buildings.find(b=>b.id===building.id);
+    assert.equal(building.roofStyle,'compound');
+    assert.ok(building.roofHeight>1);
+    assert.equal(building.height,previous.height);
+    assert.equal(building.floors,previous.floors);
+    assert.equal(building.entryEdge,previous.entryEdge);
+  }
+});
+
 test('facade-only matches preserve massing and explicit finishes',()=>{
   const ring=[[1949000,47932000],[1949190,47932000],[1949190,47932100],[1949000,47932100]];
   const outline=ring.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6]));
@@ -423,7 +459,7 @@ test('Combleux streams one retried roof survey and keeps the measured asymmetric
   ]);
   assert.equal(fetch.mock.callCount(),2);
   assert.equal(west.revision,east.revision);
-  assert.equal(west.revision,'ign-combleux-roofs-v1');
+  assert.equal(west.revision,'ign-combleux-roofs-v2');
   const fitted=west.observations.find(row=>row.id==='BATIMENT0000000208781980');
   assert.equal(fitted.roofHint,'gable');
   assert.ok(fitted.roofSection[0]>.7&&fitted.roofSection[1]>.6);
@@ -467,6 +503,25 @@ test('fitted roof panels cover a notched outline and leave its courtyard open',(
     assert.ok(result.surface.every(panel=>panel.every(point=>point[1]>=5)));
     assert.ok(result.walls.length>0);
   }
+});
+
+test('compound roof panels follow the entire outline and close their raised edges',()=>{
+  const outer=[[0,0,0],[9,0,0],[9,0,3.8],[8,0,3.8],[8,0,6],[0,0,6]];
+  const holes=[[[2,0,1.3],[2,0,2.1],[4,0,2.1],[4,0,1.3]]];
+  const heights=new Uint8Array([0,5,14,30,0,16,27,42,0,0,4,10,0,0,0,0]);
+  const roof=fittedRoofFaces({outer,holes,roofRelief:{columns:4,rows:4,heights}},5);
+  const area=points=>Math.abs(points.reduce((sum,[x,,z],i)=>{
+    const [u,,v]=points[(i+1)%points.length];
+    return sum+x*v-z*u;
+  },0))*.5;
+  assert.ok(Math.abs(roof.surface.reduce((sum,panel)=>sum+area(panel),0)-(area(outer)-area(holes[0])))<1e-6);
+  const points=roof.surface.flat();
+  assert.ok(points.some(([x,y,z])=>Math.hypot(x-6,y-7.7,z-2)<1e-6));
+  assert.ok(points.every(([,y])=>y>=5-1e-8));
+  const onPanel=([x,y,z])=>points.some(([u,v,w])=>Math.hypot(u-x,v-y,w-z)<1e-6);
+  assert.ok(roof.walls.length>8);
+  assert.ok(roof.walls.flat().every(([,y])=>y<=5.6+1e-6));
+  assert.ok(roof.walls.flat().filter(([,y])=>y>5+1e-6).every(onPanel));
 });
 
 test('buffered geometry is held by its source-core owner and retains a rotated ring key',()=>{

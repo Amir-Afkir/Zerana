@@ -60,6 +60,19 @@ interface RoofAxis {
   readonly roofSection?: readonly [ridge: number, farEave: number];
 }
 
+export interface RoofHeightGrid {
+  readonly columns: number;
+  readonly rows: number;
+  /** Decimetres, in rows from north to south. */
+  readonly heights: Uint8Array;
+}
+
+export interface SurveyRoofHeightGrid extends RoofHeightGrid {
+  readonly bounds: readonly [west: number, north: number, east: number, south: number];
+}
+
+export const MAX_ROOF_GRID_SIDE = 9;
+
 export interface MappedEntrancePoint {
   readonly id: string;
   readonly kind: 'main' | 'yes' | 'home';
@@ -97,6 +110,7 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly roofHint?: RoofStyle;
   readonly roofHeightMeters?: number;
   readonly roofSurveyed?: true;
+  readonly surveyedRoofHeights?: SurveyRoofHeightGrid;
   readonly entryEdge?: number;
   readonly mappedEntrances?: readonly MappedEntrancePoint[];
 }
@@ -118,7 +132,8 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly kind: BuildingKind;
   readonly profile: BuildingProfile;
   readonly neighborhood?: BuildingNeighborhood;
-  readonly roofStyle: RoofStyle;
+  readonly roofStyle: RoofStyle | 'compound';
+  readonly roofRelief?: RoofHeightGrid;
   readonly roofAuthority?: 'tagged' | 'estimated' | 'surveyed' | 'simplified';
   readonly wallColor: number;
   readonly roofColor: number;
@@ -163,6 +178,7 @@ export function buildingBytes(b: GeneratedBuilding): number {
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
     (b.garageAccess ? 32 : 0) + (b.secondaryEntrance ? 64 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
+    + (b.roofRelief ? 96+b.roofRelief.heights.byteLength : 0)
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -175,6 +191,15 @@ export function buildingFoundationBottom(building: GeneratedBuilding, ring: numb
 }
 
 export const BUILDING_PACKET_HEADER_BYTES = 256;
+
+function validRoofRelief(b: GeneratedBuilding): boolean {
+  if (b.roofStyle!=='compound') return b.roofRelief===undefined;
+  const grid=b.roofRelief;
+  return b.minHeightMeters===undefined && b.roofAuthority==='surveyed' && !!grid &&
+    [grid.columns,grid.rows].every(n=>Number.isInteger(n)&&n>=3&&n<=MAX_ROOF_GRID_SIDE) &&
+    grid.heights instanceof Uint8Array && grid.heights.length===grid.columns*grid.rows &&
+    b.roofHeight>=.6 && Math.max(...grid.heights)===Math.round(b.roofHeight*10);
+}
 export function buildingPacketBytes(packet: BuildingPacket): number {
   return packet.buildings.reduce((bytes, b) => bytes + buildingBytes(b), BUILDING_PACKET_HEADER_BYTES);
 }
@@ -241,7 +266,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       !['residential','commercial','industrial','civic'].includes(b.kind)||
       !buildingProfiles.includes(b.profile)||
       (b.neighborhood!==undefined&&!buildingNeighborhoods.includes(b.neighborhood))||
-      !['gable','hip','flat','terrace','shed','pyramid','mansard'].includes(b.roofStyle)||
+      !['gable','hip','flat','terrace','shed','pyramid','mansard','compound'].includes(b.roofStyle)||!validRoofRelief(b)||
       !['mapped','levels','estimated'].includes(b.heightAuthority)||
       (b.roofAuthority!==undefined&&!['tagged','estimated','surveyed','simplified'].includes(b.roofAuthority))||
       (b.roofOrientation!==undefined&&!['along','across'].includes(b.roofOrientation))||
