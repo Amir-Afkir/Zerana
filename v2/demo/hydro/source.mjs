@@ -6,7 +6,7 @@ import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
 import { buildRoadSurface,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
-import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, placeArcDrapedRoads, placeArcRampCover, placeArcRoadAssembly, placeArcRoadObservations, placeArcTerrainSource, preparePlaceArc } from '../regional/place-arc.mjs';
+import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcCell, placeArcDatum, placeArcDrapedRoads, placeArcRoadObservations, preparePlaceArc } from '../regional/place-arc.mjs';
 import { buildRealEngineeringRegion, engineeringRegionAt, REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
@@ -426,7 +426,8 @@ export class HydroSource {
     };
     const source=r.field?{...r.source,heightAt:position=>engineeredHeight(position,true)}:r.source;
     const arcDatum=job.visuals ? placeArcDatum(r.raw,job.id) : undefined;
-    const terrainSource=placeArcTerrainSource(source,arcDatum,job.id);
+    const arcCell=placeArcCell(job.id,arcDatum);
+    const terrainSource=arcCell?.terrain(source)??source;
     const sampler=new TerrainSampler(terrainSource,undefined,{allowUnresolvedDatumPreview:true});
     let packet;try{packet=buildTerrainCell(job.id,sampler,32);}finally{sampler.clear();}
     abort(signal);
@@ -553,8 +554,8 @@ export class HydroSource {
     const bridgeProfiles=job.bridgeOpen===true?r.bridgeProfiles.map(profile=>['lift','bascule'].includes(profile.structuralStyle)
       ? {...profile,openFraction:1} : profile):r.bridgeProfiles;
     const crossings=job.streetDetails||job.visuals ? collectRoadCrossings(r.graph,job.id,r.crossingPoints) : [];
-    const placeArc=preparePlaceArc(roadTerrain,r.raw,arcDatum);
-    const arcRoads=placeArcRoadAssembly(arcDatum);
+    const placeArc=preparePlaceArc(roadTerrain,r.raw,arcDatum,arcCell);
+    const arcRoads=arcCell?.roads;
     const bridges=prepareBridgeMeshes(roadTerrain,arcRoads?[...bridgeProfiles,...arcRoads.profiles]:bridgeProfiles,
       {cutGround:true,crossings});
     const baseGround=shore?.packet??bed;
@@ -620,7 +621,7 @@ export class HydroSource {
         ...(arcDatum!==undefined?{stationFloorMeters:PLACE_ARC_HALL_FLOOR+arcDatum}:{}),
       });
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
-    const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[]),...placeArcRampCover(job.id,arcDatum)];
+    const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[]),...(arcCell?.cover??[])];
     const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,
       r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'),landscape?.surfaces,r.streetGround,r.parkingRows);
     const landscapeFeatures=landscape?.featuresAt(job.id)??[];

@@ -8,7 +8,8 @@ import {RegionalSource} from '../../demo/regional/regional-source.mjs';
 import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembly.mjs';
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {prepareRegionalData} from '../../scripts/regional-data.mjs';
-import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcRampCover, placeArcRoadAssembly, placeArcTerrainSource, placeArcUnderpass} from '../../demo/regional/place-arc.mjs';
+import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcCell, placeArcRoadAssembly, placeArcUnderpass} from '../../demo/regional/place-arc.mjs';
+import {gradeSeparatedLane, gradeSeparatedSection, gradeSeparatedSlab} from '../../demo/regional/grade-separated-section.mjs';
 import placeArc from '../../demo/regional/catalog/orleans-place-arc.json' with {type:'json'};
 import {geodeticDegrees, geodeticRadians} from '../../src/geo/geodetic.ts';
 import {geodeticToEcef} from '../../src/geo/ecef.ts';
@@ -184,7 +185,7 @@ test('Place d’Arc surveyed passages keep the junctions and the upper slab dist
   const sample=(station,height,direction,distance)=>{
     const pos=roadPoint(station,height),id=scheme.getCellAt(pos,level),key=`${id.x}/${id.y}`;
     if(!cache.has(key)){
-      const terrain=buildTerrainCell(id,new TerrainSampler(placeArcTerrainSource(source,datum,id)),32);
+      const terrain=buildTerrainCell(id,new TerrainSampler(placeArcCell(id,datum).terrain(source)),32);
       const roads=prepareBridgeMeshes(terrain,profiles,{cutGround:true});
       const place=preparePlaceArc(terrain,source,datum);
       const base=roads.appendTo(buildRoadSurface(graph,terrain,undefined,undefined,roads.contacts));
@@ -220,12 +221,44 @@ test('Place d’Arc surveyed passages keep the junctions and the upper slab dist
   for(const {physics} of cache.values())physics.dispose();
 });
 
+test('a shared road section resolves slab edges and openings between the regular stations',()=>{
+  const line=(start,length,z)=>({distance:length,normal:[0,1],at:t=>[start+length*t,z],along:([x])=>x-start});
+  const ring=(x1,z1,x2,z2)=>[[x1,z1],[x2,z1],[x2,z2],[x1,z2]];
+  const axis=line(0,40,0),trench=line(9,8,0);
+  const top=([x])=>6+Math.max(0,2-Math.abs(x-11)*.4);
+  const slab=gradeSeparatedSlab({outlines:[[ring(8,-2,32,12)],[ring(4.2,.7,4.6,1.3)]],
+    openings:[[ring(17,1,29,11)]],axis,breaks:[6,11,16],top,thickness:.5});
+  const edgeOnly=slab.roadLimits(axis,3);
+  assert.ok(Math.abs(edgeOnly.at(4.4)-5.5)<1e-8,'the lane edge passes under a narrow slab');
+  assert.equal(edgeOnly.at(4.1),Infinity);
+  assert.equal(slab.roadLimits(line(0,40,6),3).at(23),Infinity,'the stair opening has no soffit');
+  assert.equal(edgeOnly.at(11),7.5,'the underside follows the same slope break as the surface');
+
+  const controls=[{axis,start:{height:4},from:0,height:4}];
+  const stations=gradeSeparatedLane(controls,{width:3,clearance:3.3,slab,maxGrade:.12,spacing:9});
+  const height=d=>stations.find(s=>Math.abs(s.distanceMeters-d)<1e-7).height;
+  assert.ok(Math.abs(height(4.2)-2.2)<1e-8&&Math.abs(height(4.6)-2.2)<1e-8);
+  for(let i=1;i<stations.length;i++){
+    const [a,b]=stations.slice(i-1,i+1);
+    assert.ok(Math.abs(b.height-a.height)<=(b.distanceMeters-a.distanceMeters)*.12001);
+  }
+  const section=gradeSeparatedSection(trench,[{width:3,stations}],{clearance:3.3});
+  assert.ok(Math.abs(section.ceiling([12,0])-section.floor([12,0])-3.345)<1e-8);
+  assert.equal(section.approaches.length,2);
+  assert.ok(section.covered.includes(2),'the tunnel shell shares the road and slab break at 11 m');
+  const west=section.approaches[0];
+  assert.ok(west.groundAt([4.4,1.9],5,0)<5);
+  assert.equal(west.groundAt([4.4,1.9],1,0),1,'earthworks never raise the original terrain');
+  assert.equal(west.groundAt([4.4,5],5,0),5,'grade outside the approach stays intact');
+  for(const approach of section.approaches)assert.equal(approach.groundAt([12,0],5,0),5,'natural ground above the tunnel stays intact');
+});
+
 test('Place d’Arc grades open verges without moving the tunnel roof or the surrounding terrain',()=>{
   const scheme=new MercatorCellScheme(),datum=-116,level=19;
   const source={...syntheticElevation('flat'),heightAt:()=>meters(1)};
   const at=(lon,lat)=>{
     const p=geodeticDegrees(lon,lat,0),id=scheme.getCellAt(p,level);
-    return {h:placeArcTerrainSource(source,datum,id).heightAt(p),p,id};
+    return {h:placeArcCell(id,datum).terrain(source).heightAt(p),p,id};
   };
   const ramp=[1.90646,47.906379];
   const [center,lip,verge,park]=[0,2.8,4.2,8].map(m=>at(ramp[0]+m*.25/74500,ramp[1]+m*.97/111100).h);
@@ -235,13 +268,13 @@ test('Place d’Arc grades open verges without moving the tunnel roof or the sur
   const roof=[1.90595,47.906465];
   assert.equal(at(...roof).h,1);
   const contains=(location,area)=>inRing(regionalMercator(location),area.rings[0]);
-  const cover=placeArcRampCover(at(...ramp).id,datum);
+  const cover=placeArcCell(at(...ramp).id,datum).cover;
   assert.ok(cover.some(area=>area.cover==='ASPHALT'&&contains(ramp,area)));
-  assert.ok(!placeArcRampCover(at(...roof).id,datum).some(area=>contains(roof,area)));
+  assert.ok(!placeArcCell(at(...roof).id,datum).cover.some(area=>contains(roof,area)));
   const boundary=264921,longitude=(boundary/2**level-.5)*360;
   const seam=geodeticDegrees(longitude,47.906417-(longitude-1.906253)*.185,0);
   const {y}=scheme.getCellAt(seam,level);
-  const shared=[boundary-1,boundary].map(x=>placeArcTerrainSource(source,datum,cellId(level,x,y)).heightAt(seam));
+  const shared=[boundary-1,boundary].map(x=>placeArcCell(cellId(level,x,y),datum).terrain(source).heightAt(seam));
   assert.ok(shared[0]<1);
   assert.equal(shared[0],shared[1]);
 });
