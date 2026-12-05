@@ -47,7 +47,7 @@ function side(p: Point2, delta: Point2, radius: number): Point2 {
   if (length < 1e-9) throw new Error('ROAD_SURFACE_ZERO_SEGMENT');
   return [-y / length * radius, x / length * radius];
 }
-function footprintFrame(cell: WorldCellId, details: boolean) {
+export function footprintFrame(cell: WorldCellId, details: boolean) {
   const n = 2 ** cell.level, center: Point2 = [(cell.x + .5) / n, (cell.y + .5) / n];
   const m = metricAt([center[0], center[1] > .5 ? (cell.y + 1) / n : cell.y / n]);
   // Keep source context for curb relief, crossing ramps, and corner joins.

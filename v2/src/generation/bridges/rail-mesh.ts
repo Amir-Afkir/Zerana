@@ -3,8 +3,8 @@ export type RailDetailMaterial = 'sleeper' | 'steel';
 type DrawRailDetail = (startMeters: number, endMeters: number, leftMeters: number, rightMeters: number,
   bottomMeters: number, topMeters: number, material: RailDetailMaterial) => void;
 
-const RAIL_GAUGE_METERS = 1.435;
-const RAIL_WIDTH_METERS = .08;
+export const RAIL_GAUGE_METERS = 1.435;
+export const RAIL_WIDTH_METERS = .08;
 const SLEEPER_LENGTH_METERS = .24;
 const MAX_SLEEPERS = 96;
 

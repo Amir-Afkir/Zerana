@@ -77,7 +77,44 @@ for(const [roadClass,mode] of [['primary',2],['street',0]])test(`${roadClass} us
  assert.ok(west.some(([along,across])=>along>1&&Math.abs(across)>.9));
  for(const [along,across] of west)assert.ok(east.some(p=>Math.abs(p[0]-along)<.001&&Math.abs(p[1]-across)<.001));
  const t=terrain();
- assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(ROAD_MATERIAL_MODE.compactedTrailJoin+1)},t),/CONTRACT/);
+ assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(ROAD_MATERIAL_MODE.steelRail+1)},t),/CONTRACT/);
+});
+test('ground railway rails cross asphalt while ballast stops at the road',()=>{
+ const railway={attributes:props({class:'major_rail',type:'rail',surface:undefined,layer:undefined}),lines:[[[300,1024],[1700,1024]]]};
+ const road={attributes:props({class:'primary'}),lines:[[[1024,300],[1024,1700]]]};
+ const g=buildRoadGraph([tile(undefined,{features:[railway,road]})]);
+ const packet=buildRoadSurface(g,terrain());
+ const triangles=uvTriangles(packet);
+ const modes=triangles.map((_,i)=>packet.paintCoordinates[packet.indices[i*3]*3+2]);
+ const coverage=(mode,area)=>triangles.filter((_,i)=>modes[i]===mode)
+   .reduce((sum,polygon)=>sum+Math.abs(signedArea(intersectConvex(polygon,area))),0);
+ const crossroad=[[.497,.49],[.503,.49],[.503,.51],[.497,.51]];
+ const verge=[[.39,.49],[.41,.49],[.41,.51],[.39,.51]];
+ assert.ok(coverage(ROAD_MATERIAL_MODE.steelRail,crossroad)>0);
+ assert.ok(coverage(2,crossroad)>0);
+ assert.equal(coverage(ROAD_MATERIAL_MODE.ballast,crossroad),0);
+ assert.ok(coverage(ROAD_MATERIAL_MODE.ballast,verge)>0);
+ assert.equal(packet.walkableIndices.length,0);
+});
+test('tram rails match at a cell border and tunnel and elevated axes stay out of the ground mesh',()=>{
+ const line=[[300,1024],[3200,1024]];
+ const feature=(structure,layer,points=line)=>({attributes:props({class:'minor_rail',type:'tram',structure,layer}),lines:[points]});
+ const opposite={attributes:props({class:'minor_rail',type:'tram',oneway:'true'}),lines:[[...line].reverse()]};
+ const g=buildRoadGraph([tile(undefined,{features:[feature('none',undefined),opposite,
+   feature('tunnel',-1,[[400,1600],[3100,1600]]),feature('bridge',1,[[400,1400],[3100,1400]])]})]);
+ const sides=[buildRoadSurface(g,terrain()),buildRoadSurface(g,terrain(65537))];
+ const seam=(packet,border)=>Array.from(packet.uvs).filter((_,i)=>i%2===0).flatMap((u,i)=>
+  Math.abs(u-border)<1e-7 ? [packet.uvs[i*2+1]] : []).sort((a,b)=>a-b);
+ for(const p of sides){
+  assert.ok(p.triangleCount>0);
+  assert.ok(p.paintCoordinates.every((n,i)=>i%3!==2||n===ROAD_MATERIAL_MODE.steelRail));
+  assert.ok(p.uvs.every((n,i)=>i%2===0||Math.abs(n-.5)<.004));
+  assert.equal(p.walkableIndices.length,0);
+  assert.equal(p.primitiveCount,2);
+ }
+ const west=seam(sides[0],1),east=seam(sides[1],0);
+ assert.ok(west.length>=4);
+ assert.deepEqual(west,east);
 });
 test('unpaved routes keep the same feathering coordinates across cells and around endpoints',()=>{
  const g=buildRoadGraph([tile([[[300,1024],[3200,1024]]],{props:{class:'track',type:'track',surface:'unpaved'}})]);

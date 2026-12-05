@@ -278,6 +278,30 @@ const ROAD = district => /* glsl */`
     float dust=smoothstep(.28,.64,grain);
     vec3 soil=mix(vec3(.77,.78,.73),vec3(1.13,1.10,1.04),dust);
     diffuseColor.rgb*=mix(soil,soil*vec3(.78,.86,.72),verge*.66);
+  } else if (ballast) {
+    float edge=.91+.08*zeranaDetail.r;
+    float coverage=1.-smoothstep(edge-.20,edge,across);
+    #ifdef ALPHA_TO_COVERAGE
+      if(coverage<=.002) discard;
+      diffuseColor.a*=coverage;
+    #else
+      if(coverage<.21+.53*zeranaDetail.g) discard;
+    #endif
+    float station=vZeranaRoad.x/.69;
+    float joint=abs(fract(station+.5)-.5);
+    float filterWidth=clamp(alongAA/.69,.012,.20);
+    float tie=(1.-smoothstep(.10,.18+filterWidth,joint))*(1.-smoothstep(.76,.86,across));
+    tie=mix(tie,.27*(1.-smoothstep(.76,.86,across)),smoothstep(.16,.42,alongAA));
+    float shade=1.-.33*(1.-smoothstep(.17,.28,joint))*(1.-smoothstep(.81,.89,across));
+    vec3 sleeper=vec3(.29,.265,.224)*(.76+.33*zeranaDetail.g);
+    diffuseColor.rgb=mix(diffuseColor.rgb*shade,sleeper,tie*.97);
+  } else if (steelRail) {
+    float railAA=clamp(.45*fwidth(vZeranaRoad.y),.04,.55);
+    float railTop=(1.-smoothstep(.54-railAA,.54+railAA,abs(vZeranaRoad.y-.21)));
+    railTop=mix(railTop,.55,smoothstep(.35,1.35,fwidth(vZeranaRoad.y)));
+    vec3 groove=mix(vec3(.064,.056,.046),vec3(.117,.109,.092),smoothstep(.52,.92,vZeranaRoad.y));
+    vec3 polished=vec3(.34,.36,.38)*(.87+.26*zeranaDetail.g);
+    diffuseColor.rgb=mix(groove,polished,railTop);
   } else if (stoneWall) {
     if(wetQuay){
       float runoff=zeranaQuayRunoff(vZeranaRoad.x,vZeranaRoad.y);
@@ -354,11 +378,13 @@ const ROAD_CLASSIFICATION = district => /* glsl */`
   bool earth = mode==${ROAD_MATERIAL_MODE.earth}.||compactedTrail||earthJoin;
   bool wetQuay=mode==${ROAD_MATERIAL_MODE.wetQuay}.;
   bool stoneWall = mode==${ROAD_MATERIAL_MODE.stoneWall}.||wetQuay;
+  bool ballast = mode==${ROAD_MATERIAL_MODE.ballast}.;
+  bool steelRail = mode==${ROAD_MATERIAL_MODE.steelRail}.;
   float quayFilm=0.;
   // Mode zero also carries the structure-only bridge faces.
   bool concrete = mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}. || mode==${ROAD_MATERIAL_MODE.steppingStones}.
     || (mode<.5 && dot(diffuseColor.rgb,vec3(.333))>.14) ${district ? '' : '|| (mode==3. && abs(vZeranaRoad.y)>.76)'};
-  bool asphalt = !earth && !concrete && !stoneWall && vZeranaRoadUp>.58;
+  bool asphalt = !earth && !concrete && !stoneWall && !ballast && !steelRail && vZeranaRoadUp>.58;
 `;
 const DISTRICT_GROUND = paths => /* glsl */`
   ${GROUND}
@@ -412,7 +438,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     float scanLayer=${SCAN.asphalt}., scanPeriod=${road ? '2.7' : '4.'};
     ${road ? `
       if(concrete){scanLayer=${SCAN.concrete}.; scanPeriod=2.;}
-      if(earth){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
+      if(earth||ballast){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
       if(stoneWall){scanLayer=${SCAN.stone}.; scanPeriod=4.;}
     ` : shore ? `
       scanLayer=${earthBank?SCAN.forestFloor:SCAN.stone}.; scanPeriod=${earthBank?'2.':'4.'};
@@ -443,7 +469,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const roadOffset=road ? new THREE.Vector3(
     wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v19/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}/${!!parking}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v20/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}/${!!parking}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
     if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);
@@ -544,6 +570,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     if(shore||road)shader.fragmentShader=shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
       #include <metalnessmap_fragment>
       roughnessFactor=mix(roughnessFactor,.53,${shore?'weathering.x':'quayFilm'}*.68);
+      ${road?'if(steelRail) roughnessFactor=.43;':''}
     `);
     if(wetRoad){
       const currentNormals=scanned ? scanNormal : '#include <normal_fragment_maps>';

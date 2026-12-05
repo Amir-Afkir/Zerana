@@ -5,6 +5,7 @@ import { loadMapboxPatch } from '../providers/mapbox-raster.mjs';
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
 import { buildRoadSurface,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
+import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
 import { buildRealEngineeringRegion, engineeringRegionAt, REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
@@ -553,7 +554,7 @@ export class HydroSource {
     const environment=buildEnvironmentPacket([owner],packet,environmentCell);
     const bridgeState=r.bridgeProfiles.map(p=>[p.key,p.structuralStyle,job.bridgeOpen===true&&['lift','bascule'].includes(p.structuralStyle)]);
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
-    const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
+    const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
       landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;

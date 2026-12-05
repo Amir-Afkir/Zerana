@@ -1,9 +1,9 @@
 import type { RoadAttributes, RoadCategory } from './model.js';
 
 /** Versioned visual defaults, not observations and not lane-count inference. */
-export const ROAD_STYLE_VERSION = 'road-surface-style-v8';
+export const ROAD_STYLE_VERSION = 'road-surface-style-v9';
 export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13,
-  compactedTrail: 14, wetQuay: 15, earthJoin: 16, compactedTrailJoin: 17 } as const;
+  compactedTrail: 14, wetQuay: 15, earthJoin: 16, compactedTrailJoin: 17, ballast: 18, steelRail: 19 } as const;
 /** Distant masonry packs metres above water beside the legacy 1–2 range. */
 export const QUAY_WATERLINE_OFFSET=64;
 export type SurfaceMaterial = 'asphalt' | 'paved-path' | 'earth';
@@ -15,7 +15,8 @@ export interface RoadSurfaceStyle {
   readonly priority: number;
   /** Plain, edge, centre, verge, zebra, left/right/both cycle lanes, paving slabs, and kerbs. */
   readonly paintMode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | typeof ROAD_MATERIAL_MODE.curb |
-    typeof ROAD_MATERIAL_MODE.steppingStones | typeof ROAD_MATERIAL_MODE.compactedTrail;
+    typeof ROAD_MATERIAL_MODE.steppingStones | typeof ROAD_MATERIAL_MODE.compactedTrail |
+    typeof ROAD_MATERIAL_MODE.ballast | typeof ROAD_MATERIAL_MODE.steelRail;
   /** Linear RGB, consumed by a vertex-color material. */
   readonly color: readonly [number, number, number];
 }

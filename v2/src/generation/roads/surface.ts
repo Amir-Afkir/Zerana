@@ -7,8 +7,9 @@ import { makkahRoadMask } from '../landmarks/makkah-road-mask.js';
 import type { BridgeStructuralStyle, RoadGraph } from './model.js';
 import { roadCellKey } from './kernel.js';
 import { ROAD_MATERIAL_MODE, ROAD_STYLE_VERSION, roadAppearanceMode } from './surface-style.js';
-import { roadFootprints, collectRoadCrossings, FOOTPRINT_LIMITS, metricAt } from './footprint.js';
+import { roadFootprints, collectRoadCrossings, footprintFrame, FOOTPRINT_LIMITS, metricAt } from './footprint.js';
 import type { RoadFootprint } from './footprint.js';
+import { railFootprints } from './rail-footprint.js';
 import type { RoadSurfaceStyle } from './surface-style.js';
 import { signedArea, partitionConvex, intersectConvex } from './convex.js';
 import type { Point2, ConvexPolygon } from './convex.js';
@@ -65,8 +66,14 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
   const gridY = (v: number) => v * scale - t.id.y * n;
   const gridPoint = (p: Point2): Point2 => [gridX(p[0]), gridY(p[1])];
   const crossings = street ? street.crossings ?? collectRoadCrossings(graph, t.id, street.crossingPoints) : [];
-  const primitives = roadFootprints(graph, t.id, street && {...street, crossings}).map(f => ({ ...f,
-    polygon: f.polygon.map(gridPoint) }));
+  const roads = roadFootprints(graph, t.id, street && {...street, crossings});
+  const {near, overlaps} = footprintFrame(t.id, false);
+  const rails = railFootprints(graph, near, overlaps, metricAt);
+  const toGridFootprint = (f: RoadFootprint) => ({...f, polygon: f.polygon.map(gridPoint)});
+  const primitives = [...roads, ...rails.filter(f => f.style.paintMode === ROAD_MATERIAL_MODE.ballast)].map(toGridFootprint);
+  const steel = rails.filter(f => f.style.paintMode === ROAD_MATERIAL_MODE.steelRail).map(toGridFootprint);
+  const primitiveCount = primitives.length + steel.length;
+  if (primitiveCount > FOOTPRINT_LIMITS.maxPrimitives) throw new Error('ROAD_SURFACE_PRIMITIVE_BUDGET');
   let operations = 0;
   const countOperation = (): void => {
     if (++operations > ROAD_SURFACE_LIMITS.maxOperations) throw new Error('ROAD_SURFACE_OPERATION_BUDGET');
@@ -80,11 +87,13 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
   };
   const bins: number[][] = Array.from({ length: n * n }, () => []);
   for (const [index, primitive] of primitives.entries()) binPolygon(primitive.polygon, bin => bins[bin]!.push(index));
+  const steelBins: (typeof steel)[] = [];
+  for (const strip of steel) binPolygon(strip.polygon, bin => (steelBins[bin] ??= []).push(strip));
   const reservedBins: ConvexPolygon[][] = [];
   if (t.altitudeAuthority === 'preview-only') for (const outline of makkahRoadMask(t.id)) {
     const polygon=outline.map(gridPoint);
     binPolygon(polygon, bin=>{
-      if (bins[bin]!.length) (reservedBins[bin]??=[]).push(polygon);
+      if (bins[bin]!.length || steelBins[bin]) (reservedBins[bin]??=[]).push(polygon);
     });
   }
   const crossingBins: StreetCrossingMarking[][] = [];
@@ -99,7 +108,7 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
   for (const [a, b, c] of approachSurfaces) {
     const approach: HeightTriangle = [toGrid(a), toGrid(b), toGrid(c)];
     binPolygon(approach, bin => {
-      if (!bins[bin]!.length) return;
+      if (!bins[bin]!.length && !steelBins[bin]) return;
       countOperation();
       (approachBins[bin] ??= []).push(approach);
     });
@@ -123,7 +132,7 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
     return half === 0 ? [a, c, b] : [b, c, d];
   };
   const emit = (polygon: ConvexPolygon, x: number, y: number, half: number, style: RoadSurfaceStyle,
-    projection: RoadFootprint['paintProjection'], heightAt: RoadFootprint['heightAt']): void => {
+    projection: RoadFootprint['paintProjection'], heightAt: RoadFootprint['heightAt'], visualLift = 0): void => {
     if (signedArea(polygon) <= 1e-18) return;
     const ids = terrainVertices(x, y, half);
     const vertex = (p: Point2): void => {
@@ -135,6 +144,10 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
         normal[axis]! += t.normals[ids[i]! * 3 + axis]! * weights[i]!;
       }
       const uv = mercatorPoint(p), [u, v] = uv;
+      if (visualLift) {
+        const up = localUp(uv);
+        for (let axis = 0; axis < 3; axis++) pos[axis]! += visualLift * up[axis]!;
+      }
       if (heightAt) {
         const height = heightAt(uv), up = localUp(uv);
         for (let axis = 0; axis < 3; axis++) pos[axis]! += height * up[axis]!;
@@ -216,7 +229,7 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
   };
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     const bin = y * n + x, candidates = bins[bin]!;
-    if (!candidates.length) continue;
+    if (!candidates.length && !steelBins[bin]) continue;
     const contacts = approachBins[bin];
     for (let half = 0; half < 2; half++) {
       const triangle: readonly [Point2, Point2, Point2] = half === 0 ? [[x, y], [x + 1, y], [x, y + 1]]
@@ -233,6 +246,13 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
         uncovered = clipContacts(uncovered, ground, contacts);
       }
       if (!uncovered.length) continue;
+      // Railheads cross asphalt and plazas without replacing the surface or
+      // adding a physical ridge. Ballast enters the disjoint arrangement below.
+      for (const strip of steelBins[bin] ?? []) for (const piece of uncovered) {
+        countOperation();
+        const visible = intersectConvex(piece, strip.polygon);
+        if (visible.length) emit(visible, x, y, half, strip.style, strip.paintProjection, undefined, .025);
+      }
       for (const index of candidates) {
         const primitive = primitives[index]!;
         const clip = intersectConvex(primitive.polygon, triangle);
@@ -280,9 +300,9 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
     normals: new Float32Array(normals), colors: new Float32Array(colors), uvs: new Float32Array(uvs),
     paintCoordinates: new Float32Array(paint),
     indices: new Uint16Array(indices), walkableIndices: new Uint16Array(walkableIndices),
-    triangleCount: indices.length / 3, primitiveCount: primitives.length,
+    triangleCount: indices.length / 3, primitiveCount,
     junctionCount: primitives.filter(p => p.key.startsWith('node/')).length,
-    estimatedWidthCount: primitives.length, sourceTiles: [...graph.sourceTiles] };
+    estimatedWidthCount: primitiveCount, sourceTiles: [...graph.sourceTiles] };
   validateRoadSurface(packet, t);
   return packet;
 }
@@ -325,7 +345,7 @@ export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket):
       p.colors.some(v => v < 0 || v > 1) ||
       !Array.isArray(p.sourceTiles) || p.sourceTiles.length > 16 || p.sourceTiles.some(s => typeof s !== 'string' || s.length > 128) ||
       ![p.positions, p.normals, p.colors, p.uvs, p.paintCoordinates].every(a => a.every(Number.isFinite)) ||
-      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.compactedTrailJoin)) ||
+      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.steelRail)) ||
       p.uvs.some(v => v < -1e-7 || v > 1 + 1e-7) || roadSurfaceBytes(p) > ROAD_SURFACE_LIMITS.maxBytes)
     throw new Error('ROAD_SURFACE_PACKET_CONTRACT');
   // The collider is a subsequence of the visible triangles, never a second mesh.

@@ -7,6 +7,7 @@ import { LAND_COVER_SIZE, LAND_COVER_TEXEL, LAND_COVER_VERSION, LAND_SURFACE_IDS
 import { SPORT_COURTS } from '../../src/generation/environment/sport-court.ts';
 import { PARKING_PAINT } from '../../src/generation/environment/parking-layout.ts';
 import { validateRoadSurface, roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
+import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { streamCellKey, STREAM_LIMITS } from '../../src/streaming/selection.ts';
@@ -19,7 +20,7 @@ const MAX_LAND_SURFACE_ID=Math.max(...Object.values(LAND_SURFACE_IDS));
 export function packetCacheKey(job) {
   // Every change of formula/format/source/LOD creates a separate namespace.
   return `stream-packet-v3-bvh/WGS84-ECEF/terrain-v1/${job.source}/${job.profile}/` +
-    `${job.source === 'mapbox' ? 'unresolved-preview' : 'ellipsoidal'}/${job.hydro?`${HYDRO_VERSION}/${WATER_VERSION}/${LAND_COVER_VERSION}/`:''}${job.engineering?'real-engineering-v1/':''}${streamCellKey(job.id)}/N${job.subdivisions}`;
+    `${job.source === 'mapbox' ? 'unresolved-preview' : 'ellipsoidal'}/${job.hydro?`${HYDRO_VERSION}/${WATER_VERSION}/${LAND_COVER_VERSION}/${ROAD_STYLE_VERSION}/`:''}${job.engineering?'real-engineering-v1/':''}${streamCellKey(job.id)}/N${job.subdivisions}`;
 }
 export function packetBytes(bundle) {
   const p = bundle.packet;
