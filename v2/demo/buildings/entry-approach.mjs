@@ -2,31 +2,50 @@ import { rayTriangle } from '../../src/physics/geometry.ts';
 import { sampleTerrainGrid } from '../../src/generation/terrain/surface-query.ts';
 import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
 import { ENTRY_RISER_METERS } from '../../src/generation/buildings/storeys.ts';
+import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts';
 import { districtMapPoint } from '../render/district-paving.mjs';
 
 const TREAD = .27;
 const MIN_TREAD = .22;
 const MAX_RISERS = BUILDING_LIMITS.maxEntryRisers;
 
-export function entranceGround(terrain, street) {
+function approachHeight(point,height,street) {
+  if(!street)return height;
+  const [x,,z]=point,top=height+.24;
+  const nearby=street.query({min:[x-.001,height,z-.001],max:[x+.001,top,z+.001]});
+  let walking=height;
+  for(const triangle of nearby){
+    const hit=rayTriangle([x,top,z],[0,-1,0],triangle);
+    if(hit!==null)walking=Math.max(walking,top-hit);
+  }
+  return walking;
+}
+
+export function entranceGround(terrain, street, findNeighbour) {
   if (!terrain.id) return (_point, fallback)=>fallback;
   const {x,y,level}=terrain.id;
   const scale=2**level, n=terrain.subdivisions;
+  const neighbours=new Map();
   return (point, fallback) => {
     const [u,v]=districtMapPoint(terrain,point);
     const col=(u*scale-x)*n, row=(v*scale-y)*n;
-    // The frontage of a building can extend beyond its owning cell.
-    if(col<0||col>n||row<0||row>n)return fallback;
-    const height=sampleTerrainGrid(col,row,terrain)[1];
-    if(!street)return height;
-    const [px,,pz]=point, top=height+.24;
-    const nearby=street.query({min:[px-.001,height,pz-.001],max:[px+.001,top,pz+.001]});
-    let walking=height;
-    for (const triangle of nearby) {
-      const hit=rayTriangle([px,top,pz],[0,-1,0],triangle);
-      if(hit!==null)walking=Math.max(walking,top-hit);
+    if(col>=0&&col<=n&&row>=0&&row<=n)return approachHeight(point,sampleTerrainGrid(col,row,terrain)[1],street);
+    // The building can belong to a different cell than the foot of its steps.
+    const cx=Math.floor(u*scale),cy=Math.floor(v*scale);
+    if(!findNeighbour||cy<0||cy>=scale)return fallback;
+    const key=`${cx}/${cy}`;
+    if(!neighbours.has(key)){
+      const neighbour=findNeighbour({scheme:'web-mercator',level,x:(cx+scale)%scale,y:cy});
+      neighbours.set(key,neighbour&&{...neighbour,to:frameTransform(terrain.anchor,neighbour.packet.anchor),
+        from:frameTransform(neighbour.packet.anchor,terrain.anchor)});
     }
-    return walking;
+    const neighbour=neighbours.get(key);
+    if(!neighbour)return fallback;
+    const {packet}=neighbour, grid=packet.subdivisions;
+    const ground=sampleTerrainGrid((u*scale-cx)*grid,(v*scale-cy)*grid,packet);
+    const local=transformPoint(point,neighbour.to);
+    const walking=approachHeight(local,ground[1],neighbour.street);
+    return transformPoint([local[0],walking,local[2]],neighbour.from)[1];
   };
 }
 

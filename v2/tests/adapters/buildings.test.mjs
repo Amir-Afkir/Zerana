@@ -10,7 +10,7 @@ import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { buildBuildingPacket, buildingVisualStyle, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { buildingSeed } from '../../src/generation/buildings/model.ts';
 import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
-import { sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
+import { sampleTerrainGrid, sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
 import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
 import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
@@ -34,7 +34,7 @@ import { STOREFRONT_SLOT, storefrontSlot } from '../../demo/render/storefront-si
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
-import { entryCharacter, planEntryApproach, planEntryCover } from '../../demo/buildings/entry-approach.mjs';
+import { entranceGround, entryCharacter, planEntryApproach, planEntryCover } from '../../demo/buildings/entry-approach.mjs';
 import { chooseStairs } from '../../demo/buildings/interior-stairs.mjs';
 import { districtPaving, updateDistrictApproaches } from '../../demo/render/district-paving.mjs';
 import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
@@ -714,6 +714,21 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   layer.dispose();
   physics.dispose();
   view.remove(facade);
+});
+
+test('entrance stairs sample the resident terrain beneath their toe across a cell seam',()=>{
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(2,48,0),19),south={...id,y:id.y+1};
+  const source=syntheticElevation('flat');
+  const owner=buildTerrainCell(id,new TerrainSampler(source),8);
+  const adjacent=buildTerrainCell(south,new TerrainSampler({...source,heightAt:p=>source.heightAt(p)-.60}),8);
+  const ground=sampleTerrainGrid(4,4,adjacent);
+  const inOwner=ecefToThreeLocal(threeLocalToEcef(ground,adjacent.anchor),owner.anchor);
+  const calls=[];
+  const grade=entranceGround(owner,null,id=>{calls.push(id);return {packet:adjacent};});
+  assert.ok(Math.abs(grade(inOwner,0)-inOwner[1])<.001);
+  assert.ok(Math.abs(grade(inOwner,0)-inOwner[1])<.001);
+  assert.deepEqual(calls,[south]);
+  assert.equal(entranceGround(owner,null)(inOwner,0),0);
 });
 
 test('exterior landings and risers fit their frontage and the player can cross them both ways', () => {

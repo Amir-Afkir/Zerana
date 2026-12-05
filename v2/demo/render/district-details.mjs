@@ -1,4 +1,5 @@
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
+import { streamCellKey } from '../../src/streaming/selection.ts';
 import { buildBuildingWallIndex } from '../buildings/wall-collider.mjs';
 import { BuildingView } from './building-view.mjs';
 import { StreetGreeneryView } from './street-greenery.mjs';
@@ -241,7 +242,10 @@ export class DistrictDetails {
       if (detail.stage === 'failed') throw new Error('DISTRICT_SHADER');
       if (detail.stage === 'building-mesh' && detail.road.buildings?.buildings.length) {
         const road = detail.road;
-        detail.building = this.buildings.stage(road.cell, road.buildings, road.streetIndex??road.bundle.streetIndex);
+        detail.building = this.buildings.stage(road.cell, road.buildings, road.streetIndex??road.bundle.streetIndex,id=>{
+          const neighbour=this.roads.records.get(streamCellKey(id));
+          return neighbour?.streetIndex??neighbour?.bundle.streetIndex;
+        });
         detail.stage = 'greenery-mesh';
       } else if (detail.stage === 'greenery-mesh' || detail.stage === 'building-mesh') {
         const road = detail.road;

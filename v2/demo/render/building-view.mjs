@@ -1157,10 +1157,10 @@ function gardenMasonry(data, walls, solids) {
   }
 }
 
-function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, shelterEnabled, deferInteriors, street) {
+function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, shelterEnabled, deferInteriors, street, findNeighbour) {
   const data = meshData();
   data.terrain=terrain;
-  data.entryGround=entranceGround(terrain,street);
+  data.entryGround=entranceGround(terrain,street,findNeighbour);
   if (interactiveDoors) {
     data.doors = [];
     data.shelterEnabled = shelterEnabled;
@@ -1743,10 +1743,14 @@ export class BuildingView {
     if(this.shopSigns)this.shopSigns.zeranaStorefrontSigns.value=null;
   }
 
-  stage(cell, packet, street) {
+  stage(cell, packet, street, streetAt) {
     if (!packet?.buildings?.length) return null;
     if (!cell || packet.terrainSourceId !== cell.packet.sourceId) throw new Error('BUILDING_RENDER_SOURCE_MISMATCH');
-    const result = buildGeometry(packet,cell.packet,this.showUses,this.useModules,this.interactiveDoors,this.shelterEnabled,this.deferInteriors,street);
+    const findNeighbour=id=>{
+      const neighbour=this.view.findCell?.(id);
+      return neighbour&&{packet:neighbour.packet,street:streetAt?.(id)};
+    };
+    const result = buildGeometry(packet,cell.packet,this.showUses,this.useModules,this.interactiveDoors,this.shelterEnabled,this.deferInteriors,street,findNeighbour);
     if (!result) return null;
     const { geometry, stairs, renderedBuildings, doors, approaches, gardenWalls, gardenSolids, soffits, stats } = result;
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
