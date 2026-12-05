@@ -2,7 +2,7 @@ import earcut from 'earcut';
 import polygonClipping from 'polygon-clipping';
 import { geodeticToEcef } from '../../src/geo/ecef.ts';
 import { geodeticRadians } from '../../src/geo/geodetic.ts';
-import { projectMercator, unprojectMercator } from '../../src/geo/mercator.ts';
+import { unprojectMercator } from '../../src/geo/mercator.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { meters } from '../../src/geo/units.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
@@ -27,7 +27,7 @@ const position=p=>{
   const {longitudeRad,latitudeRad}=unprojectMercator(uv(p));
   return geodeticRadians(longitudeRad,latitudeRad,meters(0));
 };
-const parcel=[1.90325,47.90628,1.9071,47.9097];
+const parcel=[1.90299,47.90622,1.9071,47.9097];
 const [west,south,east,north]=parcel,cornerMin=point([west,north]),cornerMax=point([east,south]);
 const horizontal=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 const clamp=t=>Math.max(0,Math.min(1,t));
@@ -263,8 +263,11 @@ function routeSegments(controls){
   });
 }
 
-const passageAxes=[...passageRoutes.map(({kind,controls})=>({kind,segments:routeSegments(controls)})),
-  {kind:'busway',segments:routeSegments(heightStations(survey.lower.roadUnderpass))}];
+const passageAxes=[...passageRoutes,{kind:'busway',controls:heightStations(survey.lower.roadUnderpass)}]
+  .map(({kind,controls})=>{
+    const [west,north,east,south]=areaBounds(controls.map(({at})=>at));
+    return {kind,segments:routeSegments(controls),bounds:[west-3,north-3,east+3,south+3]};
+  });
 const tramApproaches=survey.lower.tramTracks.flatMap((track,i)=>[track[0],track.at(-1)].map((inner,j)=>{
   const outer=passages.tramApproaches[i][j];
   const axis=line(point(inner),point(outer));
@@ -303,15 +306,16 @@ export function placeArcDrapedRoads(graph){
     if(structure!=='ground')return [edge];
     const start=local([value(a.u),value(a.v)]),end=local([value(b.u),value(b.v)]);
     const [x,z]=start,[e,s]=end;
-    if(!overlapsSite([Math.min(x,e),Math.min(z,s),Math.max(x,e),Math.max(z,s)]))return [edge];
+    const edgeBounds=[Math.min(x,e),Math.min(z,s),Math.max(x,e),Math.max(z,s)];
+    if(!overlapsSite(edgeBounds))return [edge];
     if(category==='RAILWAY')return tramApproaches.some(({axis})=>[start,end].every(p=>{
       const nearest=axis.at(clamp(axis.along(p)/axis.distance));
       return horizontal(nearest,p)<1.17;
     }))?[]:[edge];
     const length=horizontal(start,end),taken=[];
     const matching=['PRIMARY','SECONDARY','TERTIARY','SERVICE'].includes(category);
-    for(const {kind,segments} of passageAxes){
-      if(kind==='cycleway'?!['CYCLEWAY','FOOTWAY'].includes(category):!matching)continue;
+    for(const {kind,segments,bounds} of passageAxes){
+      if(!intersects(bounds,edgeBounds)||(kind==='cycleway'?!['CYCLEWAY','FOOTWAY'].includes(category):!matching))continue;
       const tolerance=kind==='busway'?2.05:1.53;
       for(const {axis,start:routeStart} of segments){
         const from=axis.along(start),to=axis.along(end);
@@ -672,30 +676,8 @@ function trenchSections(){
   });
 }
 
-/** Restore the ground above the box as a continuation of the upper road and park. */
-export function placeArcCoverSource(source,datum,cell){
-  if(datum===undefined)return source;
-  const bounds=cellBounds(cell);
-  const nearby=trenchSections().filter(frame=>intersects(bounds,frame.limits));
-  if(!nearby.length)return source;
-  const smooth=t=>t*t*(3-2*t);
-  return {...source,heightAt(geo){
-    let height=source.heightAt(geo);
-    const {u,v}=projectMercator(geo.longitudeRad,geo.latitudeRad),p=local([u,v]);
-    for(const {axis,width,ceiling} of nearby){
-      const along=axis.along(p),anchor=axis.at(clamp(along/axis.distance));
-      const across=(p[0]-anchor[0])*axis.normal[0]+(p[1]-anchor[1])*axis.normal[1];
-      const end=Math.max(0,-along,along-axis.distance);
-      const side=Math.max(0,Math.abs(across)-width/2-1.6);
-      const influence=smooth(clamp((5.5-end)/3.2))*smooth(clamp(1-side/9));
-      if(influence>0)height+=influence*Math.max(0,ceiling(anchor)+datum+.38-height);
-    }
-    return meters(height);
-  }};
-}
-
 function compileBuriedTrenches(mesh){
-  for(const {axis,width,floor,invert,ceiling:soffit} of trenchSections()){
+  for(const {axis,width,ways,floor,invert,ceiling:soffit} of trenchSections()){
     const edge=(t,side)=>offset(axis.at(t),axis.normal,side*width/2);
     const top=(t,side)=>{const p=edge(t,side);return [...p,soffit(p)];};
     const count=Math.ceil(axis.distance/4.5);
@@ -716,19 +698,21 @@ function compileBuriedTrenches(mesh){
         const [from,to]=wing===side?[outer,inner]:[inner,outer];
         mesh.panel(from,to,p=>floor(p)-.55,p=>soffit(p)+.38,shell);
         const lip=offset(inner,axis.normal,.04*wing);
-        const far=offset(edge(t+side*12/axis.distance,wing),axis.normal,-.16*wing);
+        const far=offset(edge(t+side*21/axis.distance,wing),axis.normal,-.16*wing);
         const grade=line(lip,far),height=p=>clamp(grade.along(p)/grade.distance);
-        const crest=p=>interpolate(soffit(inner)+.30,floor(inner)+.55,height(p));
-        const toe=p=>floor(inner)-.42+.4*height(p);
+        const toe=p=>invert(p)-.42;
+        const crest=p=>Math.max(toe(p)+.1,interpolate(soffit(inner)+.30,toe(far)+.64,height(p)));
         const [near,away]=wing===side?[far,lip]:[lip,far];
         mesh.panel(near,away,toe,crest,shell);
       }
-      if(width>6.75){
+      if(ways.length===2){
         // The ramp is a single excavation across the two mapped lanes. Fill
         // their narrow median below the asphalt and keep the portal edge high.
-        const head=axis.at(t),tail=axis.at(t+side*10/axis.distance);
-        const outline=rectangle(head,tail,1.05);
-        mesh.plane([outline],p=>invert(p)-.05,lane,true,true,9);
+        const run=side===1?46:17,count=Math.ceil(run/4.5);
+        for(let i=1;i<=count;i++){
+          const head=axis.at(t+side*run*(i-1)/count/axis.distance),tail=axis.at(t+side*run*i/count/axis.distance);
+          mesh.plane([rectangle(head,tail,1.05)],p=>invert(p)-.05,lane,true,true,9);
+        }
       }
     }
   }
@@ -845,11 +829,37 @@ export function placeArcDatum(source,cell){
 }
 
 let site;
+const siteBuckets=new Map();
+function staticFaces({level,x,y}){
+  site??=compileSite();
+  if(level!==19&&level!==21)return site;
+  let buckets=siteBuckets.get(level);
+  if(!buckets){
+    buckets=new Map();
+    const scale=2**level;
+    for(const face of site){
+      const [west,north,east,south]=face.bounds;
+      const a=uv([west,north]),b=uv([east,south]);
+      for(let row=Math.floor(a.v*scale-1e-7);row<=Math.floor(b.v*scale+1e-7);row++){
+        for(let column=Math.floor(a.u*scale-1e-7);column<=Math.floor(b.u*scale+1e-7);column++){
+          const key=`${column}/${row}`;
+          const bucket=buckets.get(key)??[];
+          bucket.push(face);
+          buckets.set(key,bucket);
+        }
+      }
+    }
+    siteBuckets.set(level,buckets);
+  }
+  return buckets.get(`${x}/${y}`)??[];
+}
+
 export function preparePlaceArc(terrain,source,datum){
   if(datum===undefined)return null;
   const bounds=cellBounds(terrain.id);
   const [x,z,e,s]=bounds;
   const positions=[],normals=[],colors=[],uvs=[],paint=[],indices=[],walkable=[],contacts=[];
+  const verticesByAttributes=new Map();
   const project=(vertex,height)=>{
     const sample=position(vertex);
     return ecefToThreeLocal(geodeticToEcef(geodeticRadians(sample.longitudeRad,sample.latitudeRad,
@@ -868,7 +878,7 @@ export function preparePlaceArc(terrain,source,datum){
   const ground=source.heightAt(position(deckStart))-datum+.025;
   const ramp=faces();
   stairs(ramp,deckStart,deckEnd,2.38,Math.min(deckAt(deckEnd)-.08,ground),deckAt(deckEnd),stone);
-  for(const {vertices,material,collision,terrain:cuts,up,bounds:extent} of [...(site??=compileSite()),...ramp.rows,
+  for(const {vertices,material,collision,terrain:cuts,up,bounds:extent} of [...staticFaces(terrain.id),...ramp.rows,
     ...prepareTramApproaches(source,datum,bounds)]){
     if(!intersects(bounds,extent))continue;
     const polygon=clip(clip(clip(clip(vertices,0,x,1),0,e,-1),1,z,1),1,s,-1);
@@ -883,13 +893,22 @@ export function preparePlaceArc(terrain,source,datum){
         typeof cuts==='number'?{surveyedCutMeters:cuts}:{})});
       if(!material)continue;
       const order=flip?[0,i+1,i]:[0,i,i+1];
-      const first=positions.length/3,scale=(flip?-1:1)/size;
+      const scale=(flip?-1:1)/size;
+      const shade=normal.map(n=>Math.fround(n*scale));
       for(const [j,point] of points.entries()){
         const [px,pz]=polygon[order[j]];
-        positions.push(...point); normals.push(...normal.map(n=>n*scale)); colors.push(...material.color);
-        uvs.push(clamp((px-x)/(e-x)),clamp((pz-z)/(s-z))); paint.push(px,pz,material.mode);
-        indices.push(first+j);
-        if(collision)walkable.push(first+j);
+        const tex=[clamp((px-x)/(e-x)),clamp((pz-z)/(s-z))].map(Math.fround);
+        const detail=[Math.fround(px),Math.fround(pz),material.mode];
+        const key=[...point,...shade,...material.color,...tex,...detail].join(',');
+        let index=verticesByAttributes.get(key);
+        if(index===undefined){
+          index=positions.length/3;
+          verticesByAttributes.set(key,index);
+          positions.push(...point);normals.push(...shade);colors.push(...material.color);
+          uvs.push(...tex);paint.push(...detail);
+        }
+        indices.push(index);
+        if(collision)walkable.push(index);
       }
     }
   }
