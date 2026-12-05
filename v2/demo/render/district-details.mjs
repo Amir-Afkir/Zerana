@@ -5,7 +5,7 @@ import { BuildingView } from './building-view.mjs';
 import { StreetGreeneryView } from './street-greenery.mjs';
 import { gardenArrival } from './district-frontage.mjs';
 import { DoorLayer } from '../buildings/door-layer.mjs';
-import { doorKey, insideBuilding } from '../buildings/portal-plan.mjs';
+import { doorKey, insideBuilding, insideBuildingLevel } from '../buildings/portal-plan.mjs';
 import { canRenderGroundPlants } from './ground-plants.mjs';
 import { BUILDING_VERSION } from '../../src/generation/buildings/model.ts';
 import { vehicleArrival, vehicleSolids } from '../../src/physics/parking-vehicles.ts';
@@ -13,6 +13,9 @@ import { trafficArrival, trafficSolids } from './traffic-fixtures.mjs';
 
 const MAX_GEOMETRY_BYTES = 12 * 1024 * 1024;
 const MAX_WIDE_GEOMETRY_BYTES = 24 * 1024 * 1024;
+const ROOM_ARRIVAL_OFFSETS=[[0,0],...[.6,1.2,1.8].flatMap(radius=>Array.from({length:8},(_,i)=>[
+  radius*Math.cos(i*Math.PI/4),radius*Math.sin(i*Math.PI/4),
+]))];
 
 /** Optional detail layer over the same cells as the ground and road stream. */
 export class DistrictDetails {
@@ -99,6 +102,29 @@ export class DistrictDetails {
     if(detail.stage==='ready')this.report();
   }
 
+  resumeArrival() {
+    const doorLayer=this.doors,session=this.stream.player;
+    if(!doorLayer?.resumeInterior||!session.player||session.active)return false;
+    const origin=session.requestedOrigin??session.player.state.ecefPosition;
+    for(const detail of this.records.values()){
+      if(detail.stage!=='ready'||!detail.portals?.cell.root.visible)continue;
+      const {anchor}=detail.portals.cell.packet;
+      const plan=detail.portals.doors.find(({plan})=>plan.storeys&&doorKey(plan.building)===doorLayer.resumeInterior)?.plan;
+      if(!plan)continue;
+      const [x,,z]=ecefToThreeLocal(origin,anchor);
+      if(!insideBuilding(x,z,plan.building))continue;
+      const height=plan.floor+(doorLayer.resumeInteriorHeight??0);
+      const keepLevel=height>plan.floor&&height<plan.interiorTop&&insideBuildingLevel(x,height,z,plan.building);
+      const origins=(keepLevel?[height,plan.floor]:[plan.floor]).flatMap(y=>ROOM_ARRIVAL_OFFSETS
+        .map(([dx,dz])=>[x+dx,y,z+dz]).filter(([u,y,v])=>insideBuildingLevel(u,y,v,plan.building)));
+      if(!session.reseatArrival(origins.map(point=>threeLocalToEcef(point,anchor)),true))continue;
+      doorLayer.resumeInterior=undefined;
+      doorLayer.resumeInteriorHeight=undefined;
+      return true;
+    }
+    return false;
+  }
+
   updateInterior(allowUpload) {
     if (!this.doors) return false;
     // A requested opening takes priority over a door the player is only facing.
@@ -168,15 +194,7 @@ export class DistrictDetails {
           this.buildings.compileInterior(staged);
         }
       }
-      if (interior && insideBuilding(foot[0],foot[2],interior.building)) {
-        const height=interior.floor+(this.doors.resumeInteriorHeight??0);
-        const origins=[[foot[0],interior.floor,foot[2]]];
-        if (height>interior.floor && height<interior.interiorTop) origins.unshift([foot[0],height,foot[2]]);
-        if (this.stream.player.reseatArrival(origins.map(point=>threeLocalToEcef(point,terrain.anchor)),true)) {
-          this.doors.resumeInterior = undefined;
-          this.doors.resumeInteriorHeight = undefined;
-        }
-      } else {
+      if (!interior) {
         const origins=vehicleArrival(vehicles,foot)??trafficArrival(traffic,foot)??gardenArrival(gardenWalls,foot);
         if (origins) this.stream.player.reseatArrival(origins.map(point=>threeLocalToEcef(point,terrain.anchor)),true);
       }

@@ -1,5 +1,6 @@
 import { BUILDING_LIMITS, BUILDING_VERSION, buildingFoundationBottom } from '../generation/buildings/model.js';
 import type { BuildingPacket, BuildingVertex, GeneratedBuilding } from '../generation/buildings/model.js';
+import { upperEdgeRange, wallStationPoint } from '../generation/buildings/storey-step.js';
 import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
 import type { Vec3 } from '../geo/linear.js';
 import { TriangleIndex } from './geometry.js';
@@ -63,6 +64,8 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
   let points = 0;
   for (const building of packet.buildings) {
     const top = Math.fround(building.baseY+building.height);
+    const step=building.storeyStep;
+    const lowerTop=step ? Math.fround(building.baseY+step.height) : top;
     if (!Number.isFinite(building.baseY) || !Number.isFinite(top) || top<=Math.fround(building.baseY) ||
         building.holes.length>BUILDING_LIMITS.maxFootprintPoints/3)
       throw new Error('INVALID_BUILDING_WALLS');
@@ -77,7 +80,7 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
     const openings = supplied ? ('edge' in supplied ? [supplied] : [...supplied]) : [];
     if (openings.length>BUILDING_LIMITS.maxPortalsPerBuilding || openings.some(entry=>!Number.isInteger(entry.edge) || entry.edge < 0 || entry.edge >= building.outer.length ||
         ![entry.left, entry.right, entry.floor, entry.top].every(Number.isFinite) || entry.left < 0 ||
-        entry.left >= entry.right || entry.right > 1 || entry.floor >= entry.top || entry.top > top + .0001 ||
+        entry.left >= entry.right || entry.right > 1 || entry.floor >= entry.top || entry.top > lowerTop + .0001 ||
         entry.solids.length % 3 || entry.solids.length > 3 * (2*BUILDING_LIMITS.maxFootprintPoints + 12 +
           4*BUILDING_LIMITS.maxEntryRisers + BUILDING_LIMITS.maxStairCollisionTrianglesPerCell) ||
         entry.solids.some(point => !point.every(Number.isFinite)))) throw new Error('INVALID_BUILDING_ENTRY');
@@ -116,12 +119,20 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
       let end=0;
       if(ringIndex===0)for(const entry of openings)if(entry.edge===i){
         const {left,right,floor,top:lintel}=entry;
-        panel(end,left,bottom(end),bottom(left),top);
+        panel(end,left,bottom(end),bottom(left),lowerTop);
         panel(left,right,bottom(left),bottom(right),floor);
-        panel(left,right,lintel,lintel,top);
+        panel(left,right,lintel,lintel,lowerTop);
         end=right;
       }
-      panel(end,1,bottom(end),bottomB,top);
+      panel(end,1,bottom(end),bottomB,lowerTop);
+      const upper=step&&ringIndex===0?upperEdgeRange(step,i,ring.length):null;
+      if(upper)panel(upper[0],upper[1],lowerTop,lowerTop,top);
+    }
+    if(step){
+      const [a,,b]=wallStationPoint(building.outer,step.start),[c,,d]=wallStationPoint(building.outer,step.end);
+      const offset=positions.length/3;
+      positions.push(a,lowerTop,b,a,top,b,c,lowerTop,d,c,top,d);
+      indices.push(offset,offset+2,offset+1,offset+1,offset+2,offset+3);
     }
     for (const entry of openings) for(const point of entry.solids) {
       indices.push(positions.length/3);

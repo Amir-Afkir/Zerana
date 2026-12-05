@@ -908,16 +908,18 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
         }
         reason = gameViewReadiness(keys);
         if(!reason && details.doors?.resumeInterior){
-          const bundles=[...streamSession.loaded].map(([key,bundle])=>({
-            ...bundle,buildings:roadSession.surfaceLayer.records.get(key)?.buildings??bundle.buildings,
-          }));
-          const nearby=spawnOrigins(world,bundles).filter(origin=>Math.hypot(...ecefToThreeLocal(origin,world))>.5);
-          if(!playerSession.reseatArrival(nearby)){
-            reason='checkpoint-interior-unavailable';
-            return;
+          if(!details.resumeArrival()){
+            const bundles=[...streamSession.loaded].map(([key,bundle])=>({
+              ...bundle,buildings:roadSession.surfaceLayer.records.get(key)?.buildings??bundle.buildings,
+            }));
+            const nearby=spawnOrigins(world,bundles).filter(origin=>Math.hypot(...ecefToThreeLocal(origin,world))>.5);
+            if(!playerSession.reseatArrival(nearby)){
+              reason='checkpoint-interior-unavailable';
+              return;
+            }
+            details.doors.resumeInterior=undefined;
+            details.doors.resumeInteriorHeight=undefined;
           }
-          details.doors.resumeInterior=undefined;
-          details.doors.resumeInteriorHeight=undefined;
           settledFrames=0;
           reason='checkpoint-reseated';
         }

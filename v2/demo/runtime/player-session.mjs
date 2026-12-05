@@ -123,11 +123,12 @@ export class PlayerSession {
     this.$('player-toggle').textContent = this.active ? 'Pause' : 'Marcher';
   }
   discardGround() {
-    this.pause();this.physics?.dispose();this.physics=null;this.player=null;this.root.visible=false;this.buttons();this.report();
+    this.pause();this.physics?.dispose();this.physics=null;this.player=null;this.requestedOrigin=undefined;this.root.visible=false;this.buttons();this.report();
   }
   install(packets, frame, origin, allowPreview, prepared, { firstPerson=false,lockWalkCamera=false,spawnLook,walkable,origins=[origin] }={}) {
     this.discardGround();
     this.root.visible = false; this.origin = origin; this.firstPerson = firstPerson; this.lockWalkCamera = lockWalkCamera;
+    this.requestedOrigin=origin;
     this.spawnLook=spawnLook; this.rebases = 0; this.runtimeError = null;
     this.clock = new FixedClock();
     try {

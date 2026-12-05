@@ -56,9 +56,7 @@ function overlaps(points, box) {
   return Math.min(...x)<box[2] && Math.max(...x)>box[0] && Math.min(...z)<box[3] && Math.max(...z)>box[1];
 }
 
-export function secondDoorClearance(building) {
-  const entrance=building.secondaryEntrance;
-  if(!entrance)return null;
+function doorClearance(building, entrance) {
   const a=building.outer[entrance.edge],b=building.outer[(entrance.edge+1)%building.outer.length];
   if(!a||!b)return null;
   const ex=b[0]-a[0],ez=b[2]-a[2],length=Math.hypot(ex,ez);
@@ -73,12 +71,15 @@ export function secondDoorClearance(building) {
   };
 }
 
-function locate(building, at, width, template, kind) {
+export function extraDoorClearances(building) {
+  return [building.secondaryEntrance,building.publicExit].filter(Boolean).map(entrance=>doorClearance(building,entrance)).filter(Boolean);
+}
+
+function locate(building, at, width, footprint, template, kind) {
   const door = at(width/2,0,0), along = at(width/2+1,0,0), inward = at(width/2,0,-1);
   const u = [along[0]-door[0],along[2]-door[2]], v = [inward[0]-door[0],inward[2]-door[2]];
   const entries = [rectangle(-width/2-.34,-.1,width/2+.34,1.5).map(([x,z])=>at(x+width/2,0,-z))];
-  const second=secondDoorClearance(building);
-  if(second)entries.push(second.corners);
+  for(const clearance of extraDoorClearances(building))entries.push(clearance.corners);
   const garage = building.garageAccess;
   if (garage) {
     for (const [site,halfWidth] of [[garage,1.6],[{edge:building.entryEdge,fraction:building.entryFraction??.5},.90]]) {
@@ -95,7 +96,7 @@ function locate(building, at, width, template, kind) {
   let best, closest = Infinity;
   for (const [ux,uz,vx,vz] of [[...u,...v],[...v,-u[0],-u[1]],[-u[0],-u[1],-v[0],-v[1]],[-v[0],-v[1],...u]]) {
     const local = ([x,,z]) => [(x-door[0])*ux+(z-door[2])*uz,(x-door[0])*vx+(z-door[2])*vz];
-    const rings = [building.outer,...building.holes].map(ring=>ring.map(local));
+    const rings = footprint.map(ring=>ring.map(local));
     const entryZones = entries.map(points=>points.map(local));
     const xs=rings[0].map(p=>p[0]), zs=rings[0].map(p=>p[1]);
     const [a,b,c,d]=template.bounds;
@@ -125,16 +126,16 @@ function locate(building, at, width, template, kind) {
 }
 
 /** Use a shared U-shaped opening for stacked flights, with separate departure and arrival lanes. */
-export function chooseStairs(building, at, width, elevations) {
+export function chooseStairs(building, at, width, elevations, footprint=[building.outer,...building.holes]) {
   if (elevations.length<2) return null;
   const rise=elevations[1]-elevations[0];
   if (elevations.length>2) {
     const maxRise=Math.max(...elevations.slice(1).map((height,i)=>height-elevations[i]));
-    const stacked=locate(building,at,width,layout('u',maxRise),'u');
+    const stacked=locate(building,at,width,footprint,layout('u',maxRise),'u');
     if (stacked) return {...stacked,elevations};
   }
   for (const kind of ['straight','l','u']) {
-    const stairs=locate(building,at,width,layout(kind,rise),kind);
+    const stairs=locate(building,at,width,footprint,layout(kind,rise),kind);
     if (stairs) return {...stairs,elevations:elevations.slice(0,2)};
   }
   return null;

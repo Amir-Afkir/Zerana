@@ -15,6 +15,7 @@ import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, pedestr
   plazaFrontageBuilding, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
 import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise, neighborhoodBaySpacing } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
+import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
 import { sceneryWindowGrid } from '../buildings/scenery-grid.mjs';
@@ -381,7 +382,7 @@ function waterLayer(frame, profile, cover) {
 function roofFaces(builder, frame, rings, ground, top, style, owner, roofReserve=0) {
   const roofColor = colorsOf(style.roofColor);
   const survey=fittedRoofFaces({...style,outer:ground[0],holes:ground.slice(1)},top);
-  if(survey&&(!style.roofRelief||builder.room(roofReserve+[...survey.surface,...survey.walls].reduce((vertices,face)=>vertices+face.length,0)))){
+  if(survey&&(!style.roofFitted||builder.room(roofReserve+[...survey.surface,...survey.walls].reduce((vertices,face)=>vertices+face.length,0)))){
     for(const panel of survey.surface)builder.face(panel,panel.map(()=>owner),roofColor,true);
     const wall=colorsOf(style.wallColor);
     for(const face of survey.walls)builder.face(face,face.map(()=>owner),wall);
@@ -422,7 +423,7 @@ function roofFaces(builder, frame, rings, ground, top, style, owner, roofReserve
     return;
   }
   const { indices } = triangulate(rings);
-  const flat = ground.flat().map(p => [p[0],top+(style.roofRelief?0:style.roofHeight),p[2]]);
+  const flat = ground.flat().map(p => [p[0],top+(style.roofFitted?0:style.roofHeight),p[2]]);
   for (let i = 0; i < indices.length; i += 3) {
     const face = indices.slice(i,i+3);
     builder.face(face.map(i=>flat[i]),[owner,owner,owner],roofColor,true);
@@ -526,6 +527,11 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     const top = baseY + style.height, wallColor = colorsOf(style.wallColor);
     const volume=lift===undefined?style:{...style,minHeightMeters:lift};
     const levels = facadeLevels(volume,style.height,style.groundFloorUse);
+    const stepped=style.storeyStep&&buildings.room(7*pointCount+32+roofReserve)
+      ? splitStoreyStep(ground[0],style.storeyStep) : null;
+    const lowerHeight=stepped?style.storeyStep.height:style.height;
+    const lowerTop=baseY+lowerHeight;
+    const lowerLevels=stepped ? {...levels,rows:1} : levels;
     const highRise=withFacades&&isHighRise(volume);
     const windowed=['residential','commercial','mixed','office'].includes(style.use)
       || style.use==='unknown'&&style.kind==='residential'&&style.floors>=2;
@@ -547,11 +553,28 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/baySpacing));
       const windows=!style.windowlessShaft&&(district||index===0&&(highRise||(streetWindows||plazaWindows)&&
         streetFacade(ring[i],ring[j],winding,streetWindows?streets:null,frame,plazaWindows)));
-      const bottom=(base-baseY)*levels.rows/style.height;
-      buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],top,b[2]],[a[0],top,a[2]]],
-        [owner,owner,owner,owner],wallColor,false,windows?sceneryWindowGrid(bays,bottom,facadeType,levels,style.height):undefined);
+      const bottom=(base-baseY)*lowerLevels.rows/lowerHeight;
+      buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],lowerTop,b[2]],[a[0],lowerTop,a[2]]],
+        [owner,owner,owner,owner],wallColor,false,windows?sceneryWindowGrid(bays,bottom,facadeType,lowerLevels,lowerHeight):undefined);
     }
-    if(style.roofRelief){
+    if(stepped){
+      const groundStep=splitStoreyStep(rings[0].map(([u,v])=>[u,0,v]),style.storeyStep);
+      const upper=stepped.upper.ring, upperRings=[groundStep.upper.ring.map(([u,,v])=>[u,v])];
+      const upperHeight=top-lowerTop,upperLevels={rows:levels.rows-1,first:levels.upper,upper:levels.upper};
+      for(let i=0;i<upper.length;i++){
+        const [a,b]=[upper[i],upper[(i+1)%upper.length]];
+        const length=Math.hypot(b[0]-a[0],b[2]-a[2]);
+        const bays=Math.max(1,Math.round(length/baySpacing));
+        buildings.face([[a[0],lowerTop,a[2]],[b[0],lowerTop,b[2]],[b[0],top,b[2]],[a[0],top,a[2]]],
+          [owner,owner,owner,owner],wallColor,false,windowed&&length>2.6 ?
+            sceneryWindowGrid(bays,0,style.kind==='residential'?2:3,upperLevels,upperHeight) : undefined);
+      }
+      const lowerRings=[groundStep.lower.ring.map(([u,,v])=>[u,v])];
+      roofFaces(buildings,frame,lowerRings,[stepped.lower.ring],lowerTop,{roofColor:0x75716a,roofHeight:0,roofStyle:'flat'},owner);
+      const base=3*(upper.length-2);
+      roofReserve+=base;
+      measuredRoofs.push({rings:upperRings,ground:[upper],top,style,owner,base});
+    }else if(style.roofFitted){
       const base=3*(pointCount+2*footprint.holes.length-2);
       roofReserve+=base;
       measuredRoofs.push({rings,ground,top,style,owner,base});

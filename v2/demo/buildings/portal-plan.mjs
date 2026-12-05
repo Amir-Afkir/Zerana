@@ -2,6 +2,7 @@ import earcut from 'earcut';
 import { FINISHED_FLOOR_OFFSET, MIN_CEILING_HEIGHT, PUBLIC_USES, SLAB_DEPTH } from '../../src/generation/buildings/storeys.ts';
 import { buildStairs, chooseStairs } from './interior-stairs.mjs';
 import { shelterLayout } from './shelter-layout.mjs';
+import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
 export { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 
 export const MAX_SAVED_DOORS = 1024;
@@ -67,6 +68,13 @@ export function insideBuilding(x, z, building) {
   return inRing(x, z, building.outer) && !building.holes.some(hole => inRing(x, z, hole));
 }
 
+export function insideBuildingLevel(x,y,z,building) {
+  if(building.storeyStep&&y>=building.baseY+building.storeyStep.height-.08){
+    return inRing(x,z,splitStoreyStep(building.outer,building.storeyStep).upper.ring);
+  }
+  return insideBuilding(x,z,building);
+}
+
 function quad(target, a, b, c, d) { target.push(a,b,c, a,c,d); }
 
 function upward(a, b, c) {
@@ -93,15 +101,18 @@ function triangulateFloor(rings, floor) {
 
 export function planInterior(building, {at, width, floor, ceiling, use, levels, stairBudget = 0, furnish = true, shelter = false}) {
   const rings = [building.outer, ...building.holes];
-  const perStorey=2*(rings.reduce((sum,ring)=>sum+ring.length,0)+2*building.holes.length+9)+40;
+  const upperRings=building.storeyStep ? [splitStoreyStep(building.outer,building.storeyStep).upper.ring] : rings;
+  const perStorey=2*(upperRings.reduce((sum,ring)=>sum+ring.length,0)+2*building.holes.length+9)+40;
   const count=Math.max(0,Math.min((levels?.rows??1)-1,Math.floor(stairBudget/perStorey)));
   const elevations=[floor,...Array.from({length:count},(_,i)=>floor+levels.first+i*levels.upper)];
-  const stair=chooseStairs(building,at,width,elevations);
+  const stair=chooseStairs(building,at,width,elevations,upperRings);
   const shelterPlan=shelter ? shelterLayout(building,{at,width,floor,stair,inside:insideBuilding}) : null;
   // The split between the two mouths is useful for the guardrail, but it is
   // collinear and adds no corner to the rectangular cutout in the slab.
   const cutout=stair?.kind==='u' ? stair.opening.filter((_,i)=>i!==1) : stair?.opening;
-  const opened=cutout ? [...rings,cutout.map(p=>stair.point(p,0))] : rings;
+  const opening=cutout?.map(p=>stair.point(p,0));
+  const opened=opening ? [...rings,opening] : rings;
+  const upperOpened=rings===upperRings ? opened : opening ? [...upperRings,opening] : upperRings;
   const floors = [], solids = [], furniture = [];
   floors.push(...triangulateFloor(rings,floor));
   const ceilingAt = (outline,height) => triangulateFloor(outline,height).reverse();
@@ -141,7 +152,7 @@ export function planInterior(building, {at, width, floor, ceiling, use, levels, 
       const height=stair.elevations[level];
       const underside=level===1 ? ceiling : height-SLAB_DEPTH;
       // The stair meets the finished floor exactly at the clear opening.
-      upperFloors.push(...triangulateFloor(opened,height));
+      upperFloors.push(...triangulateFloor(upperOpened,height));
       for (const [i,a] of stair.opening.entries()) {
         const b=stair.opening[(i+1)%stair.opening.length];
         quad(rims,stair.point(a,underside),stair.point(b,underside),stair.point(b,height),stair.point(a,height));
@@ -149,7 +160,7 @@ export function planInterior(building, {at, width, floor, ceiling, use, levels, 
       const next=level===last
         ? level+1===levels.rows ? building.baseY+building.height-.08 : floor+levels.first+level*levels.upper-SLAB_DEPTH
         : stair.elevations[level+1]-SLAB_DEPTH;
-      upperCeilings.push(...ceilingAt(level===last ? rings : opened,next));
+      upperCeilings.push(...ceilingAt(level===last ? upperRings : upperOpened,next));
       interiorTop=next;
     }
     solids.push(...upperCeilings,...stairs.barriers);

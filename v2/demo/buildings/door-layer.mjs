@@ -1,7 +1,7 @@
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { frameTransform, transformDirection, transformPoint } from '../../src/geo/floating-origin.ts';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
-import { doorKey, insideBuilding, MAX_SAVED_DOORS } from './portal-plan.mjs';
+import { doorKey, insideBuildingLevel, MAX_SAVED_DOORS } from './portal-plan.mjs';
 import { DoorVisuals } from '../render/door-visuals.mjs';
 
 const REACH = 2.45;
@@ -197,7 +197,7 @@ export class DoorLayer {
       if (!handle?.cell.root.visible) continue;
       const [x,y,z]=ecefToThreeLocal(ecef,handle.cell.packet.anchor);
       for (const {plan} of handle.doors) {
-        if (plan.interiorTop!==undefined && y>=plan.floor-.2 && y<plan.interiorTop && insideBuilding(x,z,plan.building)) {
+        if (plan.interiorTop!==undefined && y>=plan.floor-.2 && y<plan.interiorTop && insideBuildingLevel(x,y,z,plan.building)) {
           const height=Math.round(Math.max(0,y-plan.floor)*1000)/1000;
           return {interior:doorKey(plan.building),...(height>.04 ? {interiorHeight:height} : {})};
         }

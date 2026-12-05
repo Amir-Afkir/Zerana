@@ -230,6 +230,13 @@ test('street frontage distinguishes a corner shop entrance from a terminating re
   const corner=build([north,east,rear]);
   assert.equal(corner.entryEdge,0);
   assert.deepEqual(corner.shopFrontEdges,[1]);
+  const chamfer={...shell,outer:[[1200,1600],[2030,1600],[2260,1660],[2400,1850],[2400,2700],[1200,2700]]
+    .map(([x,y])=>[u(x),v(y)])};
+  const bentRoad=road('street','residential',[[100,1340],[2100,1340],[2460,1450],[2740,1730],[2740,3750]]);
+  const glazed=build([bentRoad,rear],chamfer);
+  assert.equal(glazed.entryEdge,0);
+  assert.ok(glazed.shopFrontEdges.includes(1)&&glazed.shopFrontEdges.includes(2));
+  assert.ok(!glazed.shopFrontEdges.includes(4));
   const path=road('path','footway',[[1580,3400],[1580,2704]]);
   const courtyard=build([path]);
   assert.equal(courtyard.entryEdge,2);
@@ -237,6 +244,14 @@ test('street frontage distinguishes a corner shop entrance from a terminating re
   assert.equal(build([north,east,path]).entryEdge,0);
   const forecourt=rect(u(900),v(1000),u(2600),v(1590));
   const adjoiningPath=road('path','footway',[[1580,2704],[1070,2704]]);
+  const northCrossing=road('path','crossing',[[1550,1100],[1550,1340],[1550,1520]]);
+  const eastCrossing=road('path','crossing',[[2480,2040],[2740,2040],[3110,2040]]);
+  assert.equal(build([north,east,northCrossing,path]).publicExit,undefined);
+  const commerce=build([north,east,northCrossing,eastCrossing,path,adjoiningPath]);
+  assert.equal(commerce.publicCrossing,true);
+  assert.equal(commerce.entryEdge,0);
+  assert.equal(commerce.publicExit.edge,1);
+  assert.equal(commerce.secondaryEntrance?.edge,2);
   const linked=build([north,east,path,adjoiningPath],shell,[],[],[[forecourt]]);
   assert.equal(linked.entryEdge,0);
   assert.equal(linked.secondaryEntrance?.edge,2);

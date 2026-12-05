@@ -9,6 +9,8 @@ import { fraction } from '../../src/generation/roads/exact.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { buildBuildingPacket, buildingVisualStyle, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
 import { buildingSeed } from '../../src/generation/buildings/model.ts';
+import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
+import { fitSurveyRoof } from '../../src/generation/buildings/roof.ts';
 import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { sampleTerrainGrid, sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
@@ -33,7 +35,7 @@ import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, windowCondition, windowConditionP
 import { STOREFRONT_SLOT, storefrontSlot } from '../../demo/render/storefront-signs.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
-import { facadeLevels, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
+import { facadeLevels, insideBuildingLevel, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
 import { entranceGround, entryCharacter, planEntryApproach, planEntryCover } from '../../demo/buildings/entry-approach.mjs';
 import { chooseStairs } from '../../demo/buildings/interior-stairs.mjs';
 import { districtPaving, updateDistrictApproaches } from '../../demo/render/district-paving.mjs';
@@ -379,12 +381,74 @@ test('classified compound roof heights can refine two mapped shells inside one s
   assert.ok(enriched.buildings.length);
   for(const building of enriched.buildings){
     const previous=plain.buildings.find(b=>b.id===building.id);
-    assert.equal(building.roofStyle,'compound');
-    assert.ok(building.roofHeight>1);
+    assert.ok(building.roofFitted);
+    assert.ok(['gable','hip','shed'].includes(building.roofStyle));
+    assert.ok(building.roofHeight>.6);
     assert.equal(building.height,previous.height);
     assert.equal(building.floors,previous.floors);
     assert.equal(building.entryEdge,previous.entryEdge);
   }
+});
+
+test('a surveyed low wing shares the ground floor while upper slabs and walls fit the main volume',()=>{
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19),n=2**address.level;
+  const center=[(address.x+.5)/n,(address.y+.5)/n],[mx,my]=metricAt(center);
+  const point=([x,z])=>[center[0]+x/mx,center[1]+z/my];
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),16);
+  const heights=Uint8Array.from({length:120},(_,i)=>i%12<5?36:i%12===5?49:94);
+  const shell={id:'shop-wing',sourceKey:'fixture',kind:'residential',groundFloorUse:'retail',heightMeters:6.7,levels:2,holes:[],
+    outer:[[-10,-6],[10,-6],[10,6],[1,6]].map(point),
+    surveyedRoofHeights:{bounds:[...point([-10,-6]),...point([10,6])],
+      columns:12,rows:10,heights}};
+  const packet=buildBuildingPacket(terrain,[shell],source);
+  validateBuildingPacket(packet,terrain);
+  const [building]=packet.buildings, step=building.storeyStep;
+  assert.ok(step);
+  const {lower,upper}=splitStoreyStep(building.outer,step);
+  const area=ring=>Math.abs(ring.reduce((sum,[x,,z],i)=>{
+    const [u,,v]=ring[(i+1)%ring.length];return sum+x*v-z*u;
+  },0))*.5;
+  assert.ok(Math.abs(area(lower.ring)+area(upper.ring)-area(building.outer))<1e-8);
+  const middle=ring=>ring.reduce(([x,z],p)=>[x+p[0]/ring.length,z+p[2]/ring.length],[0,0]);
+  const [lx,lz]=middle(lower.ring),[ux,uz]=middle(upper.ring);
+  const levels=facadeLevels(building,building.height,'retail'),floor=building.baseY+.018,elevation=building.baseY+step.height+.018;
+  assert.equal(step.height,levels.first);
+  assert.ok(insideBuildingLevel(lx,floor,lz,building));
+  assert.ok(!insideBuildingLevel(lx,elevation,lz,building));
+  assert.ok(insideBuildingLevel(ux,elevation,uz,building));
+
+  const z=Math.max(...building.outer.map(p=>p[2]));
+  const anchor=(x,y,inset)=>[ux+x-.75,y,z+inset];
+  const interior=planInterior(building,{at:anchor,width:1.5,floor,ceiling:floor+levels.roomHeight,use:'retail',levels,stairBudget:420});
+  assert.ok(interior.stairs&&interior.upperFloors.length);
+  assert.ok(interior.upperFloors.every(([x])=>x>lx));
+  assert.ok(interior.floors.some(([x])=>x<lx));
+
+  const physics=new TerrainPhysics([terrain],terrain.anchor);
+  physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,packet));
+  const move=(x,y,z,dx)=>physics.move({foot:[x,y,z],up:[0,1,0],height:1.8,radius:.30},[dx,0,0]).position[0];
+  const delta=lx-ux;
+  assert.ok(Math.abs(move(ux,floor,lz,delta)-lx)<.03,'no partition at the ground floor');
+  assert.ok(move(ux,elevation,lz,delta)>lx+1,'the new upper wall blocks access above the low wing');
+  const west=Math.min(...building.outer.map(p=>p[0]));
+  assert.ok(move(lx,elevation,lz,west-lx-1)<west-.9,'the former tall exterior wall leaves no phantom obstacle');
+  physics.dispose();
+});
+
+test('noisy roof samples keep a gable aligned to the long exterior walls',()=>{
+  const [u,v]=regionalMercator([1.95,47.93]);
+  const outer=[[0,0,0],[18,0,0],[18,0,9],[0,0,9]];
+  const coords=outer.map(([x,,z])=>[u+x*1e-8,v+z*1e-8]);
+  const heights=Uint8Array.from({length:13*9},(_,i)=>60+Math.round(30*(1-Math.abs(Math.floor(i/13)-4)/4)));
+  heights[2*13+3]=155;
+  const footprint={outer:coords,holes:[],kind:'residential',typology:'house',surveyedRoofHeights:{
+    bounds:[u,v,...coords[2]],columns:13,rows:9,heights}};
+  const roof=fitSurveyRoof(footprint,outer,6,'loire',null);
+  assert.equal(roof.roofStyle,'gable');
+  assert.ok(roof.roofHeight>2.45&&roof.roofHeight<3.35);
+  assert.equal(roof.roofDirectionDegrees%180,0);
+  const panels=fittedRoofFaces({...roof,outer},6);
+  assert.ok(panels.surface.flat().every(([,y])=>y<=6+roof.roofHeight+1e-8));
 });
 
 test('facade-only matches preserve massing and explicit finishes',()=>{
@@ -503,25 +567,6 @@ test('fitted roof panels cover a notched outline and leave its courtyard open',(
     assert.ok(result.surface.every(panel=>panel.every(point=>point[1]>=5)));
     assert.ok(result.walls.length>0);
   }
-});
-
-test('compound roof panels follow the entire outline and close their raised edges',()=>{
-  const outer=[[0,0,0],[9,0,0],[9,0,3.8],[8,0,3.8],[8,0,6],[0,0,6]];
-  const holes=[[[2,0,1.3],[2,0,2.1],[4,0,2.1],[4,0,1.3]]];
-  const heights=new Uint8Array([0,5,14,30,0,16,27,42,0,0,4,10,0,0,0,0]);
-  const roof=fittedRoofFaces({outer,holes,roofRelief:{columns:4,rows:4,heights}},5);
-  const area=points=>Math.abs(points.reduce((sum,[x,,z],i)=>{
-    const [u,,v]=points[(i+1)%points.length];
-    return sum+x*v-z*u;
-  },0))*.5;
-  assert.ok(Math.abs(roof.surface.reduce((sum,panel)=>sum+area(panel),0)-(area(outer)-area(holes[0])))<1e-6);
-  const points=roof.surface.flat();
-  assert.ok(points.some(([x,y,z])=>Math.hypot(x-6,y-7.7,z-2)<1e-6));
-  assert.ok(points.every(([,y])=>y>=5-1e-8));
-  const onPanel=([x,y,z])=>points.some(([u,v,w])=>Math.hypot(u-x,v-y,w-z)<1e-6);
-  assert.ok(roof.walls.length>8);
-  assert.ok(roof.walls.flat().every(([,y])=>y<=5.6+1e-6));
-  assert.ok(roof.walls.flat().filter(([,y])=>y>5+1e-6).every(onPanel));
 });
 
 test('buffered geometry is held by its source-core owner and retains a rotated ring key',()=>{
@@ -786,7 +831,7 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   view.remove(facade);
 });
 
-test('a shopfront and its service door have independent leaves and share one walkable room',()=>{
+test('two customer doors and a service door have independent leaves in one walkable shop',()=>{
   const id=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19),n=2**id.level;
   const center=[(id.x+.5)/n,(id.y+.5)/n],[mx,my]=metricAt(center);
   const point=(x,y)=>[center[0]+x/mx,center[1]+y/my];
@@ -795,7 +840,8 @@ test('a shopfront and its service door have independent leaves and share one wal
   const shop={id:'shop',sourceKey:'fixture',kind:'commercial',groundFloorUse:'retail',heightMeters:6,levels:1,holes:[],
     outer:[point(-6,-5),point(6,-5),point(6,5),point(-6,5)]};
   const base=buildBuildingPacket(terrain,[shop],elevation);
-  const building={...base.buildings[0],entryEdge:0,entryFraction:.5,
+  const building={...base.buildings[0],entryEdge:0,entryFraction:.5,publicCrossing:true,shopFrontEdges:[1],
+    publicExit:{edge:1,fraction:.5,setback:1.6},
     secondaryEntrance:{id:'17',edge:2,fraction:.5,setback:1.6,service:true}};
   const packet={...base,buildings:[building]};
   validateBuildingPacket(packet,terrain);
@@ -804,13 +850,15 @@ test('a shopfront and its service door have independent leaves and share one wal
   view.deferInteriors=true;
   const cell={root:new Group(),resources:new Set(),packet:terrain};
   const facade=view.stage(cell,packet);
-  const [front,service]=facade.doors;
-  assert.equal(facade.doors.length,2);
+  const [front,exit,service]=facade.doors;
+  assert.equal(facade.doors.length,3);
   assert.equal(front.id,'fixture/shop');
+  assert.equal(exit.id,'fixture/shop/access/crossing');
   assert.equal(service.id,'fixture/shop/access/17');
   assert.equal(front.collision.edge,0);
   assert.equal(service.collision.edge,2);
-  assert.ok(front.room&&!service.room&&front.width>service.width&&front.glass&&!service.glass);
+  assert.ok(front.room&&!exit.room&&!service.room&&front.width>service.width&&front.glass&&exit.glass&&!service.glass);
+  assert.ok(exit.width>=2);
   const physics=new TerrainPhysics([terrain],terrain.anchor);
   physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,packet,undefined,undefined,
     new Map([[building.id,facade.doors.map(door=>door.collision)]])));
@@ -821,14 +869,18 @@ test('a shopfront and its service door have independent leaves and share one wal
     return physics.move({foot,up:[0,1,0],height:1.8,radius:.30},[-dz*2.6,0,dx*2.6]).position;
   };
   const inside=(position,portal)=>(position[0]-portal.hinge[0])*portal.dz-(position[2]-portal.hinge[2])*portal.dx<0;
-  layer.restore([service.id]);
+  layer.restore([exit.id,service.id]);
   const handle=layer.add(cell,facade.doors,physics);
   assert.strictEqual(handle.doors[1].room,front);
+  assert.strictEqual(handle.doors[2].room,front);
   assert.ok(!inside(travel(front),front));
   const arrived=travel(service);
   assert.ok(inside(arrived,service));
+  const exited=travel(exit);
+  assert.ok(inside(exited,exit));
   const records=new Map([['shop',{portals:handle}]]);
   assert.equal(layer.interiorAt(threeLocalToEcef(arrived,terrain.anchor),records).interior,front.id);
+  assert.equal(layer.interiorAt(threeLocalToEcef(exited,terrain.anchor),records).interior,front.id);
   layer.release(handle);
   layer.dispose();
   physics.dispose();
