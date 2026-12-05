@@ -48,6 +48,8 @@ interface BuildingContext {
   readonly allowMappedEntrances?: boolean;
   readonly roadGraph?: RoadGraph;
   readonly waterFootprints?: readonly HydroFootprint[];
+  /** Finished hall level in the same datum as the terrain source. */
+  readonly stationFloorMeters?: number;
 }
 interface RoadLine {
   readonly a: BuildingPoint;
@@ -916,6 +918,7 @@ function makeBuilding(
   gradeFor: ReturnType<typeof buildingGradeSampler>, measuredNeighbourTop: (neighbour:NearbyBuilding)=>number,
   plazaObstructed?: (point:BuildingPoint)=>boolean,
   approachObstructed?: (point:BuildingPoint)=>boolean,
+  stationFloorMeters?:number,
 ): GeneratedBuilding | null {
   const local: BuildingVertex[][] = [];
   let high=-Infinity, low=Infinity;
@@ -930,9 +933,23 @@ function makeBuilding(
   if (high-low>L.maxFoundationDropMeters) return null;
   const lift=footprint.minHeightMeters;
   const reference=gradeFor(footprint,high);
-  const grade=lift===undefined?high:reference;
+  let grade=lift===undefined?high:reference;
+  let stationFloor: number|undefined;
+  if(footprint.stationEntrances?.length&&lift===undefined&&stationFloorMeters!==undefined){
+    const {longitudeRad,latitudeRad}=unprojectMercator({u:owner[0],v:owner[1]});
+    stationFloor=ecefToThreeLocal(geodeticToEcef(geodeticRadians(longitudeRad,latitudeRad,
+      meters(stationFloorMeters))),terrain.anchor)[1];
+    grade=stationFloor-.03-FINISHED_FLOOR_OFFSET;
+    for (const ring of local) {
+      for (let i=0;i<ring.length;i++) {
+        const [x,y,z]=ring[i]!;
+        ring[i]=[x,Math.min(y,grade),z];
+      }
+    }
+  }
   if (Math.max(grade-low,high-grade)>L.maxFoundationDropMeters) return null;
-  const floorsByEdge=lift===undefined?foundationFloors(rings,local,terrain,elevation):[];
+  let floorsByEdge=lift===undefined?foundationFloors(rings,local,terrain,elevation):[];
+  if(stationFloor!==undefined)floorsByEdge=floorsByEdge.map(ring=>ring.map(y=>y===null?null:Math.min(y,grade)));
   const hasDepression=floorsByEdge.some(ring=>ring.some(y=>y!==null));
   if (floorsByEdge.some(ring=>ring.some(y=>y!==null&&grade-y>L.maxFoundationDropMeters))) return null;
   const plan=bounds(rings[0]!);
@@ -1183,7 +1200,7 @@ export function buildBuildingPacket(
       inRing(point,outer)&&!holes.some(hole=>inRing(point,hole))) : undefined;
     const input=useMarkers ? footprint : footprint.mappedEntrances ? {...footprint,mappedEntrances:[]} : footprint;
     const result=makeBuilding(input,rings,terrain,elevation,owner,m,roads,adjacent,plazas,gradeFor,measuredNeighbourTop,
-      plazaObstructed,approachObstructed);
+      plazaObstructed,approachObstructed,context.stationFloorMeters);
     if (!result) continue;
     const size=buildingBytes(result);
     if (bytes+size>L.maxCellBytes) break;

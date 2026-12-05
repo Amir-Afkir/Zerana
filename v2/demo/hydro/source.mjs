@@ -6,6 +6,7 @@ import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
 import { buildRoadSurface,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
+import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, preparePlaceArc } from '../regional/place-arc.mjs';
 import { buildRealEngineeringRegion, engineeringRegionAt, REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
@@ -536,15 +537,18 @@ export class HydroSource {
       ? {...profile,openFraction:1} : profile):r.bridgeProfiles;
     const crossings=job.streetDetails||job.visuals ? collectRoadCrossings(r.graph,job.id,r.crossingPoints) : [];
     const bridges=prepareBridgeMeshes(roadTerrain,bridgeProfiles,{cutGround:true,crossings});
+    const arcDatum=job.visuals ? placeArcDatum(r.raw,job.id) : undefined;
+    const placeArc=preparePlaceArc(roadTerrain,r.raw,arcDatum);
     const baseGround=shore?.packet??bed;
-    const ground=cutTerrainForRoads(baseGround,bridges.terrainContacts,water);
+    const ground=cutTerrainForRoads(baseGround,[...bridges.terrainContacts,...(placeArc?.contacts??[])],water);
     const groundProof=ground!==baseGround&&water.triangleCount?certifyHydroTriangles({
       ...ground,indices:ground.indices.subarray(0,ground.wallStart),
     },water,undefined,shore?.contacts??[]):null;
     if(groundProof&&!groundProof.passed)throw Error('HYDRO_ROAD_CONTACT_CONFLICT');
     const buildRoads=street=>{
       const roads=buildRoadSurface(r.drapedGraph,roadTerrain,shore?.dryPanels,street,bridges.contacts);
-      return appendRetainingWalls(bridges.appendTo(roads),roadTerrain,r.retainingWalls);
+      const structured=appendRetainingWalls(bridges.appendTo(roads),roadTerrain,r.retainingWalls);
+      return placeArc?.appendTo(structured)??structured;
     };
     let roadSurface;
     if(job.streetDetails)try{
@@ -560,7 +564,8 @@ export class HydroSource {
     const bridgeState=r.bridgeProfiles.map(p=>[p.key,p.structuralStyle,job.bridgeOpen===true&&['lift','bascule'].includes(p.structuralStyle)]);
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
     const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
-      landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[])]);abort(signal);
+      landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[]),
+      ...(placeArc?[PLACE_ARC_REVISION]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){
@@ -588,10 +593,13 @@ export class HydroSource {
     const catalog=catalogLandCover(job.id);
     const footprints=regional?.mergeBuildings(r.buildingFootprints)??r.buildingFootprints;
     if(footprints.length)try{
-      buildings=buildBuildingPacket(packet,footprints,source,{roadGraph:r.graph,waterFootprints:r.profile.footprints,
+      buildings=buildBuildingPacket(packet,placeArc?placeArcBuildingFootprints(footprints,r.raw,arcDatum):footprints,source,
+        {roadGraph:r.graph,waterFootprints:r.profile.footprints,
         pedestrianAreas:[...(catalog.pedestrianAreas??[]),...(regional?.pedestrianAreas??[])],
         mappedPlazas:r.mappedPlazas,plazaNeighbours:r.plazaNeighbours,approachNeighbours:r.approachNeighbours,
-        allowMappedEntrances:r.allowMappedEntrances});
+        allowMappedEntrances:r.allowMappedEntrances,
+        ...(arcDatum!==undefined?{stationFloorMeters:PLACE_ARC_HALL_FLOOR+arcDatum}:{}),
+      });
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
     const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[])];
     const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,

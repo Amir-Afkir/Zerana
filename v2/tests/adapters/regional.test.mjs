@@ -8,6 +8,20 @@ import {RegionalSource} from '../../demo/regional/regional-source.mjs';
 import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembly.mjs';
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {prepareRegionalData} from '../../scripts/regional-data.mjs';
+import {preparePlaceArc, placeArcDatum} from '../../demo/regional/place-arc.mjs';
+import {geodeticDegrees} from '../../src/geo/geodetic.ts';
+import {geodeticToEcef} from '../../src/geo/ecef.ts';
+import {cellId, MercatorCellScheme} from '../../src/geo/mercator-cell-scheme.ts';
+import {ecefToThreeLocal} from '../../src/geo/three-frame.ts';
+import {buildRoadGraph} from '../../src/generation/roads/kernel.ts';
+import {buildRoadSurface} from '../../src/generation/roads/surface.ts';
+import {buildTerrainCell} from '../../src/generation/terrain/terrain-builder.ts';
+import {cutTerrainForRoads} from '../../src/generation/terrain/road-contact.ts';
+import {TerrainSampler} from '../../src/generation/terrain/terrain-sampler.ts';
+import {syntheticElevation} from '../../src/generation/terrain/synthetic-elevation.ts';
+import {TriangleIndex} from '../../src/physics/geometry.ts';
+import {TerrainPhysics} from '../../src/physics/terrain-physics.ts';
+import {MetricPlayer} from '../../src/runtime/metric-player.ts';
 
 const baseUrl = 'https://test.example/regional';
 const polygon = [[[-.0001, .0001], [.0001, .0001], [.0001, .0002], [-.0001, .0002], [-.0001, .0001]]];
@@ -16,6 +30,53 @@ const json = (dir, file, value) => writeFile(join(dir, file), JSON.stringify(val
 const packConfig = sources => ({revision: 'test-1', levels: [16], haloMeters: 0, sources});
 const source = (id, collection, extra = {}) => ({
   id, collection, input: `${id}.geojson`, provider: 'Test data', observedAt: '2024-06-05', ...extra,
+});
+
+test('Place d’Arc connects both approaches through the gallery across cell boundaries',()=>{
+  const route=[
+    [1.90516117,47.90783989],[1.90558964,47.90783489],[1.90571158,47.90776402],
+    [1.90588557,47.90776564],[1.90603317,47.90774901],[1.90602145,47.90766790],
+    [1.90574503,47.90744031],[1.90553385,47.90729434],[1.90532639,47.90696838],
+    [1.90525454,47.90681741],[1.90515909,47.90664281],[1.90507677,47.90648003],
+    [1.90504632,47.90639874],
+  ];
+  const scheme=new MercatorCellScheme(),level=19,datum=-116;
+  const addresses=route.map(p=>scheme.getCellAt(geodeticDegrees(...p,0),level));
+  const min=axis=>Math.min(...addresses.map(id=>id[axis])),max=axis=>Math.max(...addresses.map(id=>id[axis]));
+  const elevation={...syntheticElevation('flat'),id:'fixture/orleans-station-lidar/v1',surveyDatumOffsetMeters:datum};
+  const sampler=new TerrainSampler(elevation),graph=buildRoadGraph([]),packets=[],walkable=new Map();
+  for(let y=min('y');y<=max('y');y++)for(let x=min('x');x<=max('x');x++){
+    const id=cellId(level,x,y),terrain=buildTerrainCell(id,sampler,16);
+    const location=preparePlaceArc(terrain,elevation,placeArcDatum(elevation,id));
+    if(!location){packets.push(terrain);continue;}
+    const road=location.appendTo(buildRoadSurface(graph,terrain));
+    const cut=cutTerrainForRoads(terrain,location.contacts);
+    packets.push(cut);
+    walkable.set(cut,new TriangleIndex(road.positions,road.walkableIndices));
+  }
+  assert.ok(walkable.size>2);
+  const frame=packets[0].anchor, physics=new TerrainPhysics(packets,frame,{maxCells:packets.length,walkable});
+  const points=route.map(location=>ecefToThreeLocal(geodeticToEcef(geodeticDegrees(...location,0)),frame));
+  const toEcef=(point,height)=>geodeticToEcef(geodeticDegrees(...point,height));
+  const follow=(way,height)=>{
+    const player=new MetricPlayer(toEcef(route[way[0]],height),frame,physics,true);
+    for(const i of way.slice(1)){
+      const target=points[i];
+      let distance=Infinity;
+      for(let step=0;step<1100&&distance>.16;step++){
+        const [x,,z]=ecefToThreeLocal(player.state.ecefPosition,frame);
+        distance=Math.hypot(target[0]-x,target[2]-z);
+        player.look(Math.atan2(target[0]-x,z-target[2])-player.state.headingRad,0);
+        player.step(1/60,{forward:1,right:0,jump:false,sprint:false});
+      }
+      assert.ok(distance<.24,`approach ${i} stopped ${distance.toFixed(2)} m away at ${ecefToThreeLocal(player.state.ecefPosition,frame).map(v=>v.toFixed(2))}, grounded ${player.state.grounded}, boundary ${player.state.boundaryBlocked}`);
+    }
+    return ecefToThreeLocal(player.state.ecefPosition,frame)[1];
+  };
+  const order=points.map((_,i)=>i);
+  assert.ok(follow(order,.76)<.45);
+  assert.ok(follow(order.reverse(),.03)>.65);
+  physics.dispose();
 });
 
 test('Semoy mapped public surfaces paint the parvis and preserve its smaller green islands', () => {
