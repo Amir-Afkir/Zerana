@@ -10,7 +10,7 @@ import { doorKey, facadeDoorBand, facadeLevels, facadeWindowBand, planInterior, 
 import { entranceGround, entryCharacter, planEntryApproach, planEntryCover } from '../buildings/entry-approach.mjs';
 import { districtGarden } from './district-frontage.mjs';
 import { districtApproach } from './district-paving.mjs';
-import { facadeWeathering } from './facade-weathering.mjs';
+import { facadeWeathering, RUNOFF_DRAIN, RUNOFF_DROP_SCALE, RUNOFF_RANGE } from './facade-weathering.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT, houseWindowFunctions, houseWindowSurface, houseWindowShadow } from './facade-glazing.mjs';
 import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, PLAIN_WINDOW_SLOT, windowCondition, windowConditionPhase, windowConditionFunctions } from './window-condition.mjs';
 import { STOREFRONT_ASPECT, STOREFRONT_SLOT, drawStorefrontMask, storefrontSignFunctions, storefrontSlot, storefrontTexture } from './storefront-signs.mjs';
@@ -147,7 +147,7 @@ function meshData() {
   let roofX = 1, roofZ = 0;
   // A facade panel shares a hard normal across its four vertices. Adjacent
   // panels can also change material tint independently within the same draw.
-  function polygon(points, color, finish = FINISH.smooth, isRoof = false, grid, moduleUv) {
+  function polygon(points, color, finish = FINISH.smooth, isRoof = false, grid, moduleUv, runoff) {
     const [a, b, c] = points;
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
@@ -172,7 +172,15 @@ function meshData() {
           grid ? Math.round((grid.width + WINDOW_RHYTHM_GRID_STRIDE * grid.rhythm + WINDOW_PARITY_GRID_STRIDE * grid.parity
             + (grid.urban ? URBAN_WINDOW_GRID_OFFSET : 0) + (grid.damage ? DAMAGE_GRID_FLAG : 0)) * 256) : 0);
       }
-      windowBands.push(grid ? grid.bottom : 0,grid ? grid.top : 0);
+      if(grid)windowBands.push(grid.bottom,grid.top);
+      else if(runoff){
+        const {edge,station,sill,reach}=runoff;
+        const distance=(x-edge.a[0])*edge.dx+(z-edge.a[2])*edge.dz-station;
+        const position=Math.round(65535*(.5+.5*distance/RUNOFF_RANGE));
+        const drop=sill===undefined ? RUNOFF_DRAIN :
+          Math.max(1,Math.min(RUNOFF_DRAIN-1,1+Math.round(RUNOFF_DROP_SCALE*(sill-y)/reach)));
+        windowBands.push(position,drop);
+      }else windowBands.push(0,0);
       if(facadeEdge&&!isRoof&&Math.abs(normalY)<.18){
         const {a,b,dx,dz,length}=facadeEdge;
         const t=Math.max(0,Math.min(1,((x-a[0])*dx+(z-a[2])*dz)/length));
@@ -208,13 +216,15 @@ function wallPoint(edge, distance, height, offset = 0) {
     height, edge.a[2] + distance * edge.dz - offset * edge.dx];
 }
 
-function wall(data, edge, start, end, low, high, color, offset = 0, finish = FINISH.smooth, moduleUv) {
+function wall(data, edge, start, end, low, high, color, offset = 0, finish = FINISH.smooth, moduleUv, runoff) {
   if (end - start < 0.001 || high - low < 0.001) return;
+  if(!runoff&&!moduleUv&&offset===0&&edge.drainage!==undefined&&end>edge.drainage-.32&&start<edge.drainage+.32)
+    runoff={edge,station:edge.drainage};
   data.polygon([wallPoint(edge, start, low, offset), wallPoint(edge, start, high, offset),
-    wallPoint(edge, end, high, offset), wallPoint(edge, end, low, offset)], color, finish, false, undefined, moduleUv);
+    wallPoint(edge, end, high, offset), wallPoint(edge, end, low, offset)], color, finish, false, undefined, moduleUv,runoff);
 }
 
-function zincDrainage(data,edge,building,top) {
+function drainStation(edge,building) {
   if (!edge.isEntrance || edge.partyWall || edge.length<3 || building.height>13 ||
       !['gable','hip','mansard'].includes(building.roofStyle) || building.kind!=='residential') return;
   if (building.holes.length || building.roofHeight<.12) return;
@@ -229,6 +239,12 @@ function zincDrainage(data,edge,building,top) {
     along=edge.length-along;
     if (Math.abs(along-(edge.entryFraction??.5)*edge.length)<.95) return;
   }
+  return along;
+}
+
+function zincDrainage(data,edge,building,top) {
+  const along=edge.drainage;
+  if(along===undefined)return;
   const ground=edge.a[1]+(edge.b[1]-edge.a[1])*along/edge.length;
   const zinc=fadedColor(0x7d8582), shadow=fadedColor(0x616969);
   const corners=[
@@ -259,9 +275,10 @@ function buildFoundation(data, edge, building, color) {
   const bottomB = buildingFoundationBottom(building, edge.ringIndex, edge.index, edge.b[1], .12);
   const a = wallPoint(edge, 0, bottomA), b = wallPoint(edge, edge.length, bottomB);
   const topA = wallPoint(edge, 0, baseY), topB = wallPoint(edge, edge.length, baseY);
+  const runoff=edge.drainage===undefined ? undefined : {edge,station:edge.drainage};
   // Triangles keep the foundation attached when only one end of this edge is downhill.
-  data.polygon([a, topA, topB], color, FINISH.stone);
-  data.polygon([a, topB, b], color, FINISH.stone);
+  data.polygon([a, topA, topB], color, FINISH.stone,false,undefined,undefined,runoff);
+  data.polygon([a, topB, b], color, FINISH.stone,false,undefined,undefined,runoff);
 }
 
 function openingReveal(data, edge, left, right, low, high, palette, depth) {
@@ -708,7 +725,9 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
 
     wall(data, edge, start, left, low, high, wallTint, 0, finish);
     wall(data, edge, right, end, low, high, wallTint, 0, finish);
-    wall(data, edge, left, right, low, bottom, wallTint, 0, finish);
+    const runoff=!portalBay&&!shop&&bottom-low>.001 ?
+      {edge,station:left+openingWidth*(variant<.5 ? .22 : .78),sill:bottom,reach:Math.min(.86,bottom-low)} : undefined;
+    wall(data, edge, left, right, low, bottom, wallTint, 0, finish, undefined, runoff);
     wall(data, edge, left, right, top, high, wallTint, 0, finish);
     let portal=false;
     if (portalBay) {
@@ -860,6 +879,10 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
         damage:phase!==undefined,bottom:phase===undefined ? Math.round(65535*windows.bottom/storey) : Math.round(4095*windows.bottom/storey)*16+phase,
         top:Math.round(65535*windows.top/storey) } : undefined;
     const start = first * width, end = last * width;
+    if(!grid){
+      wall(data,edge,start,end,bottom,ceiling,color,0,finish);
+      return;
+    }
     data.polygon([wallPoint(edge,start,bottom),wallPoint(edge,start,ceiling),wallPoint(edge,end,ceiling),
       wallPoint(edge,end,bottom)],color,finish,false,grid);
   };
@@ -1232,6 +1255,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
       const sideGarage=building.garageAccess&&building.garageAccess.edge!==building.entryEdge;
       const reserve = edge.isEntrance ? Math.min(Math.max(0,remainingBays-1),(building.shopFrontEdges?.length ?? 0)+Number(!!sideGarage)) : 0;
       const edgeBudget = Math.min(remainingBays-reserve, Math.ceil(bayBudget * (edge.isEntrance ? 0.65 : 0.35)));
+      edge.drainage=drainStation(edge,building);
       const used = buildFacade(data, building, edge, top, palette, style, edgeBudget, levels);
       zincDrainage(data,edge,building,top);
       remainingBays = Math.max(0,remainingBays-used);
@@ -1344,7 +1368,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v20/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}/${!!shopSigns}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v21/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}/${!!shopSigns}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
@@ -1425,7 +1449,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       plinth *= interiorWall ? 0. : masonryBase;
       float contact = 1.0 - smoothstep(.015,.72,interiorWall ? vBuildingGroundHeights.y : vBuildingGroundHeights.x);
       diffuseColor.rgb *= mix(vec3(1.),vec3(.87,.83,.76),plinth);
-      ${scans ? facadeWeathering : 'float facadeDamp=0.;'}
+      ${scans ? facadeWeathering : 'float facadeDamp=0., plasterLoss=0.;'}
       ${scans ? `
       float scanLayer=-1., period=1.;
       if (finish==1. || cutStone) scanLayer=${SCAN.plaster}.;
@@ -1537,7 +1561,16 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         vec2 edge=halfWindow-abs(p);
         vec2 coverage=smoothstep(-gridAA,gridAA,edge);
         float mask=coverage.x*coverage.y;
-        if(windowParity>.5&&abs(mod(bay,2.)-(windowParity-1.))>.5)mask=0.;
+        bool windowPresent=windowParity<.5||abs(mod(bay,2.)-(windowParity-1.))<.5;
+        if(!windowPresent)mask=0.;
+        ${scans ? `
+        if(windowPresent&&gl_FrontFacing&&masonryBase>0.&&closeDetail>.001&&vBuildingGroundHeights.x<99.&&p.y<-halfWindow.y){
+          float dripX=abs(p.x-.60*parity*halfWindow.x);
+          float taper=1.-smoothstep(.043,.16+.12*wallExposure.b,-p.y-halfWindow.y);
+          float wet=(1.-smoothstep(.016,.043+gridAA.x,dripX))*taper*closeDetail*(.36+.56*wallExposure.r);
+          diffuseColor.rgb*=mix(vec3(1.),vec3(.76,.71,.64),wet);
+          facadeDamp=max(facadeDamp,wet);
+        }` : ''}
         vec2 inset=smoothstep(vec2(.022)-gridAA,vec2(.022)+gridAA,edge);
         float mullion=smoothstep(.007-gridAA.x,.007+gridAA.x,abs(p.x));
         float glass=inset.x*inset.y*mullion;
@@ -1598,6 +1631,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       #include <roughnessmap_fragment>
       roughnessFactor = ${scans ? 'mix(materialRoughness,max(.35,scanSurface.b),scanWeight)' : 'materialRoughness'};
       roughnessFactor = mix(roughnessFactor,min(roughnessFactor,.62),.55*facadeDamp);
+      roughnessFactor = mix(roughnessFactor,max(roughnessFactor,.91),.68*plasterLoss);
     `);
     if(scans)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
       '#include <normal_fragment_maps>\n'+scanNormal);

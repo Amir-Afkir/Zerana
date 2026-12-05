@@ -160,6 +160,12 @@ Les vitres détaillées et les fenêtres peintes sur le mur partagent la sélect
 
 Les prises à hauteur de joueur montrent une devanture condamnée à Orléans, des éclats à Semoy et Tétouan, et une fissure à Paris. Les quatre marches appariées gardent 25 cellules visibles et les mêmes effectifs de bâtiments et d’entrées. Le 95e centile du temps entre images reste entre 16,7 et 16,8 ms dans ces parcours sur la machine de test. L’indicateur de rendu donne 144 appels à Tétouan et 132 à Orléans dans les vues appariées. Ces observations portent sur les trajets instrumentés.
 
+## Coulures et enduits
+
+Sur 49 tuiles vectorielles de Semoy, Orléans, Tétouan et Tokyo, les 14 630 entités de la couche des bâtiments décrivent notamment le type, la hauteur et la relation entre volumes. La couche fournit des indices de construction et l’usure est simulée. La descente en zinc et sa coulure partagent la même position. Sous les appuis de fenêtre, l’écoulement descend progressivement sur le panneau qui prolonge chaque ouverture. L’humidité est plus diffuse à la sortie des descentes et au pied des murs. Elle obscurcit les surfaces minérales et change la couleur et la rugosité de l’enduit par plaques.
+
+Les panneaux proches réemploient les deux valeurs de 16 bits déjà allouées aux baies. Les façades simplifiées suivent leur propre grille de fenêtres pour prolonger les traces sous les baies visibles. Le matériau réutilise le grain et les scans déjà en mémoire pendant le rendu de la façade. Les marques s’estompent à mesure que le bâtiment s’éloigne.
+
 ## Enseignes des commerces
 
 Les 152 tuiles archivées contiennent 37 954 points de lieux, dont 3 116 restaurants, 1 373 cafés et 308 boulangeries. Les points strictement à l’intérieur de l’empreinte alimentent la catégorie de la devanture. Les cours sont exclues. Une catégorie explicitement renseignée sur un commerce reste prioritaire. Plusieurs catégories différentes sous une même emprise donnent une enseigne générique. Ce relevé a fourni une catégorie à 2 754 des 43 235 empreintes décodées. Sur ces tuiles, 91 rez-de-chaussée ont aussi été reconnus comme commerces grâce aux catégories supplémentaires.

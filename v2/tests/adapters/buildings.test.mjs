@@ -28,6 +28,7 @@ import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
 import { BuildingView } from '../../demo/render/building-view.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT } from '../../demo/render/facade-glazing.mjs';
+import { RUNOFF_DRAIN, RUNOFF_DROP_SCALE, RUNOFF_RANGE } from '../../demo/render/facade-weathering.mjs';
 import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, windowCondition, windowConditionPhase } from '../../demo/render/window-condition.mjs';
 import { STOREFRONT_SLOT, storefrontSlot } from '../../demo/render/storefront-signs.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
@@ -39,6 +40,44 @@ import { districtPaving, updateDistrictApproaches } from '../../demo/render/dist
 import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
 
 const metadata={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
+
+test('facade runoff follows the modeled sill and zinc downpipe in the reused window-band attribute',()=>{
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const house={id:'runoff',sourceKey:'fixture',outer:[[0,0,0],[12,0,0],[12,0,8],[0,0,8]],holes:[],
+    baseY:.04,height:6,roofHeight:1.2,floors:2,kind:'residential',typology:'house',groundFloorUse:'residential',
+    wallMaterial:'plaster',roofStyle:'hip',profile:'loire',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,
+    entryEdge:0,entryFraction:.35};
+  const stage=(building)=>view.stage(cell,{terrainSourceId:'fixture',buildings:[building]});
+  const first=stage(house), second=stage(house);
+  const attr=first.geometry.attributes;
+  assert.ok(attr.buildingWindowBand.array instanceof Uint16Array && attr.buildingWindowBand.itemSize===2);
+  assert.deepEqual(attr.buildingWindowBand.array,second.geometry.attributes.buildingWindowBand.array);
+  let drains=0,sillTops=0,sillBottoms=0;
+  for(let i=0;i<attr.position.count;i++){
+    const bands=attr.buildingWindowBand.array;
+    if(bands[i*2+1]===0||attr.buildingGrid.getZ(i)!==0||Math.abs(attr.position.getZ(i))>1e-5)continue;
+    assert.ok(attr.normal.getZ(i)<-.99);
+    const y=attr.position.getY(i),drop=bands[i*2+1];
+    if(drop===RUNOFF_DRAIN){
+      const station=attr.position.getX(i)-(2*bands[i*2]/65535-1)*RUNOFF_RANGE;
+      assert.ok(Math.abs(station-11.63)<.005);
+      drains++;
+    }else if(drop===1){
+      assert.ok(y>.3);
+      sillTops++;
+    }else{
+      assert.ok((drop-1)/RUNOFF_DROP_SCALE>.25);
+      sillBottoms++;
+    }
+  }
+  assert.ok(drains>0&&sillTops>=4&&sillTops===sillBottoms);
+  const flat=stage({...house,roofStyle:'flat',roofHeight:0});
+  const flatBands=flat.geometry.attributes.buildingWindowBand.array;
+  assert.ok(!flatBands.some((band,i)=>i%2===1&&band===RUNOFF_DRAIN));
+  assert.deepEqual(first.doors[0].hinge,second.doors[0].hinge);
+  for(const handle of [first,second,flat])view.remove(handle);
+});
 
 test('street-facing damage is deterministic and uses existing glazing or ground window grid',()=>{
   const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
