@@ -24,7 +24,8 @@ import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { MetricPlayer } from '../../src/runtime/metric-player.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { normalizeBuildingProperties } from '../../demo/buildings/mapbox-buildings.mjs';
-import { applyRoofSurvey,compileRoofSurvey,loadRoofSurvey } from '../../demo/regional/roof-survey.mjs';
+import { applyRoofSurvey,compileRoofSurvey,compileStationProfiles,loadRoofSurvey } from '../../demo/regional/roof-survey.mjs';
+import orleansStation from '../../demo/regional/catalog/orleans-station.json';
 import loireRoofs from '../../demo/regional/catalog/loire-roofs.json';
 import combleuxRoofs from '../../demo/regional/catalog/combleux-roofs.json';
 import semoyRoofs from '../../demo/regional/catalog/semoy-roofs.json';
@@ -354,6 +355,41 @@ test('survey roofs retain the mapped identity and reject competing footprint mat
   assert.equal(applyRoofSurvey(tile,compileRoofSurvey([row,['another-survey',...row.slice(1)]])).roofSurveyMatches,0);
   assert.equal(applyRoofSurvey({buildings:[mapped,{...mapped,id:'neighbor'}]},survey).roofSurveyMatches,0);
   assert.equal(applyRoofSurvey({buildings:[{...mapped,roofHint:'flat'}]},survey).buildings[0].roofHint,'flat');
+});
+
+test('the surveyed Orléans station keeps its mapped hall and builds both measured vaults',()=>{
+  const [record]=orleansStation.stations;
+  const survey=compileStationProfiles([record]);
+  const station={id:'mapbox/station-hall',featureId:record.featureId,sourceKey:'mapbox/test',kind:'civic',typology:'station',
+    use:'transport',heightMeters:20,levels:null,outer:record.outline.map(regionalMercator),holes:[]};
+  const neighbour={...station,id:'mapbox/adjacent-building',featureId:'123'};
+  const [ordinary]=compileRoofSurvey([['another-roof',[record.outline.map(p=>p.map(c=>Math.round(c*1e6)))],
+    'flat',14,0,null,null,null]]);
+  assert.equal(applyRoofSurvey({buildings:[station]},[ordinary,...survey]).buildings[0].roofHint,'barrel');
+  const result=applyRoofSurvey({buildings:[station,neighbour]},survey,'station-survey-v1');
+  const [refined,untouched]=result.buildings;
+  assert.equal(untouched,neighbour);
+  assert.equal(result.roofSurveyRevision,'station-survey-v1');
+  assert.equal(result.stationMatches,1);
+  assert.equal(refined.outer,station.outer);
+  assert.equal(refined.id,station.id);
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.90472,47.90782,0),19);
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),32);
+  const packet=buildBuildingPacket(terrain,[refined],source);
+  validateBuildingPacket(packet,terrain);
+  const [building]=packet.buildings;
+  assert.equal(building.floors,1);
+  assert.equal(building.roofStyle,'barrel');
+  assert.equal(building.wallMaterial,'glass');
+  assert.deepEqual(building.roofProfile,record.profile);
+  assert.ok(building.roofProfile[6]>.95&&building.roofProfile[11]<.8&&building.roofProfile[16]>.95);
+  const [roof]=buildingRoofFaces(building,building.baseY+building.height);
+  const projectedArea=points=>Math.abs(points.reduce((sum,[x,,z],i)=>{
+    const [u,,v]=points[(i+1)%points.length];
+    return sum+x*v-z*u;
+  },0))*.5;
+  assert.ok(roof.walls.length>8);
+  assert.ok(Math.abs(roof.surface.reduce((sum,face)=>sum+projectedArea(face),0)-projectedArea(building.outer))<.001);
 });
 
 test('classified compound roof heights can refine two mapped shells inside one survey outline',()=>{

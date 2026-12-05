@@ -991,7 +991,8 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const envelope=(footprint.heightMeters??(footprint.kind==='industrial'?Math.max(5,floors*3.3):floors*3.05+.5))-lift;
   const height=Math.max(lift ? L.minElevatedThicknessMeters : 1.8,Math.min(L.maxBuildingHeightMeters-lift,envelope+sharedTop));
   // BD TOPO measures its eave height from the lowest foot of a sloped building.
-  const localHeight=footprint.heightReference==='eave'&&footprint.heightMeters!==null?Math.max(1.8,height-(high-low)):height;
+  const localHeight=footprint.heightReference==='eave'&&footprint.heightMeters!==null&&!footprint.roofProfile
+    ? Math.max(1.8,height-(high-low)):height;
   const originalRoof=roof(footprint,local,shortSpan,profile,seed,localHeight);
   // Keep the ground floor usable where a measured pitch leaves room under the ridge.
   const roofLift=originalRoof.roofAuthority==='surveyed'&&originalRoof.height+originalRoof.roofHeight>=MIN_OCCUPIED_EAVE_METERS+.12
@@ -1053,6 +1054,8 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     ...(footprint.roofOrientation===undefined?{}:{roofOrientation:footprint.roofOrientation}),
     ...(footprint.roofDirectionDegrees===undefined?{}:{roofDirectionDegrees:footprint.roofDirectionDegrees}),
     ...(roofSection?{roofSection}:{}),
+    ...(buildingRoof.roofStyle==='barrel'&&buildingRoof.roofAuthority==='surveyed'&&footprint.roofProfile
+      ? {roofProfile:footprint.roofProfile}:{}),
     wallColor:neighborhood&&!footprint.wallMaterial&&!wallStructure ? blockColor(owner,neighborhood,seed,wallColor) : wallColor,
     roofColor:roofColors[(seed>>>8)%roofColors.length]!, trimColor:colors.trim,
     ...(footprint.venue ? {venue:footprint.venue} : {}),

@@ -47,6 +47,7 @@ import { LOIRE_CURRENT_REVISION, LOIRE_CURRENT_CREDIT } from '../regional/loire-
 import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
 import { loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
+import { applyStationElevation, preloadStationSurvey, stationReliefTouches } from '../regional/station-survey.mjs';
 import { buildBridgeProfiles } from '../../src/generation/bridges/profiles.ts';
 import { attachBridgeRamps } from '../../src/generation/bridges/ramps.ts';
 import { prepareBridgeMeshes } from '../../src/generation/bridges/mesh.ts';
@@ -158,6 +159,7 @@ export class HydroSource {
     const context=planRoadTiles([regionId],z);
     preloadLoireElevation(context);
     preloadIvoirieElevation(context);
+    preloadStationSurvey(context);
     const controller=new AbortController(),providerSignal=AbortSignal.any([signal,controller.signal]);
     const vectors=(async()=>{
       const data=await this.roads.load([regionId],token,providerSignal,32,consume,includeBuildings);
@@ -173,17 +175,20 @@ export class HydroSource {
       const loaded=await this.raster({cells:context.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
         allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,
         onFirstRelief:earlyRelief&&onRelief?preview=>{
-          if(!pasteurReliefTouches(preview.evidence)&&!loireReliefTouches(preview.evidence)&&!ivoirieReliefTouches(preview.evidence))
+          if(!pasteurReliefTouches(preview.evidence)&&!loireReliefTouches(preview.evidence)&&
+            !ivoirieReliefTouches(preview.evidence)&&!stationReliefTouches(preview.evidence))
             onRelief({...preview,key,partial:true});
         }:undefined});
       abort(providerSignal);
       const pasteur=applyPasteurElevation(loaded.source,loaded.evidence);
       const loire=await applyLoireElevation(pasteur,loaded.evidence);
-      const source=await applyIvoirieElevation(loire,loaded.evidence);
+      const ivoirie=await applyIvoirieElevation(loire,loaded.evidence);
+      const source=await applyStationElevation(ivoirie,loaded.evidence);
       const surveys=[
         ...(pasteur!==loaded.source?[{id:pasteur.evidenceId,touches:pasteurReliefTouches,credit:PASTEUR_ELEVATION_CREDIT}]:[]),
         ...(loire!==pasteur?[{id:loire.evidenceId,touches:loireReliefTouches,credit:LOIRE_ELEVATION_CREDIT}]:[]),
-        ...(source!==loire?[{id:source.evidenceId,touches:ivoirieReliefTouches,credit:IVOIRIE_ELEVATION_CREDIT}]:[]),
+        ...(ivoirie!==loire?[{id:ivoirie.evidenceId,touches:ivoirieReliefTouches,credit:IVOIRIE_ELEVATION_CREDIT}]:[]),
+        ...(source!==ivoirie?[{id:source.evidenceId,touches:stationReliefTouches,credit:LOIRE_ELEVATION_CREDIT}]:[]),
       ];
       const raw={...loaded,source,surveys,attributions:[...loaded.attributions,...surveys.map(survey=>survey.credit),
         ...(source.quayWalls?.length?[LOIRE_QUAYS_CREDIT]:[])]};

@@ -61,6 +61,8 @@ interface RoofAxis {
   readonly roofDirectionDegrees?: number;
   /** Across-slope ridge location and far eave height, as fractions of span and rise. */
   readonly roofSection?: readonly [ridge: number, farEave: number];
+  /** Surveyed height fractions at evenly spaced stations across an arched roof. */
+  readonly roofProfile?: readonly number[];
 }
 
 export interface RoofHeightGrid {
@@ -220,7 +222,7 @@ export function buildingBytes(b: GeneratedBuilding): number {
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
     (b.garageAccess ? 32 : 0) + (b.secondaryEntrance ? 64 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
     + (b.roofFitted ? 16 : 0) + (b.storeyStep ? 96 : 0) + (b.roofTower ? 96 : 0) + (b.roofWings ? 160 : 0)
-    + (b.publicExit?64:0) + (b.publicCrossing?8:0)
+    + (b.publicExit?64:0) + (b.publicCrossing?8:0) + (b.roofProfile ? 32+b.roofProfile.length*8 : 0)
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -340,6 +342,9 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       !buildingProfiles.includes(b.profile)||
       (b.neighborhood!==undefined&&!buildingNeighborhoods.includes(b.neighborhood))||
       !roofStyles.includes(b.roofStyle)||!validStoreyStep(b)||!validRoofTower(b)||!validRoofWings(b)||
+      (b.roofProfile!==undefined&&(!Array.isArray(b.roofProfile)||b.roofProfile.length<5||b.roofProfile.length>32||
+        b.roofStyle!=='barrel'||b.roofAuthority!=='surveyed'||!Number.isFinite(b.roofDirectionDegrees)||
+        b.roofProfile.some(value=>!Number.isFinite(value)||value<0||value>1)))||
       (b.roofFitted!==undefined&&(b.roofFitted!==true||b.minHeightMeters!==undefined))||
       !['mapped','levels','estimated'].includes(b.heightAuthority)||
       (b.roofAuthority!==undefined&&!['tagged','estimated','surveyed','simplified'].includes(b.roofAuthority))||

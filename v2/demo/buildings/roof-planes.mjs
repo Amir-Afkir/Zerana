@@ -91,7 +91,7 @@ function fittedEaves(outline,planes,length,width,rise) {
 /** Clip the roof planes to the real outline. Both scene levels use the
  * same planes and the same gable margins, even on a footprint with extra nodes. */
 export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,roofStyle,roofHeight,roofDirectionDegrees,
-  roofSection,roofFitted,roofTower,height}, top, part) {
+  roofSection,roofProfile,roofFitted,roofTower,height}, top, part) {
   const flat=!!part&&roofStyle==='flat', wallOffset=(part?.wallBase??top)-top;
   const profiled=flat||profiledRoofStyles.includes(roofStyle);
   if(!Number.isFinite(roofDirectionDegrees)||!flat&&roofHeight<.12||
@@ -118,7 +118,13 @@ export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,ro
   }
   const cut=(panel,v)=>panel.flatMap(([u,w])=>Math.abs(v-w)<EPS?[u]:[]);
   const bands=[];
-  if(roofStyle==='sawtooth'){
+  if(roofStyle==='barrel'&&roofProfile){
+    const count=roofProfile.length-1;
+    for(let i=0;i<count;i++){
+      const min=i/count, max=(i+1)/count, slope=(roofProfile[i+1]-roofProfile[i])*count;
+      bands.push({min,max,planes:[[0,slope,roofProfile[i]-slope*min]]});
+    }
+  }else if(roofStyle==='sawtooth'){
     const count=Math.max(2,Math.min(5,Math.round(width/7)));
     for(let i=0;i<count;i++)bands.push({min:i/count,max:(i+1)/count,planes:[[0,count,-i]]});
   }else if(roofStyle==='butterfly'){

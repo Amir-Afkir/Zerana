@@ -1056,6 +1056,31 @@ function shedElevation(building, top, outer) {
   return point => top + building.roofHeight * (high - project(point)) / span;
 }
 
+function stationGlazing(data,face,palette) {
+  data.polygon(face,palette.glass,FINISH.glass);
+  const [a,b]=[face[0],face.at(-1)];
+  const dx=b[0]-a[0], dz=b[2]-a[2], span=Math.hypot(dx,dz);
+  if(span<.19)return;
+  const roofAt=point=>Math.max(...face.filter(vertex=>vertex[0]===point[0]&&vertex[2]===point[2]).map(vertex=>vertex[1]));
+  const topA=roofAt(a), topB=roofAt(b), base=a[1];
+  const top=t=>topA+(topB-topA)*t;
+  const at=(t,y)=>[a[0]+dx*t+.035*dz/span,y,a[2]+dz*t-.035*dx/span];
+  const frame=fadedColor(0xa6aeae);
+  const bar=(start,end,low,high)=>data.polygon([at(start,low(start)),at(start,high(start)),
+    at(end,high(end)),at(end,low(end))],frame,FINISH.metal);
+  const bays=Math.ceil(span/2.9);
+  for(let i=0;i<bays;i++){
+    const start=i/bays, end=Math.min(1,start+.075/span);
+    if(Math.min(top(start),top(end))-base>.12)bar(start,end,()=>base,top);
+  }
+  for(let y=base+2.6;y<Math.max(topA,topB)-.09;y+=2.6){
+    const start=topA>=y+.055 ? 0 : (y+.055-topA)/(topB-topA);
+    const end=topB>=y+.055 ? 1 : (y+.055-topA)/(topB-topA);
+    if(end-start>.004)bar(start,end,()=>y-.055,()=>y+.055);
+  }
+  if(Math.min(topA,topB)-base>.16)bar(0,1,t=>top(t)-.13,top);
+}
+
 function buildRoof(data, building, top, palette) {
   const profiles=buildingRoofFaces(building,top);
   if(profiles){
@@ -1065,7 +1090,10 @@ function buildRoof(data, building, top, palette) {
       const color=deck?fadedColor(0x75716a):palette.roof, finish=deck?FINISH.gravel:palette.roofFinish;
       for(const panel of survey.surface)for(let i=1;i+1<panel.length;i++)
         data.top(panel[0],panel[i],panel[i+1],color,finish);
-      for(const face of survey.walls)data.polygon(face,palette.wall,palette.wallFinish);
+      for(const face of survey.walls){
+        if(building.typology==='station'&&building.roofProfile&&building.wallMaterial==='glass')stationGlazing(data,face,palette);
+        else data.polygon(face,palette.wall,palette.wallFinish);
+      }
       for(const face of survey.clerestories)data.polygon(face,palette.glass,FINISH.glass);
       if(survey.towerOpenings.length){
         const shadow=fadedColor(0x221f1c);
@@ -1222,7 +1250,7 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
     const shopColors=REGIONAL_SHOP_ACCENTS[building.profile]??SHOP_ACCENTS;
     const palette = {
       seed, composition, levels, highRise, wall: fadedColor(wallTint), groundFloor: fadedColor(wallTint,composition?.balconette ? .76 : .83),
-      wallFinish, roofFinish, groundFinish: wallFinish === FINISH.glass ? FINISH.concrete : wallFinish,
+      wallFinish, roofFinish, groundFinish: wallFinish === FINISH.glass && !building.roofProfile ? FINISH.concrete : wallFinish,
       foundation: fadedColor(wallTint,0.52),
       trim: fadedColor(building.trimColor, 0.89), cornice: fadedColor(building.trimColor, 0.76),
       reveal: fadedColor(wallTint,0.66),

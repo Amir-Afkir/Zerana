@@ -9,6 +9,7 @@ import { MAX_MVT_BYTES } from './mvt-roads.mjs';
 import { decodeVectorSnapshot } from '../environment/vector-snapshot.mjs';
 import { syntheticDistrictRoadLines } from '../../src/generation/buildings/synthetic.ts';
 import { applyRoofSurvey,loadRoofSurvey,ROOF_SURVEY_CREDIT } from '../regional/roof-survey.mjs';
+import { STATION_OSM_CREDIT } from '../regional/station-survey.mjs';
 import { applyLoireTrailSurvey, LOIRE_TRAIL_CREDIT } from '../regional/trail-survey.mjs';
 
 export const ROAD_HTTP_LIMIT=32;
@@ -157,6 +158,7 @@ export class RoadSource {
       }
       if(owners)tiles.sort((a,b)=>tileKey(a).localeCompare(tileKey(b)));
       const attribution=[this.metadata.attribution,...(tiles.some(tile=>tile.roofSurveyRevision)?[ROOF_SURVEY_CREDIT]:[]),
+        ...(tiles.some(tile=>tile.stationMatches)?[STATION_OSM_CREDIT]:[]),
         ...(tiles.some(tile=>tile.trailSurveyRevision)?[LOIRE_TRAIL_CREDIT]:[])].join(' · ');
       return {tiles,attribution,attempts,sourceZoom:z,cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){error.attempts=attempts;throw error;}
