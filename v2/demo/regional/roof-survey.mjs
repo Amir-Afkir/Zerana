@@ -12,7 +12,7 @@ const surveys=[
   {bounds:semoyBounds,revision:'ign-semoy-roofs-v2',asset:new URL('./catalog/semoy-roofs.json',import.meta.url)},
   {bounds:loireBounds,revision:'ign-orleans-loire-roofs-v1',asset:new URL('./catalog/loire-roofs.json',import.meta.url)},
   {bounds:combleuxBounds,revision:'ign-combleux-roofs-v2',asset:new URL('./catalog/combleux-roofs.json',import.meta.url)},
-  {bounds:surveyBounds([stationWest,stationNorth],[stationEast,stationSouth]),revision:'ign-osm-orleans-station-v1',
+  {bounds:surveyBounds([stationWest,stationNorth],[stationEast,stationSouth]),revision:'ign-osm-orleans-station-v2',
     station:true},
 ];
 const loads=new Map();
@@ -100,16 +100,23 @@ export function compileRoofSurvey(rows) {
 }
 
 export function compileStationProfiles(rows) {
-  return rows.flatMap(({featureId,outline,eave,rise,bearing,profile,levels,agreement})=>{
+  const locations=(points,minimum)=>Array.isArray(points)&&points.length>=minimum&&points.length<=64&&
+    points.every(point=>Array.isArray(point)&&point.length===2&&point.every(Number.isFinite));
+  return rows.flatMap(({featureId,outline,hallOutline,entrances,eave,rise,bearing,profile,levels,agreement})=>{
     if (!/^\d{1,20}$/.test(featureId) || !Array.isArray(outline) || outline.length<4 || outline.length>64 ||
       ![eave,rise,bearing,agreement].every(Number.isFinite) || eave<2 || rise<.5 || rise>30 ||
       bearing<0 || bearing>=360 || agreement<.76 || !Number.isInteger(levels) || levels<1 || levels>8 ||
       !Array.isArray(profile) || profile.length<5 || profile.length>32 ||
       profile.some(value=>!Number.isFinite(value)||value<0||value>1) || Math.max(...profile)<.95) return [];
     const rings=[outline.map(regionalMercator)];
+    const hall=locations(hallOutline,4)?hallOutline.map(regionalMercator):null;
+    const stationEntrances=hall&&Array.isArray(entrances)&&entrances.flatMap(({id,point,width,forecourt})=>
+      typeof id==='string'&&/^[a-z0-9-]{1,28}$/.test(id)&&locations([point],1)&&
+      Number.isFinite(width)&&width>=1.2&&width<=4&&typeof forecourt==='boolean'
+        ? [{id,position:regionalMercator(point),width,forecourt}] : []);
     return [{id:'station/'+featureId, featureId, rings, bounds:box(rings[0]), roofHint:'barrel',
       eave, roofHeightMeters:rise, bearing, roofProfile:profile, source:normalizeBuildingProperties({levels,roof_material:'metal'}),
-      lidarHeight:true}];
+      lidarHeight:true,hall,stationEntrances}];
   });
 }
 
@@ -180,12 +187,15 @@ export function applyRoofSurvey(tile,observations,revision) {
         heightMeters:roof.eave,heightReference:'eave',roofHint:roof.roofHint,roofHeightMeters:roof.roofHeightMeters,
         roofSurveyed:true,roofDirectionDegrees:roof.bearing??undefined,levels:building.levels??source.levels,
         ...(roof.roofSection?{roofSection:roof.roofSection}:{}),
-        ...(station?{roofProfile:roof.roofProfile, wallMaterial:'glass', levels:source.levels}:{}),
+        ...(station?{roofProfile:roof.roofProfile, wallMaterial:'glass', levels:source.levels,
+          ...(roof.stationEntrances?.length ? {outer:roof.hall,stationEntrances:roof.stationEntrances}:{}),
+        }:{}),
       }:height!==undefined?{heightMeters:height,heightReference:'total',levels:building.levels??source.levels}:{}),
     };
   });
   const roofSurveyRevision=roofs.size||facadeSurveyMatches||heightSurveyMatches||roofMaterialMatches||compoundRoofMatches ? revision : undefined;
-  const roofBytes=[...grids].reduce((bytes,grid)=>bytes+128+grid.heights.byteLength,compoundRoofMatches*16)+stationMatches*320;
+  const roofBytes=[...grids].reduce((bytes,grid)=>bytes+128+grid.heights.byteLength,compoundRoofMatches*16)+stationMatches*320+
+    [...roofs.values()].reduce((sum,roof)=>sum+(roof.stationEntrances?.length?96*roof.stationEntrances.length+48*roof.hall.length:0),0);
   return {...tile,buildings,buildingBytes:(tile.buildingBytes??0)+roofBytes,
     ...(Number.isFinite(tile.decodedBytes)?{decodedBytes:tile.decodedBytes+roofBytes}:{}),roofSurveyMatches:roofs.size,
     facadeSurveyMatches,heightSurveyMatches,roofMaterialMatches,compoundRoofMatches,stationMatches,roofSurveyRevision};

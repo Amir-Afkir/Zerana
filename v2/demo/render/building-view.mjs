@@ -435,7 +435,8 @@ function addPortal(data, building, edge, left, right, dimensions, palette, use, 
   const at = (x,y,z) => wallPoint(edge,left+x,y,z);
   const interior = data.doors.at(-1)?.building === building ? null :
     planInterior(building, {at, width:right-left, floor, ceiling, use, levels:palette.levels,
-      stairBudget:data.stairBudget, furnish:!building.garageAccess&&!building.secondaryEntrance&&!building.publicExit, shelter:data.shelterEnabled});
+      stairBudget:data.stairBudget, furnish:!building.stationEntrances&&!building.garageAccess&&!building.secondaryEntrance&&!building.publicExit,
+      shelter:data.shelterEnabled&&!building.stationEntrances});
   if (interior && !interior.floorFaces) return false;
   const surfaces = [...approach.surfaces,...(interior?.floors??[]),...(interior?.upperFloors??[]),...(interior?.stairs?.ramps??[])];
   let room;
@@ -457,12 +458,62 @@ function addPortal(data, building, edge, left, right, dimensions, palette, use, 
     shelter:interior?.shelter,
     room:data.deferInteriors?room:undefined,
     color: loading ? palette.shutter : glazed ? palette.frame : palette.finishedDoor,
-    glass: glazed && !loading ? palette.glass : null, loading,
+    glass: glazed && !loading ? palette.glass : null, loading, sliding:secondary?.sliding,
     collision: {edge:edge.index, left:edge.reverse ? 1-right/edge.length : left/edge.length,
       right:edge.reverse ? 1-left/edge.length : right/edge.length, floor, top:lintel,
       solids:[...(interior?.solids??[]),...[...approach.sides,...posts].flatMap(([a,b,c,d])=>[a,b,c,a,c,d])]},
     surfaces,
   });
+  return true;
+}
+
+function stationFacade(data, building, edge, top, palette) {
+  const entries=building.stationEntrances.filter(entry=>entry.edge===edge.index).map(entry=>{
+    const center=(edge.reverse?1-entry.fraction:entry.fraction)*edge.length;
+    return {...entry,left:center-entry.width/2,right:center+entry.width/2};
+  }).sort((a,b)=>a.left-b.left);
+  if(!entries.length)return false;
+  const low=building.baseY,forecourt=entries.some(entry=>entry.forecourt);
+  data.setFacade(edge,low);
+  buildFoundation(data,edge,building,palette.foundation);
+  const frame=fadedColor(0x697980),glass=fadedColor(0x3d5761);
+  const background=(from,to)=>{
+    if(to-from<=.01)return;
+    if(!forecourt){
+      wall(data,edge,from,to,low,top,palette.wall,0,palette.wallFinish);
+      return;
+    }
+    wall(data,edge,from,to,low,low+.11,frame,0,FINISH.metal);
+    wall(data,edge,from,to,low+.11,top-.10,glass,0,FINISH.glass);
+    wall(data,edge,from,to,top-.10,top,frame,.024,FINISH.metal);
+    const panes=Math.max(1,Math.ceil((to-from)/1.52));
+    for(let i=0;i<=panes;i++){
+      const station=from+(to-from)*i/panes;
+      wall(data,edge,Math.max(from,station-.027),Math.min(to,station+.027),low+.11,top,frame,.038,FINISH.metal);
+    }
+    wall(data,edge,from,to,low+2.43,low+2.49,frame,.037,FINISH.metal);
+  };
+  let end=0;
+  for(const entry of entries){
+    const {left,right,width}=entry;
+    background(end,left);
+    end=right;
+    const dimensions=portalDimensions(low,palette.levels.roomHeight,width+.14,width,'public',false);
+    if(!dimensions){background(left,right);continue;}
+    const {floor,lintel}=dimensions;
+    wall(data,edge,left,right,low,floor,frame,.012,FINISH.metal);
+    wall(data,edge,left,right,lintel,top-.08,forecourt?glass:palette.wall,0,forecourt?FINISH.glass:palette.wallFinish);
+    wall(data,edge,left,right,top-.08,top,frame,.021,FINISH.metal);
+    const {at,ground}=entranceSite(data,building,edge,left,right,floor,false);
+    const approach=data.doors && planEntryApproach({at,ground,width,floor,setback:2,margin:.16,character:'public'});
+    if(approach)paintApproach(data,edge,approach,palette,'public');
+    const accent={...palette,glass,frame};
+    if(!approach||!addPortal(data,building,edge,left,right,dimensions,accent,'public',false,false,approach,[],
+      {id:entry.id,sliding:true})){
+      opening(data,edge,left,right,floor,lintel,accent,'public',.56);
+    }
+  }
+  background(end,edge.length);
   return true;
 }
 
@@ -1313,6 +1364,8 @@ function buildGeometry(packet, terrain, showUses, useModules, interactiveDoors, 
       Number(b.secondaryAccess!==undefined)-Number(a.secondaryAccess!==undefined) ||
       Number(b.garageFraction!==undefined)-Number(a.garageFraction!==undefined) || b.length-a.length);
     for (const edge of facadeEdges) {
+      if(building.stationEntrances&&stationFacade(data,building,edge,lowerTop,palette))continue;
+      if(building.stationEntrances)edge.isEntrance=false;
       const sideGarage=building.garageAccess&&building.garageAccess.edge!==building.entryEdge;
       const reserve = edge.isEntrance ? Math.min(Math.max(0,remainingBays-1),(building.shopFrontEdges?.length ?? 0)+Number(!!sideGarage)) : 0;
       const edgeBudget = Math.min(remainingBays-reserve, Math.ceil(bayBudget * (edge.isEntrance ? 0.65 : 0.35)));

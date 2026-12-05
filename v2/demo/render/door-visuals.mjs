@@ -129,9 +129,12 @@ export class DoorVisuals {
   }
 
   stage(plans) {
-    const visuals=[],meshes=[],families={timber:[],glazed:[],roller:[]};
-    for(const [index,plan] of plans.entries())
-      families[plan.loading?'roller':plan.glass?'glazed':'timber'].push(index);
+    const visuals=plans.map(()=>[]),meshes=[],families={timber:[],glazed:[],roller:[]};
+    for(const [index,plan] of plans.entries()){
+      const family=families[plan.loading?'roller':plan.glass?'glazed':'timber'];
+      family.push(index);
+      if(plan.sliding)family.push(index);
+    }
     for(const [style,indices] of Object.entries(families)){
       if(!indices.length)continue;
       const parts=this.parts[style].map(([geometry,material,shadow],i)=>{
@@ -150,7 +153,7 @@ export class DoorVisuals {
         const plan=plans[index];
         leaf.setColorAt(slot,plan.color);
         pane?.setColorAt(slot,plan.glass);
-        visuals[index]={leaf,pane,hardware,slot};
+        visuals[index].push({leaf,pane,hardware,slot});
       }
     }
     return {meshes,visuals};

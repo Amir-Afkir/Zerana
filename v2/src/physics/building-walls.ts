@@ -78,7 +78,8 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
     }
     const supplied = entries?.get(building.id);
     const openings = supplied ? ('edge' in supplied ? [supplied] : [...supplied]) : [];
-    if (openings.length>BUILDING_LIMITS.maxPortalsPerBuilding || openings.some(entry=>!Number.isInteger(entry.edge) || entry.edge < 0 || entry.edge >= building.outer.length ||
+    const limits=building.stationEntrances?.length??BUILDING_LIMITS.maxPortalsPerBuilding;
+    if (openings.length>limits || openings.some(entry=>!Number.isInteger(entry.edge) || entry.edge < 0 || entry.edge >= building.outer.length ||
         ![entry.left, entry.right, entry.floor, entry.top].every(Number.isFinite) || entry.left < 0 ||
         entry.left >= entry.right || entry.right > 1 || entry.floor >= entry.top || entry.top > lowerTop + .0001 ||
         entry.solids.length % 3 || entry.solids.length > 3 * (2*BUILDING_LIMITS.maxFootprintPoints + 12 +

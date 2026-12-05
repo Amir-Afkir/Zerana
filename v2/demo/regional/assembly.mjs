@@ -4,6 +4,7 @@ import { normalizeBuildingProperties } from '../buildings/mapbox-buildings.mjs';
 import { regionalMercator } from './contract.mjs';
 import semoySurfaces from './catalog/semoy-surfaces.json';
 import combleuxStoneBanks from './catalog/combleux-stone-banks.json';
+import orleansStationParvis from './catalog/orleans-station-parvis.json';
 
 const polygons=({type,coordinates})=>type==='Polygon'?[coordinates]:coordinates;
 const ring=points=>points.slice(0,-1).map(regionalMercator);
@@ -44,7 +45,7 @@ function compileSurfaceCatalog(dataset) {
   };
 }
 const stoneBanks=compileSurfaceCatalog(combleuxStoneBanks);
-const surfaceCatalog=[compileSurfaceCatalog(semoySurfaces),stoneBanks];
+const surfaceCatalog=[compileSurfaceCatalog(semoySurfaces),stoneBanks,compileSurfaceCatalog(orleansStationParvis)];
 const worldBounds=({level,x,y})=>{
   const n=2**level;
   return [x/n,y/n,(x+1)/n,(y+1)/n];

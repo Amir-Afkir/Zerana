@@ -34,6 +34,7 @@ export const BUILDING_LIMITS = Object.freeze({
   maxStairCollisionTrianglesPerCell: 3072,
   maxEntryRisers: 5,
   maxPortalsPerBuilding: 3,
+  maxStationEntrances: 6,
   maxGardenWallTrianglesPerBuilding: 54,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
 });
@@ -122,6 +123,18 @@ export interface SecondaryEntrance {
   readonly service: boolean;
 }
 
+export interface StationEntranceObservation {
+  readonly id: string;
+  readonly position: BuildingPoint;
+  readonly width: number;
+  readonly forecourt: boolean;
+}
+
+export interface StationEntrance extends Omit<StationEntranceObservation, 'position'> {
+  readonly edge: number;
+  readonly fraction: number;
+}
+
 export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly id: string;
   readonly featureId?: string;
@@ -150,6 +163,7 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly church?: true;
   readonly entryEdge?: number;
   readonly mappedEntrances?: readonly MappedEntrancePoint[];
+  readonly stationEntrances?: readonly StationEntranceObservation[];
 }
 
 export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
@@ -184,6 +198,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   /** Estimated clear depth at the front entrance, in metres. */
   readonly entrySetback?: number;
   readonly secondaryEntrance?: SecondaryEntrance;
+  readonly stationEntrances?: readonly StationEntrance[];
   readonly publicCrossing?: true;
   readonly publicExit?: Readonly<{edge:number;fraction:number;setback:number}>;
   readonly shopFrontEdges?: readonly number[];
@@ -223,6 +238,7 @@ export function buildingBytes(b: GeneratedBuilding): number {
     (b.garageAccess ? 32 : 0) + (b.secondaryEntrance ? 64 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
     + (b.roofFitted ? 16 : 0) + (b.storeyStep ? 96 : 0) + (b.roofTower ? 96 : 0) + (b.roofWings ? 160 : 0)
     + (b.publicExit?64:0) + (b.publicCrossing?8:0) + (b.roofProfile ? 32+b.roofProfile.length*8 : 0)
+    + (b.stationEntrances?.length??0)*96
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -308,6 +324,13 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
         b.secondaryEntrance.fraction<=0||b.secondaryEntrance.fraction>=1||!Number.isFinite(b.secondaryEntrance.setback)||
         b.secondaryEntrance.setback<0||b.secondaryEntrance.setback>2))||
       (b.publicCrossing!==undefined&&(b.publicCrossing!==true||!b.publicExit))||
+      (b.stationEntrances!==undefined&&(lifted||b.typology!=='station'||!Array.isArray(b.stationEntrances)||
+        !b.stationEntrances.length||b.stationEntrances.length>BUILDING_LIMITS.maxStationEntrances||
+        new Set(b.stationEntrances.map(entry=>entry?.id)).size!==b.stationEntrances.length||
+        b.stationEntrances.some(entry=>!entry||typeof entry.id!=='string'||!/^[a-z0-9-]{1,28}$/.test(entry.id)||
+          !Number.isInteger(entry.edge)||entry.edge<0||entry.edge>=b.outer.length||
+          !Number.isFinite(entry.fraction)||entry.fraction<=0||entry.fraction>=1||
+          !Number.isFinite(entry.width)||entry.width<1.2||entry.width>4||typeof entry.forecourt!=='boolean')))||
       (b.publicExit!==undefined&&(!b.publicExit||lifted||b.groundFloorUse!=='retail'||b.garageAccess!==undefined||
         !Number.isInteger(b.publicExit.edge)||b.publicExit.edge<0||b.publicExit.edge>=b.outer.length||
         b.publicExit.edge===b.entryEdge||b.publicExit.edge===b.secondaryEntrance?.edge||b.partyWallEdges?.includes(b.publicExit.edge)||

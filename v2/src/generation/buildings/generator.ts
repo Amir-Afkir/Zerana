@@ -18,7 +18,8 @@ import { entranceWall } from './mapped-entrances.js';
 import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
   buildingBytes, buildingSeed, isHighRise, profiledRoofStyles } from './model.js';
 import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
-  BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle, StorefrontLocale } from './model.js';
+  BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle, StationEntrance,
+  StorefrontLocale } from './model.js';
 import { compactRoofAxis, fitSurveyRoof, pitchedRoofFrame, roofDownhill, surveyedStoreyStep } from './roof.js';
 import { fitSurveyChurch } from './church-roof.js';
 import { fitSurveyWings } from './roof-wings.js';
@@ -964,6 +965,18 @@ function makeBuilding(
   const access=chooseEntry(rings[0]!,roads,m,neighbours,lift===undefined?style.groundFloorUse:'unknown',plazas,footprint,
     lift===undefined&&style.kind==='residential'&&style.groundFloorUse==='residential'&&
     ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length,partialPartyWall,clearApproach,slopeApproach);
+  const stationEntrances: StationEntrance[] = [];
+  for (const {id,position,width,forecourt} of footprint.stationEntrances?.slice(0,L.maxStationEntrances)??[]) {
+    const match=entranceWall(position,rings[0]!,m);
+    if (!match) continue;
+    const {edge,fraction}=match;
+    const [x,,z]=local[0]![edge]!, [nextX,,nextZ]=local[0]![(edge+1)%local[0]!.length]!;
+    const length=Math.hypot(nextX-x,nextZ-z);
+    const fittedWidth=Math.min(width,2*(Math.min(fraction,1-fraction)*length-.16));
+    if(fittedWidth<1.2||stationEntrances.some(entry=>entry.id===id||entry.edge===edge&&
+      Math.abs(entry.fraction-fraction)*length<(entry.width+fittedWidth)/2+.12)) continue;
+    stationEntrances.push({id,edge,fraction,width:fittedWidth,forecourt});
+  }
   return {
     id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY,
     ...style,
@@ -971,6 +984,7 @@ function makeBuilding(
     ...(footprint.parentFeatureId===undefined?{}:{parentFeatureId:footprint.parentFeatureId}),
     ...(hasDepression ? {foundationFloors:floorsByEdge} : {}),
     ...access,
+    ...(stationEntrances.length ? {stationEntrances}:{}),
   };
 }
 

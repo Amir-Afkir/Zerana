@@ -371,7 +371,7 @@ test('the surveyed Orléans station keeps its mapped hall and builds both measur
   assert.equal(untouched,neighbour);
   assert.equal(result.roofSurveyRevision,'station-survey-v1');
   assert.equal(result.stationMatches,1);
-  assert.equal(refined.outer,station.outer);
+  assert.deepEqual(refined.outer,record.hallOutline.map(regionalMercator));
   assert.equal(refined.id,station.id);
   const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.90472,47.90782,0),19);
   const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),32);
@@ -381,6 +381,38 @@ test('the surveyed Orléans station keeps its mapped hall and builds both measur
   assert.equal(building.floors,1);
   assert.equal(building.roofStyle,'barrel');
   assert.equal(building.wallMaterial,'glass');
+  assert.equal(building.stationEntrances.length,record.entrances.length);
+  assert.equal(new Set(building.stationEntrances.filter(entry=>entry.forecourt).map(entry=>entry.edge)).size,1);
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  view.deferInteriors=true;
+  const cell={root:new Group(),resources:new Set(),packet:terrain};
+  const facade=view.stage(cell,packet);
+  assert.equal(facade.doors.length,record.entrances.length);
+  assert.ok(facade.doors.every(door=>door.sliding&&door.glass));
+  const [room]=facade.doors.filter(door=>door.room);
+  assert.ok(room);
+  const physics=new TerrainPhysics([terrain],terrain.anchor);
+  const openings=new Map([[building.id,facade.doors.map(door=>door.collision)]]);
+  assert.ok(physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,packet,undefined,undefined,openings)));
+  const layer=new DoorLayer();
+  layer.restore(facade.doors.slice(1).map(door=>door.id));
+  const handle=layer.add(cell,facade.doors,physics);
+  assert.ok(handle);
+  const travel=portal=>{
+    const {hinge,dx,dz,width,floor}=portal;
+    const foot=[hinge[0]+dx*width/2+dz*1.1,floor+.015,hinge[2]+dz*width/2-dx*1.1];
+    const [x,,z]=physics.move({foot,up:[0,1,0],height:1.75,radius:.28},[-dz*2.2,0,dx*2.2]).position;
+    return (x-hinge[0])*dz-(z-hinge[2])*dx;
+  };
+  assert.ok(travel(facade.doors[0])>0);
+  for(const door of handle.doors.slice(1)){
+    assert.equal(door.room,room);
+    assert.ok(travel(door.plan)<0,door.plan.id);
+  }
+  layer.release(handle);
+  layer.dispose();
+  physics.dispose();
+  view.remove(facade);
   assert.deepEqual(building.roofProfile,record.profile);
   assert.ok(building.roofProfile[6]>.95&&building.roofProfile[11]<.8&&building.roofProfile[16]>.95);
   const [roof]=buildingRoofFaces(building,building.baseY+building.height);

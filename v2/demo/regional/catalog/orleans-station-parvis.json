@@ -1,0 +1,21 @@
+{
+  "attribution": "© Contributeurs OpenStreetMap",
+  "attributionUrl": "https://www.openstreetmap.org/copyright",
+  "features": [{
+    "geometry": {
+      "type": "Polygon",
+      "coordinates": [[
+        [1.9041207, 47.9076637],
+        [1.9041564, 47.9078755],
+        [1.9041795, 47.9080575],
+        [1.9042323, 47.9080922],
+        [1.9043019, 47.9080911],
+        [1.9043000, 47.9080524],
+        [1.9042638, 47.9076659],
+        [1.9042284, 47.9076332],
+        [1.9041207, 47.9076637]
+      ]]
+    },
+    "properties": {"kind": "PAVERS", "highway": "pedestrian"}
+  }]
+}

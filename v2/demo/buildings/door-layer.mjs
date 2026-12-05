@@ -15,9 +15,17 @@ function indexFor(triangles) {
   return new TriangleIndex(Float32Array.from(triangles.flat()), Uint16Array.from(triangles, (_, i) => i));
 }
 
-function leafPose(door, progress) {
+function leafPose(door, progress, side) {
   const { hinge, dx, dz, leafTop:top, leafBottom, width, loading } = door.plan;
   const eased = progress * progress * (3 - 2*progress);
+  if(side!==undefined){
+    const leafWidth=width/2;
+    const shift=(side===0?-1:1)*leafWidth*eased+side*leafWidth;
+    const inset=.042;
+    const start=[hinge[0]+dx*shift-dz*inset,0,hinge[2]+dz*shift+dx*inset];
+    return {start,x:dx,z:dz,width:leafWidth,base:leafBottom,top,
+      end:[start[0]+dx*leafWidth,0,start[2]+dz*leafWidth]};
+  }
   const angle = loading ? 0 : ROTATION*eased;
   const x = dx*Math.cos(angle)-dz*Math.sin(angle);
   const z = dz*Math.cos(angle)+dx*Math.sin(angle);
@@ -25,15 +33,19 @@ function leafPose(door, progress) {
   return { x, z, width, base, top, start:hinge, end:[hinge[0]+x*width,0,hinge[2]+z*width] };
 }
 
-function leafTriangles(door) {
-  const { start, end, base, top } = leafPose(door,door.progress);
-  const a=[start[0],base,start[2]], b=[end[0],base,end[2]];
-  const c=[end[0],top,end[2]], d=[start[0],top,start[2]];
-  return [a,b,c,a,c,d];
+function leafPoses(door,progress){
+  return door.plan.sliding ? [leafPose(door,progress,0),leafPose(door,progress,1)] : [leafPose(door,progress)];
 }
 
-function leafClearance(door, progress, foot) {
-  const { start, x, z, width, base, top } = leafPose(door,progress);
+function leafTriangles(door) {
+  return leafPoses(door,door.progress).flatMap(({start,end,base,top})=>{
+    const a=[start[0],base,start[2]], b=[end[0],base,end[2]];
+    const c=[end[0],top,end[2]], d=[start[0],top,start[2]];
+    return [a,b,c,a,c,d];
+  });
+}
+
+function leafClearance(door, {start,x,z,width,base,top}, foot) {
   if (foot[1]+1.8 < base || foot[1] > top) return Infinity;
   const dx=foot[0]-start[0], dz=foot[2]-start[2];
   // The leaf moves inside the room or upwards. A player resting against
@@ -44,8 +56,9 @@ function leafClearance(door, progress, foot) {
 }
 
 function obstructed(door, progress, foot) {
-  const distance=leafClearance(door,progress,foot);
-  return distance<CLEARANCE && distance<leafClearance(door,door.progress,foot)-1e-6;
+  const clearance=poses=>Math.min(...poses.map(pose=>leafClearance(door,pose,foot)));
+  const distance=clearance(leafPoses(door,progress));
+  return distance<CLEARANCE && distance<clearance(leafPoses(door,door.progress))-1e-6;
 }
 
 export class DoorLayer {
@@ -96,7 +109,7 @@ export class DoorLayer {
   }
 
   render(door) {
-    this.visuals.render(door.visual,door.plan,leafPose(door,door.progress));
+    leafPoses(door,door.progress).forEach((pose,i)=>this.visuals.render(door.visual[i],door.plan,pose));
   }
 
   collide(handle) {
