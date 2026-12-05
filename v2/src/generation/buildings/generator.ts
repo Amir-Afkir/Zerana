@@ -983,7 +983,7 @@ function makeBuilding(
     lift===undefined&&style.kind==='residential'&&style.groundFloorUse==='residential'&&
     ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length,partialPartyWall,clearApproach,slopeApproach);
   const stationEntrances: StationEntrance[] = [];
-  for (const {id,position,width,forecourt} of footprint.stationEntrances?.slice(0,L.maxStationEntrances)??[]) {
+  for (const {id,position,width,forecourt,connected} of footprint.stationEntrances?.slice(0,L.maxStationEntrances)??[]) {
     const match=entranceWall(position,rings[0]!,m);
     if (!match) continue;
     const {edge,fraction}=match;
@@ -992,7 +992,7 @@ function makeBuilding(
     const fittedWidth=Math.min(width,2*(Math.min(fraction,1-fraction)*length-.16));
     if(fittedWidth<1.2||stationEntrances.some(entry=>entry.id===id||entry.edge===edge&&
       Math.abs(entry.fraction-fraction)*length<(entry.width+fittedWidth)/2+.12)) continue;
-    stationEntrances.push({id,edge,fraction,width:fittedWidth,forecourt});
+    stationEntrances.push({id,edge,fraction,width:fittedWidth,forecourt,...(connected?{connected}:{})});
   }
   return {
     id:footprint.id, sourceKey:footprint.sourceKey, outer:local[0]!, holes:local.slice(1), baseY,

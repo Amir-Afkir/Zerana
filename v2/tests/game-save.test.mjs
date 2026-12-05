@@ -58,6 +58,15 @@ test('an upstairs checkpoint keeps its elevation with its building identity', ()
   }
 });
 
+test('a checkpoint under a deck preserves its outdoor elevation', () => {
+  const storage=memoryStorage();
+  const platform={...checkpoint,altitudeMeters:115.62};
+  assert.equal(writeSave({...save,checkpoint:platform},storage),true);
+  assert.deepEqual(loadSave(storage).checkpoint,platform);
+  assert.equal(writeSave({...save,checkpoint:{...platform,altitudeMeters:Infinity}},storage),true);
+  assert.deepEqual(loadSave(storage).checkpoint,checkpoint);
+});
+
 test('inventory saves quantities and equipped item and ignores invalid entries', () => {
   const storage = memoryStorage();
   assert.equal(writeSave({ ...save, inventory: { items: { radio: 1, bandage: 3, bat: -1, invalid: 9 }, equipped: 'bandage' } }, storage), true);

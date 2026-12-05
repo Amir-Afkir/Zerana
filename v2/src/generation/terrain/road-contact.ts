@@ -8,6 +8,7 @@ import type { TerrainCellPacket } from './terrain-builder.js';
 type Triangle = readonly [Vec3, Vec3, Vec3];
 type Box = readonly [number, number, number, number];
 type Plane = { readonly polygon: ConvexPolygon; readonly height: (p: Point2) => number };
+type CutPlane = Plane & { readonly maxCoverMeters: number };
 interface Removed { readonly polygon: ConvexPolygon; readonly road: Plane; readonly terrain: GroundFace }
 interface CutEdge { readonly polygon: readonly [Point2, Point2]; readonly bounds: Box; readonly road: Plane }
 interface ShoulderVertex {
@@ -33,6 +34,8 @@ interface GroundFace {
 export interface TerrainRoadFace {
   /** Travel surface of an open roadway. Bridges over lower terrain leave that terrain in place. */
   readonly points: Triangle;
+  /** Modelled underpasses may remove the terrain interpolation within their footprint. */
+  readonly surveyedCut?: true;
 }
 
 const EDGE_TOLERANCE = .00002;
@@ -145,10 +148,10 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
     return result ?? empty;
   };
 
-  const roads = new Map<number, Plane[]>();
+  const roads = new Map<number, CutPlane[]>();
   for (const contact of contacts) {
     const plane = face(contact.points);
-    if (plane) index(roads, plane);
+    if (plane) index(roads, {...plane,maxCoverMeters:contact.surveyedCut ? 4.5 : MAX_GROUND_ABOVE_ROAD_METERS});
   }
   if (!roads.size) return terrain;
   const wet = new Map<number, { polygon: ConvexPolygon }[]>();
@@ -234,7 +237,7 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
       if (++operations > MAX_OPERATIONS) return terrain;
       const overlap = clipByGap(intersectConvex(t.polygon, road.polygon),
         p => t.height(p) - road.height(p) + BELOW_ROAD_METERS);
-      const cut = clipByGap(overlap, p => MAX_GROUND_ABOVE_ROAD_METERS - t.height(p) + road.height(p));
+      const cut = clipByGap(overlap, p => road.maxCoverMeters - t.height(p) + road.height(p));
       if (signedArea(cut) <= MIN_AREA) continue;
       let apertures = [cut];
       for (const waterFace of protectedFaces) {

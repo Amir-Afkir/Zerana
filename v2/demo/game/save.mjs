@@ -38,7 +38,7 @@ function makeRecord(save) {
   const checkpoint = save?.checkpoint;
   if (!name || !homeQuery || !checkpoint) return null;
 
-  const { longitude, latitude, heading, pitch, source, interior, interiorHeight } = checkpoint;
+  const { longitude, latitude, heading, pitch, source, interior, interiorHeight, altitudeMeters } = checkpoint;
   if (!inRange(longitude, -180, 180) || !inRange(latitude, -MAX_MERCATOR_LATITUDE, MAX_MERCATOR_LATITUDE) ||
       !inRange(heading, -Math.PI, Math.PI) || !inRange(pitch, -1.45, 1.2) ||
       !['mapbox', 'district'].includes(source)) return null;
@@ -49,6 +49,7 @@ function makeRecord(save) {
   const doors = Array.isArray(save.doors) ? [...new Set(save.doors.slice(-MAX_SAVED_DOORS).filter(validDoorKey))] : [];
   const room = validDoorKey(interior) ? {interior} : {};
   if (room.interior && inRange(interiorHeight,.04,512)) room.interiorHeight=interiorHeight;
+  if (!room.interior && inRange(altitudeMeters,-1500,12000)) room.altitudeMeters=altitudeMeters;
   return { version: VERSION, introComplete: true, name, homeQuery, health,
     inventory: normalizeInventory(save.inventory),
     checkpoint: { longitude, latitude, heading, pitch, source, ...room },

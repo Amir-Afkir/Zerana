@@ -53,6 +53,7 @@ const manualMode = params.get('lab') === 'manual';
 const gameMode = document.body.dataset.mode === 'game';
 let gameControls = false;
 let gameSpawnLook;
+let savedOutdoorOrigin;
 let gameLaunch;
 let gameWorldReady=false;
 let zombieEncounter;
@@ -763,7 +764,7 @@ function applyShelterLight(clock,inside=false) {
   if(atmosphere.setMissionTime(clock.time,DAY_SECONDS,CYCLE_SECONDS,inside))horizon?.setSceneryLighting?.(view.atmosphereLighting);
 }
 
-export async function loadGameWorld({longitude,latitude,source='mapbox',heading,pitch,zombie,onDamage,doors,interior,interiorHeight,
+export async function loadGameWorld({longitude,latitude,source='mapbox',heading,pitch,zombie,onDamage,doors,interior,interiorHeight,altitudeMeters,
   onDoorPrompt,continuing,shelter,onShelterUpdate,getInventory}){
   if(initializationError)throw new Error('Zerana n’a pas pu démarrer le rendu 3D.');
   if(!Number.isFinite(longitude)||Math.abs(longitude)>180||!Number.isFinite(latitude)||Math.abs(latitude)>85.0511287798066){
@@ -773,10 +774,13 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   const canReuse=!!savedHere&&savedHere.source===source&&savedHere.interior===interior&&
     shelterLayer?.mission.state.seed===shelter?.seed&&
     savedHere.interiorHeight===interiorHeight&&
+    savedHere.altitudeMeters===altitudeMeters&&
     Math.abs(savedHere.longitude-longitude)<1e-8&&Math.abs(savedHere.latitude-latitude)<1e-8&&
     savedHere.heading===heading&&savedHere.pitch===pitch&&
     (doors?.length??0)===details.doors.open.size&&(doors??[]).every(id=>details.doors.open.has(id));
   gameWorldReady=false;
+  savedOutdoorOrigin=continuing&&!canReuse&&!interior&&Number.isFinite(altitudeMeters)
+    ? geodeticToEcef(geodeticDegrees(degrees(longitude),degrees(latitude),meters(altitudeMeters))) : undefined;
   gameLaunch?.abort();
   const launch = new AbortController();
   gameLaunch = launch;
@@ -907,6 +911,14 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
           settledFrames = 0;
         }
         reason = gameViewReadiness(keys);
+        if(!reason&&savedOutdoorOrigin){
+          const restored=playerSession.reseatArrival([savedOutdoorOrigin],true);
+          savedOutdoorOrigin=undefined;
+          if(restored){
+            settledFrames=0;
+            reason='checkpoint-reseated';
+          }
+        }
         if(!reason && details.doors?.resumeInterior){
           if(!details.resumeArrival()){
             const bundles=[...streamSession.loaded].map(([key,bundle])=>({
@@ -1034,7 +1046,8 @@ export function gameCheckpoint(){
   const position=ecefToGeodetic(state.ecefPosition);
   const interior=details.doors?.interiorAt(state.ecefPosition,details.records);
   return {longitude:position.longitudeRad*180/Math.PI,latitude:position.latitudeRad*180/Math.PI,
-    heading:state.headingRad,pitch:state.pitchRad,source:$('source-mode').value,...interior};
+    heading:state.headingRad,pitch:state.pitchRad,source:$('source-mode').value,
+    ...(interior??{altitudeMeters:position.ellipsoidHeightMeters})};
 }
 
 export function gameMapView(){

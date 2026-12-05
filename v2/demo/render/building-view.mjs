@@ -505,7 +505,8 @@ function stationFacade(data, building, edge, top, palette) {
     wall(data,edge,left,right,lintel,top-.08,forecourt?glass:palette.wall,0,forecourt?FINISH.glass:palette.wallFinish);
     wall(data,edge,left,right,top-.08,top,frame,.021,FINISH.metal);
     const {at,ground}=entranceSite(data,building,edge,left,right,floor,false);
-    const approach=data.doors && planEntryApproach({at,ground,width,floor,setback:2,margin:.16,character:'public'});
+    const approach=data.doors && planEntryApproach({at,ground:entry.connected?()=>floor:ground,
+      width,floor,setback:entry.connected ? .32 : 2,margin:.16,character:'public'});
     if(approach)paintApproach(data,edge,approach,palette,'public');
     const accent={...palette,glass,frame};
     if(!approach||!addPortal(data,building,edge,left,right,dimensions,accent,'public',false,false,approach,[],

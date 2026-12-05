@@ -12,7 +12,7 @@ const surveys=[
   {bounds:semoyBounds,revision:'ign-semoy-roofs-v2',asset:new URL('./catalog/semoy-roofs.json',import.meta.url)},
   {bounds:loireBounds,revision:'ign-orleans-loire-roofs-v1',asset:new URL('./catalog/loire-roofs.json',import.meta.url)},
   {bounds:combleuxBounds,revision:'ign-combleux-roofs-v2',asset:new URL('./catalog/combleux-roofs.json',import.meta.url)},
-  {bounds:surveyBounds([stationWest,stationNorth],[stationEast,stationSouth]),revision:'ign-osm-orleans-station-v2',
+  {bounds:surveyBounds([stationWest,stationNorth],[stationEast,stationSouth]),revision:'ign-osm-orleans-station-v3',
     station:true},
 ];
 const loads=new Map();
@@ -110,10 +110,10 @@ export function compileStationProfiles(rows) {
       profile.some(value=>!Number.isFinite(value)||value<0||value>1) || Math.max(...profile)<.95) return [];
     const rings=[outline.map(regionalMercator)];
     const hall=locations(hallOutline,4)?hallOutline.map(regionalMercator):null;
-    const stationEntrances=hall&&Array.isArray(entrances)&&entrances.flatMap(({id,point,width,forecourt})=>
+    const stationEntrances=hall&&Array.isArray(entrances)&&entrances.flatMap(({id,point,width,forecourt,connected})=>
       typeof id==='string'&&/^[a-z0-9-]{1,28}$/.test(id)&&locations([point],1)&&
       Number.isFinite(width)&&width>=1.2&&width<=4&&typeof forecourt==='boolean'
-        ? [{id,position:regionalMercator(point),width,forecourt}] : []);
+        ? [{id,position:regionalMercator(point),width,forecourt,...(connected===true?{connected}:{})}] : []);
     return [{id:'station/'+featureId, featureId, rings, bounds:box(rings[0]), roofHint:'barrel',
       eave, roofHeightMeters:rise, bearing, roofProfile:profile, source:normalizeBuildingProperties({levels,roof_material:'metal'}),
       lidarHeight:true,hall,stationEntrances}];

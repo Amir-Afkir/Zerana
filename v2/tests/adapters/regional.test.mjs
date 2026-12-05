@@ -9,6 +9,7 @@ import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembl
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {prepareRegionalData} from '../../scripts/regional-data.mjs';
 import {preparePlaceArc, placeArcDatum} from '../../demo/regional/place-arc.mjs';
+import placeArc from '../../demo/regional/catalog/orleans-place-arc.json' with {type:'json'};
 import {geodeticDegrees} from '../../src/geo/geodetic.ts';
 import {geodeticToEcef} from '../../src/geo/ecef.ts';
 import {cellId, MercatorCellScheme} from '../../src/geo/mercator-cell-scheme.ts';
@@ -32,7 +33,7 @@ const source = (id, collection, extra = {}) => ({
   id, collection, input: `${id}.geojson`, provider: 'Test data', observedAt: '2024-06-05', ...extra,
 });
 
-test('Place d’Arc connects both approaches through the gallery across cell boundaries',()=>{
+test('Place d’Arc connects the hall, gallery, streets and transit levels across cell boundaries',()=>{
   const route=[
     [1.90516117,47.90783989],[1.90558964,47.90783489],[1.90571158,47.90776402],
     [1.90588557,47.90776564],[1.90603317,47.90774901],[1.90602145,47.90766790],
@@ -40,8 +41,21 @@ test('Place d’Arc connects both approaches through the gallery across cell bou
     [1.90525454,47.90681741],[1.90515909,47.90664281],[1.90507677,47.90648003],
     [1.90504632,47.90639874],
   ];
+  const {copernic,transitWalk,busWalk,tramCrossing,tramDeckStair,tramStairAccess}=placeArc.lower;
+  const locations=rows=>rows.map(([lon,lat])=>[lon,lat]);
+  const lower=locations([...copernic.slice(0,-1),...transitWalk.slice(1)]);
+  const bus=locations([...transitWalk.slice(0,5),...busWalk.slice(1)]);
+  const east=locations(copernic.slice(-2));
+  const tram=[lower.at(-1),...tramCrossing];
+  const direct=[...locations(tramStairAccess),tramDeckStair[1],route[9]];
+  const quays=placeArc.railPlatforms.map(({approach,axis})=>{
+    const [near,far]=locations(axis.slice(2));
+    const boarding=near.map((value,i)=>value+.22*(far[i]-value));
+    return [approach[0],approach[1],near,boarding];
+  });
+  const routes=[route,lower,bus,east,tram,direct,...quays];
   const scheme=new MercatorCellScheme(),level=19,datum=-116;
-  const addresses=route.map(p=>scheme.getCellAt(geodeticDegrees(...p,0),level));
+  const addresses=routes.flat().map(p=>scheme.getCellAt(geodeticDegrees(...p,0),level));
   const min=axis=>Math.min(...addresses.map(id=>id[axis])),max=axis=>Math.max(...addresses.map(id=>id[axis]));
   const elevation={...syntheticElevation('flat'),id:'fixture/orleans-station-lidar/v1',surveyDatumOffsetMeters:datum};
   const sampler=new TerrainSampler(elevation),graph=buildRoadGraph([]),packets=[],walkable=new Map();
@@ -56,12 +70,11 @@ test('Place d’Arc connects both approaches through the gallery across cell bou
   }
   assert.ok(walkable.size>2);
   const frame=packets[0].anchor, physics=new TerrainPhysics(packets,frame,{maxCells:packets.length,walkable});
-  const points=route.map(location=>ecefToThreeLocal(geodeticToEcef(geodeticDegrees(...location,0)),frame));
   const toEcef=(point,height)=>geodeticToEcef(geodeticDegrees(...point,height));
   const follow=(way,height)=>{
-    const player=new MetricPlayer(toEcef(route[way[0]],height),frame,physics,true);
-    for(const i of way.slice(1)){
-      const target=points[i];
+    const player=new MetricPlayer(toEcef(way[0],height),frame,physics,true);
+    for(const [i,location] of way.slice(1).entries()){
+      const target=ecefToThreeLocal(toEcef(location,0),frame);
       let distance=Infinity;
       for(let step=0;step<1100&&distance>.16;step++){
         const [x,,z]=ecefToThreeLocal(player.state.ecefPosition,frame);
@@ -69,13 +82,20 @@ test('Place d’Arc connects both approaches through the gallery across cell bou
         player.look(Math.atan2(target[0]-x,z-target[2])-player.state.headingRad,0);
         player.step(1/60,{forward:1,right:0,jump:false,sprint:false});
       }
-      assert.ok(distance<.24,`approach ${i} stopped ${distance.toFixed(2)} m away at ${ecefToThreeLocal(player.state.ecefPosition,frame).map(v=>v.toFixed(2))}, grounded ${player.state.grounded}, boundary ${player.state.boundaryBlocked}`);
+      assert.ok(distance<.24,`approach ${i} to ${location} stopped ${distance.toFixed(2)} m away at ${ecefToThreeLocal(player.state.ecefPosition,frame).map(v=>v.toFixed(2))}, grounded ${player.state.grounded}, boundary ${player.state.boundaryBlocked}`);
     }
     return ecefToThreeLocal(player.state.ecefPosition,frame)[1];
   };
-  const order=points.map((_,i)=>i);
-  assert.ok(follow(order,.76)<.45);
-  assert.ok(follow(order.reverse(),.03)>.65);
+  assert.ok(follow(route,.76)<.45);
+  assert.ok(follow([...route].reverse(),.03)>.65);
+  assert.ok(follow(bus,-.16)<-1.1);
+  assert.ok(follow(east,-.16)<-.12);
+  assert.ok(follow(lower,.76)<-1.6);
+  assert.ok(follow(direct,-1.94)>3.1);
+  assert.ok(follow([...direct].reverse(),3.25)<-1.65);
+  assert.ok(follow(tram,-1.86)<-1.6);
+  assert.ok(follow([...lower].reverse(),-2.0)>.55);
+  for(const quay of quays)assert.ok(follow(quay,.76)>.84);
   physics.dispose();
 });
 

@@ -59,6 +59,11 @@ const roof={color:[.25,.25,.24],mode:0};
 const ceiling={color:[.57,.55,.49],mode:ROAD_MATERIAL_MODE.curb};
 const storefront={color:[.235,.270,.277],mode:0};
 const reveal={color:[.50,.49,.43],mode:0};
+const lane={color:[.25,.25,.24],mode:0};
+const rail={color:[.42,.44,.44],mode:0};
+const tactile={color:[.63,.60,.49],mode:ROAD_MATERIAL_MODE.curb};
+const enamel={color:[.76,.58,.20],mode:0};
+const fixture={color:[.91,.89,.76],mode:0};
 
 function cellBounds({level,x,y}){
   const n=2**level;
@@ -189,7 +194,174 @@ function stairs(mesh,a,b,width,bottom,top,material){
   }
 }
 
-const deckAxis=survey.deckAxis.map(([lon,lat,height])=>({at:point([lon,lat]),height}));
+const heightStations=records=>records.map(([lon,lat,height])=>({at:point([lon,lat]),height}));
+
+function ribbon(mesh,records,width,material,{collision=true,cuts='surveyed',side=0,rise=0}={}){
+  const stations=heightStations(records);
+  const tangents=stations.slice(1).map(({at},i)=>line(stations[i].at,at).normal);
+  const seams=stations.map(({at,height},i)=>{
+    const a=tangents[Math.max(0,i-1)], b=tangents[Math.min(i,tangents.length-1)];
+    const dot=1+a[0]*b[0]+a[1]*b[1];
+    const normal=dot>.15?[(a[0]+b[0])/dot,(a[1]+b[1])/dot]:b;
+    return [-width/2,width/2].map(distance=>[...offset(at,normal,distance+side),height+rise]);
+  });
+  for(let i=1;i<seams.length;i++){
+    const [a,b]=seams[i-1],[c,d]=seams[i];
+    mesh.quad([a,b,d,c],material,collision,cuts,true);
+  }
+  return seams;
+}
+
+function corridor(mesh,records,width,material){
+  const seams=ribbon(mesh,records,width,material);
+  for(let i=1;i<seams.length;i++){
+    const [a,b]=seams[i-1],[c,d]=seams[i];
+    const lintel=([x,z,y])=>[x,z,y+3.06];
+    mesh.quad([lintel(a),lintel(b),lintel(d),lintel(c)],ceiling,true,false,false);
+  }
+}
+
+function elevationProfile(stations,axis){
+  const limits=stations.map(({at})=>axis.along(at)/axis.distance);
+  const at=p=>{
+    const t=axis.along(p)/axis.distance;
+    const end=limits.findIndex(limit=>limit>=t);
+    const i=end===-1?limits.length-1:Math.max(1,end);
+    return interpolate(stations[i-1].height,stations[i].height,clamp((t-limits[i-1])/(limits[i]-limits[i-1])));
+  };
+  return {at,limits:[limits[0]-1,...limits,limits.at(-1)+1]};
+}
+
+function compileBusStation(mesh,lower){
+  const path=heightStations(lower.transitWalk);
+  const first=path[0].at,last=path.at(-1).at;
+  const axis=line(first,[first[0],last[1]]);
+  const {at,limits}=elevationProfile(path,axis);
+  const concourse=lower.busConcourse.map(point);
+  slopedPanels(mesh,[concourse],axis,limits,at,hallFloor,'surveyed');
+  for(const busLane of lower.busLanes)
+    ribbon(mesh,busLane.map(([lon,lat])=>[lon,lat,at(point([lon,lat]))]),3.55,lane,
+      {collision:false,cuts:false,rise:.013});
+  for(const wall of lower.busServiceWalls){
+    const points=wall.map(point);
+    for(let i=1;i<points.length;i++){
+      const a=points[i-1],b=points[i];
+      mesh.panel(a,b,at,119.18,shell);
+      mesh.panel(b,a,at,119.18,shell);
+    }
+  }
+  const walkingSide=lower.busConcourse.slice(12).map(point);
+  for(const position of [...walkingSide.slice(1,5),...path.slice(1,4).map(({at})=>offset(at,[1,0],2.65))]){
+    const ring=rectangle(offset(position,[0,1],-.28),offset(position,[0,1],.28),.56);
+    walls(mesh,[ring],at,119.18,shell);
+  }
+}
+
+function compileLowerStation(mesh){
+  const lower=survey.lower;
+  const rails=heightStations(lower.tramFloors);
+  const axis=line(rails[0].at,rails[2].at), breakpoint=axis.along(rails[1].at);
+  const grade=p=>{
+    const distance=axis.along(p);
+    return distance<=breakpoint
+      ? interpolate(rails[0].height,rails[1].height,clamp(distance/breakpoint))
+      : interpolate(rails[1].height,rails[2].height,clamp((distance-breakpoint)/(axis.distance-breakpoint)));
+  };
+  const cuts=[-1,0,breakpoint/axis.distance,1,2];
+  corridor(mesh,lower.copernic,4.7,hallFloor);
+  compileBusStation(mesh,lower);
+  ribbon(mesh,lower.tramAccess,2.38,hallFloor);
+  ribbon(mesh,lower.coveredBusway,4.6,lane);
+  ribbon(mesh,lower.tramFloors,7.36,stone);
+  for(const track of lower.tramTracks){
+    for(const side of [-.7175,.7175]){
+      ribbon(mesh,track,.125,frame,{collision:false,cuts:false,side,rise:.022});
+      ribbon(mesh,track,.051,rail,{collision:false,cuts:false,side,rise:.032});
+    }
+  }
+  const [north,south]=lower.tramCrossing.map(point);
+  const crossingOutline=rectangle(north,south,2.38);
+  const crossingCut=[closeRing(crossingOutline)];
+  for(const [i,ends] of lower.tramPlatforms.entries()){
+    const [a,b]=ends.map(point).sort((a,b)=>a[0]-b[0]);
+    const edge=line(a,b);
+    const outside=i===0?1:-1;
+    const center=i===0?.45:1.04;
+    const from=offset(a,edge.normal,outside*center),to=offset(b,edge.normal,outside*center);
+    const outline=rectangle(from,to,2.38);
+    const platformAt=p=>grade(p)+.275;
+    for(const part of polygonClipping.difference([closeRing(outline)],crossingCut))
+      slopedPanels(mesh,part.map(ring=>ring.slice(0,-1)),axis,cuts,platformAt,hallFloor,'surveyed');
+    const crossingEnd=i===0?south:north;
+    const access=[{at:crossingEnd,reach:2.35}];
+    if(i===1)access.push({at:point(lower.tramAccess.at(-1)),reach:1.55});
+    walls(mesh,[outline],grade,platformAt,shell,[{at:from,reach:1.18},{at:to,reach:1.18},...access]);
+    const edgeOffset=outside*(center-1.08);
+    const stripe=rectangle(offset(a,edge.normal,edgeOffset),offset(b,edge.normal,edgeOffset),.18);
+    mesh.plane([stripe],p=>platformAt(p)+.009,tactile,false);
+    for(const [landing,fraction] of [[from,-.12],[to,1.12]]){
+      const end=line(from,to).at(fraction);
+      const transition=line(landing,end);
+      const ramp=p=>grade(p)+.275*(1-clamp(transition.along(p)/transition.distance));
+      mesh.plane([rectangle(landing,end,2.38)],ramp,hallFloor,true,true,'surveyed');
+    }
+  }
+  const crossing=line(north,south);
+  const threshold=1.6/crossing.distance;
+  const crossingGrade=p=>{
+    const distance=crossing.along(p);
+    return grade(p)+interpolate(.275,.036,clamp(Math.min(distance,crossing.distance-distance)/1.6));
+  };
+  slopedPanels(mesh,[crossingOutline],crossing,[0,threshold,1-threshold,1],crossingGrade,stone,'surveyed');
+  const tramRoof=p=>Math.max(grade(p)+3.6,deckAt(p)-.53);
+  const roofFrom=axis.at(.04),roofTo=axis.at(.93);
+  for(const part of polygonClipping.difference([closeRing(rectangle(roofFrom,roofTo,13.4))],tramStairWell))
+    mesh.plane(part.map(ring=>ring.slice(0,-1)),tramRoof,ceiling,true,false);
+  const northRoof=offset(roofFrom,axis.normal,-6.7),northEnd=offset(roofTo,axis.normal,-6.7);
+  mesh.panel(northRoof,northEnd,tramRoof,p=>tramRoof(p)+.44,shell);
+  for(const t of [.09,.32,.55,.78]){
+    for(const side of [-5.95,5.8]){
+      if(t===.09&&side<0)continue;
+      const base=offset(axis.at(t),axis.normal,side);
+      const ring=rectangle(offset(base,axis.normal,-.29),offset(base,axis.normal,.29),.57);
+      walls(mesh,[ring],grade,tramRoof,shell);
+    }
+  }
+  const bannerFrom=offset(axis.at(.1),axis.normal,-5.7),bannerTo=offset(axis.at(.68),axis.normal,-5.7);
+  mesh.panel(bannerTo,bannerFrom,p=>tramRoof(p)-.51,p=>tramRoof(p)-.07,enamel,false);
+  for(const t of [.18,.27,.39,.49,.59,.70,.81]){
+    const middle=axis.at(t);
+    for(const side of [-4.62,4.58]){
+      const base=offset(middle,axis.normal,side);
+      const lamp=rectangle(offset(base,axis.normal,-.53),offset(base,axis.normal,.53),.14);
+      mesh.plane([lamp],p=>tramRoof(p)-.036,fixture,false,false);
+    }
+  }
+}
+
+function compileStationPlatforms(mesh){
+  for(const platform of survey.railPlatforms){
+    const stations=heightStations(platform.axis);
+    const axis=line(stations[0].at,stations.at(-1).at);
+    const {at:surface,limits:cuts}=elevationProfile(stations,axis);
+    const outline=platform.outline.map(ring=>ring.map(point));
+    const [start,end]=platform.approach.map(point);
+    slopedPanels(mesh,[rectangle(start,end,platform.width)],axis,cuts,surface,hallFloor,true);
+    slopedPanels(mesh,outline,axis,cuts,surface,hallFloor,true);
+    walls(mesh,outline,p=>surface(p)-.55,surface,parapet,[{at:point(platform.gate),reach:platform.width*.55}]);
+    const canopy=rectangle(axis.at(.027),axis.at(.72),platform.width+.68);
+    mesh.plane([canopy],120.08,ceiling,true,false);
+    mesh.plane([canopy],120.24,roof);
+    walls(mesh,[canopy],120.08,120.24,frame);
+    for(const t of [.16,.33,.50,.67]){
+      const base=offset(axis.at(t),axis.normal,.55);
+      const ring=rectangle(offset(base,axis.normal,-.09),offset(base,axis.normal,.09),.18);
+      walls(mesh,[ring],surface,120.08,frame);
+    }
+  }
+}
+
+const deckAxis=heightStations(survey.deckAxis);
 const deckLine=line(deckAxis[0].at,deckAxis[2].at);
 const deckKnot=deckLine.along(deckAxis[1].at);
 const deckAt=p=>{
@@ -199,11 +371,16 @@ const deckAt=p=>{
 };
 const deckEnd=point(survey.rueStairs[1]),deckStart=point(survey.rueStairs[0]);
 const entrance=point(survey.galleryEntrance);
+const [tramStairBottom,tramStairTop]=survey.lower.tramDeckStair.map(point);
+const tramStairAxis=line(tramStairBottom,tramStairTop);
+const tramStairWell=[closeRing(rectangle(tramStairAxis.at(.27),tramStairTop,2.76))];
 
 function compileSite(){
   const mesh=faces();
   const floor=survey.galleryFloor;
-  const mall=polygons(survey.mall),gallery=polygons(survey.gallery),deck=polygons(survey.deck);
+  const mall=polygons(survey.mall),gallery=polygons(survey.gallery);
+  const deck=polygonClipping.difference(polygons(survey.deck).map(rings=>rings.map(closeRing)),tramStairWell)
+    .map(rings=>rings.map(ring=>ring.slice(0,-1)));
   const connection=polygons([survey.stationConnection])[0];
   const [approach,landing]=survey.transferAxis.map(point);
   const transfer=line(approach,landing);
@@ -234,7 +411,7 @@ function compileSite(){
     slopedPanels(mesh,outline,deckLine,[-1,0,deckKnot/deckLine.distance,1,2],deckAt,stone);
     mesh.plane(outline,p=>deckAt(p)-.48,parapet,true,false);
     walls(mesh,outline,p=>deckAt(p)-.48,deckAt,parapet);
-    const exits=[{at:deckEnd,reach:2.55},{at:entrance,reach:5.7}];
+    const exits=[{at:deckEnd,reach:2.55},{at:entrance,reach:5.7},{at:tramStairTop,reach:1.43}];
     walls(mesh,outline,deckAt,p=>deckAt(p)+1.04,parapet,exits,true);
     walls(mesh,outline,deckAt,p=>deckAt(p)+1.04,parapet,exits);
   }
@@ -243,6 +420,18 @@ function compileSite(){
   const left=offset(entrance,approachNormal,-4.65),right=offset(entrance,approachNormal,4.65);
   mesh.panel(left,right,floor+2.9,floor+3.65,reveal);
   mesh.panel(right,left,floor+2.9,floor+3.65,reveal);
+  const stairBase=survey.lower.tramStairAccess.at(-1)[2],stairTop=deckAt(tramStairTop);
+  mesh.plane([survey.lower.tramStairPlaza.map(point)],stairBase,hallFloor,true,true,'surveyed');
+  stairs(mesh,tramStairBottom,tramStairTop,2.76,stairBase,stairTop,stone);
+  const stairAt=p=>interpolate(stairBase,stairTop,clamp(tramStairAxis.along(p)/tramStairAxis.distance));
+  for(const side of [-1.4,1.4]){
+    const a=offset(tramStairAxis.at(.18),tramStairAxis.normal,side);
+    const b=offset(tramStairTop,tramStairAxis.normal,side);
+    mesh.panel(a,b,p=>stairAt(p)-.14,p=>stairAt(p)+.96,parapet);
+    mesh.panel(b,a,p=>stairAt(p)-.14,p=>stairAt(p)+.96,parapet);
+  }
+  compileLowerStation(mesh);
+  compileStationPlatforms(mesh);
   return mesh.rows;
 }
 
@@ -308,7 +497,7 @@ export function preparePlaceArc(terrain,source,datum){
       if(size<1e-5)continue;
       const flip=up!==undefined&&(normal[1]>0)!==up;
       const points=flip?[a,c,b]:[a,b,c];
-      if(cuts)contacts.push({points});
+      if(cuts)contacts.push({points,...(cuts==='surveyed'?{surveyedCut:true}:{})});
       if(!material)continue;
       const order=flip?[0,i+1,i]:[0,i,i+1];
       const first=positions.length/3,scale=(flip?-1:1)/size;

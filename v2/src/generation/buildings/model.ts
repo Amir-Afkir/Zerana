@@ -34,7 +34,7 @@ export const BUILDING_LIMITS = Object.freeze({
   maxStairCollisionTrianglesPerCell: 3072,
   maxEntryRisers: 5,
   maxPortalsPerBuilding: 3,
-  maxStationEntrances: 6,
+  maxStationEntrances: 11,
   maxGardenWallTrianglesPerBuilding: 54,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
 });
@@ -128,6 +128,7 @@ export interface StationEntranceObservation {
   readonly position: BuildingPoint;
   readonly width: number;
   readonly forecourt: boolean;
+  readonly connected?: true;
 }
 
 export interface StationEntrance extends Omit<StationEntranceObservation, 'position'> {
@@ -330,7 +331,8 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
         b.stationEntrances.some(entry=>!entry||typeof entry.id!=='string'||!/^[a-z0-9-]{1,28}$/.test(entry.id)||
           !Number.isInteger(entry.edge)||entry.edge<0||entry.edge>=b.outer.length||
           !Number.isFinite(entry.fraction)||entry.fraction<=0||entry.fraction>=1||
-          !Number.isFinite(entry.width)||entry.width<1.2||entry.width>4||typeof entry.forecourt!=='boolean')))||
+          !Number.isFinite(entry.width)||entry.width<1.2||entry.width>4||typeof entry.forecourt!=='boolean'||
+          (entry.connected!==undefined&&entry.connected!==true))))||
       (b.publicExit!==undefined&&(!b.publicExit||lifted||b.groundFloorUse!=='retail'||b.garageAccess!==undefined||
         !Number.isInteger(b.publicExit.edge)||b.publicExit.edge<0||b.publicExit.edge>=b.outer.length||
         b.publicExit.edge===b.entryEdge||b.publicExit.edge===b.secondaryEntrance?.edge||b.partyWallEdges?.includes(b.publicExit.edge)||
