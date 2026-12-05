@@ -6,7 +6,7 @@ import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildin
   neighborhoodBaySpacing } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame, roofDownhill } from '../../src/generation/buildings/roof.ts';
 import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
-import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
+import { buildingRoofFaces } from '../buildings/roof-planes.mjs';
 import { doorKey, facadeDoorBand, facadeLevels, facadeWindowBand, planInterior, portalDimensions, validDoorKey } from '../buildings/portal-plan.mjs';
 import { entranceGround, entryCharacter, planEntryApproach, planEntryCover } from '../buildings/entry-approach.mjs';
 import { districtGarden } from './district-frontage.mjs';
@@ -1057,16 +1057,20 @@ function shedElevation(building, top, outer) {
 }
 
 function buildRoof(data, building, top, palette) {
-  const survey=fittedRoofFaces(building,top);
-  if(survey){
-    data.setRoofAxis([0,0,0],survey.axis);
-    for(const panel of survey.surface)for(let i=1;i+1<panel.length;i++)
-      data.top(panel[0],panel[i],panel[i+1],palette.roof,palette.roofFinish);
-    for(const face of survey.walls)data.polygon(face,palette.wall,palette.wallFinish);
-    for(const face of survey.clerestories)data.polygon(face,palette.glass,FINISH.glass);
-    if(survey.towerOpenings.length){
-      const shadow=fadedColor(0x221f1c);
-      for(const face of survey.towerOpenings)data.polygon(face,shadow,FINISH.smooth);
+  const profiles=buildingRoofFaces(building,top);
+  if(profiles){
+    for(const survey of profiles){
+      data.setRoofAxis([0,0,0],survey.axis);
+      const deck=survey.flat&&building.roofMaterialAuthority!=='tagged';
+      const color=deck?fadedColor(0x75716a):palette.roof, finish=deck?FINISH.gravel:palette.roofFinish;
+      for(const panel of survey.surface)for(let i=1;i+1<panel.length;i++)
+        data.top(panel[0],panel[i],panel[i+1],color,finish);
+      for(const face of survey.walls)data.polygon(face,palette.wall,palette.wallFinish);
+      for(const face of survey.clerestories)data.polygon(face,palette.glass,FINISH.glass);
+      if(survey.towerOpenings.length){
+        const shadow=fadedColor(0x221f1c);
+        for(const face of survey.towerOpenings)data.polygon(face,shadow,FINISH.smooth);
+      }
     }
     return;
   }

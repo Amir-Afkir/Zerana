@@ -17,7 +17,7 @@ import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise, neighborhoodB
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
-import { fittedRoofFaces } from '../buildings/roof-planes.mjs';
+import { buildingRoofFaces } from '../buildings/roof-planes.mjs';
 import { sceneryWindowGrid } from '../buildings/scenery-grid.mjs';
 import { DISTRICT_GRID, syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { districtStreetDressing, streetTreeShape, treePlotCandidates, woodlandTreeAt, woodlandSpecies } from '../../src/generation/dressing/street-greenery.ts';
@@ -381,18 +381,22 @@ function waterLayer(frame, profile, cover) {
 
 function roofFaces(builder, frame, rings, ground, top, style, owner, roofReserve=0) {
   const roofColor = colorsOf(style.roofColor);
-  const survey=fittedRoofFaces({...style,outer:ground[0],holes:ground.slice(1)},top);
-  if(survey&&builder.room(roofReserve+[...survey.surface,...survey.walls,...survey.clerestories,...survey.towerOpenings]
-    .reduce((vertices,face)=>vertices+face.length,0))){
-    for(const panel of survey.surface)builder.face(panel,panel.map(()=>owner),roofColor,true);
+  const profiles=buildingRoofFaces({...style,outer:ground[0],holes:ground.slice(1)},top);
+  if(profiles&&builder.room(roofReserve+profiles.reduce((sum,survey)=>sum+
+    [...survey.surface,...survey.walls,...survey.clerestories,...survey.towerOpenings]
+      .reduce((vertices,face)=>vertices+face.length,0),0))){
     const wall=colorsOf(style.wallColor);
-    for(const face of survey.walls)builder.face(face,face.map(()=>owner),wall);
-    for(const face of survey.clerestories)builder.face(face,face.map(()=>owner),colorsOf(0x475d6a));
-    for(const face of survey.towerOpenings)builder.face(face,face.map(()=>owner),colorsOf(0x221f1c));
+    for(const survey of profiles){
+      const color=survey.flat&&style.roofMaterialAuthority!=='tagged'?colorsOf(0x75716a):roofColor;
+      for(const panel of survey.surface)builder.face(panel,panel.map(()=>owner),color,true);
+      for(const face of survey.walls)builder.face(face,face.map(()=>owner),wall);
+      for(const face of survey.clerestories)builder.face(face,face.map(()=>owner),colorsOf(0x475d6a));
+      for(const face of survey.towerOpenings)builder.face(face,face.map(()=>owner),colorsOf(0x221f1c));
+    }
     return;
   }
   const roof = style.roofHeight > .1 && pitchedRoofFrame(ground[0],style.roofOrientation,style.roofDirectionDegrees);
-  if (roof && ['gable','hip','mansard','pyramid'].includes(style.roofStyle) && ground.length === 1) {
+  if (!style.roofWings&&roof && ['gable','hip','mansard','pyramid'].includes(style.roofStyle) && ground.length === 1) {
     const corners = roof.points.map(point => rings[0][ground[0].indexOf(point)]);
     let [a,b,c,d] = corners;
     const edgeHeight = height => uv => {
@@ -426,7 +430,7 @@ function roofFaces(builder, frame, rings, ground, top, style, owner, roofReserve
     return;
   }
   const { indices } = triangulate(rings);
-  const flat = ground.flat().map(p => [p[0],top+(style.roofFitted||survey?0:style.roofHeight),p[2]]);
+  const flat = ground.flat().map(p => [p[0],top+(style.roofFitted||profiles?0:style.roofHeight),p[2]]);
   for (let i = 0; i < indices.length; i += 3) {
     const face = indices.slice(i,i+3);
     builder.face(face.map(i=>flat[i]),[owner,owner,owner],roofColor,true);

@@ -1,7 +1,7 @@
 import { inRing } from '../hydro/conditioned-elevation.js';
 import type { BuildingFootprint, BuildingPoint, BuildingVertex } from './model.js';
+import { surveyRoofSamples } from './roof.js';
 
-type Sample={point:BuildingPoint;height:number};
 type Frame={x:number;z:number;uv:(point:BuildingPoint)=>BuildingPoint;u0:number;v0:number;
   along:number;across:number;wall:number};
 
@@ -22,24 +22,6 @@ function towerBase(outline:readonly BuildingPoint[],frame:Frame,u:number,v:numbe
     }
   }
   return best;
-}
-
-function measuredSamples(footprint:BuildingFootprint,outer:readonly BuildingVertex[]):Sample[]{
-  const grid=footprint.surveyedRoofHeights!;
-  const [west,north,east,south]=grid.bounds;
-  const us=footprint.outer.map(p=>p[0]), vs=footprint.outer.map(p=>p[1]);
-  const xs=outer.map(p=>p[0]), zs=outer.map(p=>p[2]);
-  const u0=Math.min(...us),v0=Math.min(...vs),x0=Math.min(...xs),z0=Math.min(...zs);
-  const mx=(Math.max(...xs)-x0)/(Math.max(...us)-u0), mz=(Math.max(...zs)-z0)/(Math.max(...vs)-v0);
-  const step=Math.max(1,Math.floor(Math.max(grid.columns,grid.rows)/24));
-  const samples:Sample[]=[];
-  for(let row=0;row<grid.rows;row+=step)for(let col=0;col<grid.columns;col+=step){
-    const height=grid.heights[row*grid.columns+col]!;
-    if(!height)continue;
-    const u=west+(east-west)*col/(grid.columns-1),v=north+(south-north)*row/(grid.rows-1);
-    if(inRing([u,v],footprint.outer))samples.push({point:[x0+mx*(u-u0),z0+mz*(v-v0)],height:height/10});
-  }
-  return samples;
 }
 
 function fitNave(samples:readonly {unit:number;height:number}[]){
@@ -73,7 +55,7 @@ export function fitSurveyChurch(footprint:BuildingFootprint,outer:readonly Build
     return {dx:u-x,dz:v-z,length:Math.hypot(u-x,v-z)};
   }).filter(axis=>axis.length>=4).sort((a,b)=>b.length-a.length);
   if(!axes.length)return null;
-  const samples=measuredSamples(footprint,outer);
+  const samples=surveyRoofSamples(footprint,outer);
   if(samples.length<45)return null;
   const frames:Frame[]=[];
   for(const {dx,dz,length} of axes){

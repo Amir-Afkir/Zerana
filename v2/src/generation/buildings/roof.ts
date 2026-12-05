@@ -1,6 +1,25 @@
 import type { BuildingFootprint, BuildingPoint, BuildingProfile, BuildingStoreyStep, BuildingVertex, RoofOrientation, SurveyRoofHeightGrid, WallStation } from './model.js';
 import { splitStoreyStep } from './storey-step.js';
 
+export function surveyRoofSamples(footprint:BuildingFootprint,outer:readonly BuildingVertex[]){
+  const grid=footprint.surveyedRoofHeights;
+  if(!grid)return [];
+  const [west,north,east,south]=grid.bounds;
+  const us=footprint.outer.map(p=>p[0]), vs=footprint.outer.map(p=>p[1]);
+  const xs=outer.map(p=>p[0]), zs=outer.map(p=>p[2]);
+  const u0=Math.min(...us),v0=Math.min(...vs),x0=Math.min(...xs),z0=Math.min(...zs);
+  const mx=(Math.max(...xs)-x0)/(Math.max(...us)-u0), mz=(Math.max(...zs)-z0)/(Math.max(...vs)-v0);
+  const step=Math.max(1,Math.floor(Math.max(grid.columns,grid.rows)/24));
+  const samples:{point:BuildingPoint;height:number}[]=[];
+  for(let row=0;row<grid.rows;row+=step)for(let col=0;col<grid.columns;col+=step){
+    const height=grid.heights[row*grid.columns+col]!;
+    if(!height)continue;
+    const u=west+(east-west)*col/(grid.columns-1),v=north+(south-north)*row/(grid.rows-1);
+    if(contains([u,v],footprint.outer))samples.push({point:[x0+mx*(u-u0),z0+mz*(v-v0)],height:height/10});
+  }
+  return samples;
+}
+
 export interface PitchedRoofFrame {
   readonly points: readonly [BuildingVertex, BuildingVertex, BuildingVertex, BuildingVertex];
   readonly ridgeLength: number;

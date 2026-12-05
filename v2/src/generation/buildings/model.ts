@@ -91,6 +91,20 @@ export interface BuildingRoofTower {
   readonly peak: number;
 }
 
+export interface BuildingRoofWing {
+  readonly style: 'flat'|'gable'|'hip'|'shed';
+  readonly direction: number;
+  /** Eave offset above the shared facade height. */
+  readonly eave: number;
+  readonly rise: number;
+}
+
+export interface BuildingRoofWings {
+  readonly start: WallStation;
+  readonly end: WallStation;
+  readonly wings: readonly [BuildingRoofWing,BuildingRoofWing];
+}
+
 export interface MappedEntrancePoint {
   readonly id: string;
   readonly kind: 'main' | 'yes' | 'home';
@@ -156,6 +170,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly roofFitted?: true;
   readonly storeyStep?: BuildingStoreyStep;
   readonly roofTower?: BuildingRoofTower;
+  readonly roofWings?: BuildingRoofWings;
   readonly roofAuthority?: 'tagged' | 'estimated' | 'surveyed' | 'simplified';
   readonly wallColor: number;
   readonly roofColor: number;
@@ -202,7 +217,8 @@ export function buildingBytes(b: GeneratedBuilding): number {
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
     (b.garageAccess ? 32 : 0) + (b.secondaryEntrance ? 64 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
-    + (b.roofFitted ? 16 : 0) + (b.storeyStep ? 96 : 0) + (b.roofTower ? 96 : 0) + (b.publicExit?64:0) + (b.publicCrossing?8:0)
+    + (b.roofFitted ? 16 : 0) + (b.storeyStep ? 96 : 0) + (b.roofTower ? 96 : 0) + (b.roofWings ? 160 : 0)
+    + (b.publicExit?64:0) + (b.publicCrossing?8:0)
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -234,6 +250,19 @@ function validRoofTower(b:GeneratedBuilding):boolean {
     Number.isFinite(tower.width) && tower.width>=3 && tower.width<=10 &&
     Number.isFinite(tower.eave) && tower.eave>=b.height && Number.isFinite(tower.peak) &&
     tower.peak>=tower.eave+2 && tower.peak<=BUILDING_LIMITS.maxBuildingHeightMeters;
+}
+
+function validRoofWings(b:GeneratedBuilding):boolean {
+  const roof=b.roofWings;
+  if(roof===undefined)return true;
+  return !!roof && b.roofFitted===true && b.roofAuthority==='surveyed' && !b.holes.length && !b.storeyStep && !b.roofTower &&
+    [roof.start,roof.end].every(station=>Array.isArray(station)&&station.length===2&&Number.isInteger(station[0])&&
+      station[0]>=0&&station[0]<b.outer.length&&station[1]>=0&&station[1]<1) && roof.start[0]!==roof.end[0]&&
+    Array.isArray(roof.wings)&&roof.wings.length===2&&roof.wings.every(wing=>!!wing&&
+      ['flat','gable','hip','shed'].includes(wing.style)&&Number.isFinite(wing.direction)&&wing.direction>=0&&wing.direction<360&&
+      Number.isFinite(wing.eave)&&wing.eave>=0&&Number.isFinite(wing.rise)&&wing.rise>=0&&
+      (wing.style==='flat'?wing.rise===0:wing.rise>=.12))&&
+    Math.abs(b.roofHeight-Math.max(...roof.wings.map(wing=>wing.eave+wing.rise)))<1e-8;
 }
 export function buildingPacketBytes(packet: BuildingPacket): number {
   return packet.buildings.reduce((bytes, b) => bytes + buildingBytes(b), BUILDING_PACKET_HEADER_BYTES);
@@ -307,7 +336,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       !['residential','commercial','industrial','civic'].includes(b.kind)||
       !buildingProfiles.includes(b.profile)||
       (b.neighborhood!==undefined&&!buildingNeighborhoods.includes(b.neighborhood))||
-      !roofStyles.includes(b.roofStyle)||!validStoreyStep(b)||!validRoofTower(b)||
+      !roofStyles.includes(b.roofStyle)||!validStoreyStep(b)||!validRoofTower(b)||!validRoofWings(b)||
       (b.roofFitted!==undefined&&(b.roofFitted!==true||b.minHeightMeters!==undefined))||
       !['mapped','levels','estimated'].includes(b.heightAuthority)||
       (b.roofAuthority!==undefined&&!['tagged','estimated','surveyed','simplified'].includes(b.roofAuthority))||

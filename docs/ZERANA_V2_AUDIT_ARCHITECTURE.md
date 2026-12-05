@@ -98,7 +98,13 @@ Les deux distances de rendu reçoivent la forme, l’orientation et la hauteur r
 
 À Semoy, la carte identifie l’église et le relevé classé bâtiment permet de suivre le faîtage de la nef et de repérer une concentration de hauteurs de 14,6 à 22,4 m dans la grille. Le générateur ajuste la nef sur l’axe des longs murs, puis inscrit un clocher dans l’emprise à proximité de cette concentration. La flèche est une approximation géométrique fondée sur le relevé. Le voisinage compte encore des emprises agrégées dont la toiture et les façades sont estimées. [Description du LiDAR HD de l’IGN](https://geoservices.ign.fr/sites/default/files/2025-03/DC_LiDAR_HD_1-0.pdf)
 
-Le moteur prend en charge les demi-croupes, les toits à pente brisée ou dissymétrique, les toits papillon, les sheds à redents et les toits en berceau lorsque la forme est renseignée. Les sheds ferment les changements de niveau de part et d’autre des cours. Les raccords de noues entre plusieurs ailes restent à couvrir.
+Le moteur prend en charge les demi-croupes, les toits à pente brisée ou dissymétrique, les toits papillon, les sheds à redents et les toits en berceau lorsque la forme est renseignée. Les sheds ferment les changements de niveau de part et d’autre des cours.
+
+## Deux toitures sur une même emprise
+
+Sur les emprises concaves, le moteur prolonge les murs des angles rentrants et cherche une coupe qui laisse deux ailes suffisamment grandes. Les hauteurs LiDAR doivent couvrir les deux parties et l’ajustement doit améliorer celui d’une toiture unique. Chaque aile peut avoir son orientation, sa pente et son égout. Le contrôle porte sur les emprises renseignées à Semoy et à Combleux, avec un test géométrique supplémentaire pour les plans en L.
+
+Les deux distances de rendu réutilisent les mêmes coupes et les mêmes profils. À leur jonction, seuls les écarts de hauteur effectivement exposés reçoivent un mur de raccord. Les planchers, le contour extérieur au niveau du sol et les positions des portes gardent leurs données. Le relief de référence et le transfert des grilles LiDAR restent identiques. Les noues inclinées d’ailes qui s’interpénètrent et les ensembles de plus de deux toitures demandent encore une géométrie dédiée.
 
 ## Ailes basses et retraits d’étage
 

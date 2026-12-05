@@ -1,6 +1,7 @@
 import earcut from 'earcut';
 import { pitchedRoofFrame,roofDownhill } from '../../src/generation/buildings/roof.ts';
 import { profiledRoofStyles } from '../../src/generation/buildings/model.ts';
+import { splitBuildingOutline,wallStationPoint } from '../../src/generation/buildings/storey-step.ts';
 
 const EPS=1e-8;
 const interpolate=(a,b,t)=>a.map((value,i)=>value+(b[i]-value)*t);
@@ -90,19 +91,22 @@ function fittedEaves(outline,planes,length,width,rise) {
 /** Clip the roof planes to the real outline. Both scene levels use the
  * same planes and the same gable margins, even on a footprint with extra nodes. */
 export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,roofStyle,roofHeight,roofDirectionDegrees,
-  roofSection,roofFitted,roofTower,height}, top) {
-  const profiled=profiledRoofStyles.includes(roofStyle);
-  if(!Number.isFinite(roofDirectionDegrees)||roofHeight<.12||
+  roofSection,roofFitted,roofTower,height}, top, part) {
+  const flat=!!part&&roofStyle==='flat', wallOffset=(part?.wallBase??top)-top;
+  const profiled=flat||profiledRoofStyles.includes(roofStyle);
+  if(!Number.isFinite(roofDirectionDegrees)||!flat&&roofHeight<.12||
     !profiled&&!['gable','hip'].includes(roofStyle))return null;
   if(!profiled&&roofAuthority!=='surveyed'&&pitchedRoofFrame(outer,roofOrientation,roofDirectionDegrees))return null;
   const [dx,dz]=roofDownhill(roofDirectionDegrees), axis=[-dz,0,dx];
   const [ox,,oz]=outer[0];
-  const projected=[outer,...holes].map(ring=>ring.map(([x,,z])=>[(x-ox)*axis[0]+(z-oz)*axis[2],(x-ox)*dx+(z-oz)*dz]));
+  const project=([x,,z])=>[(x-ox)*axis[0]+(z-oz)*axis[2],(x-ox)*dx+(z-oz)*dz];
+  const projected=[outer,...holes].map(ring=>ring.map(project));
   const eaves=projected[0];
   const u=eaves.map(p=>p[0]), v=eaves.map(p=>p[1]);
   const a=Math.min(...u), b=Math.min(...v), length=Math.max(...u)-a, width=Math.max(...v)-b;
   if(Math.min(length,width)<.4)return null;
-  const rings=projected.map(ring=>ring.map(([u,v])=>[(u-a)/length,(v-b)/width]));
+  const normalize=([u,v])=>[(u-a)/length,(v-b)/width];
+  const rings=projected.map(ring=>ring.map(normalize));
   const points=rings.flat(), holeIndices=[];
   let start=rings[0].length;
   for(const ring of rings.slice(1)){holeIndices.push(start);start+=ring.length;}
@@ -120,7 +124,7 @@ export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,ro
   }else if(roofStyle==='butterfly'){
     bands.push({min:0,max:.5,planes:[[0,-2,1]]},{min:.5,max:1,planes:[[0,2,-1]]});
   }else{
-    const planes=crossSection(roofStyle,width,length,roofStyle==='gable'?roofSection:undefined);
+    const planes=flat?[[0,0,0]]:crossSection(roofStyle,width,length,roofStyle==='gable'?roofSection:undefined);
     if(roofFitted&&['gable','hip'].includes(roofStyle))planes.push(...fittedEaves(rings[0],planes,length,width,roofHeight));
     bands.push({min:0,max:1,planes});
   }
@@ -152,6 +156,7 @@ export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,ro
     // The (parallel, downhill) projection reverses the x/z orientation.
     const ring=(ringArea(outline)<0)===(index===0)?outline:[...outline].reverse();
     for(const [i,p] of ring.entries())for(const {planes,min,max} of bands)for(const [planeIndex,plane] of planes.entries()){
+      if(part&&i===ring.length-1)continue;
       const q=ring[(i+1)%ring.length];
       let first=0,last=1;
       if(bands.length>1){
@@ -176,11 +181,11 @@ export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,ro
       if(last-first<EPS)continue;
       const a=interpolate(p,q,first),b=interpolate(p,q,last);
       const ha=raised(a,plane),hb=raised(b,plane);
-      if(Math.max(ha,hb)<.003)continue;
-      const face=[at(a,0)];
-      if(ha>.003)face.push(at(a,ha));
-      if(hb>.003)face.push(at(b,hb));
-      face.push(at(b,0));
+      if(Math.max(ha,hb)-wallOffset<.003)continue;
+      const face=[at(a,wallOffset)];
+      if(ha-wallOffset>.003)face.push(at(a,ha));
+      if(hb-wallOffset>.003)face.push(at(b,hb));
+      face.push(at(b,wallOffset));
       walls.push(face);
     }
   }
@@ -208,5 +213,68 @@ export function fittedRoofFaces({outer,holes=[],roofAuthority,roofOrientation,ro
       }
     }
   }
-  return surface.length ? {axis,surface,walls,clerestories,towerOpenings} : null;
+  const boundary=part?roofEdgeTrace(part.edge.map(p=>normalize(project(p))),bands[0].planes,top,roofHeight):null;
+  return surface.length ? {axis,surface,walls,clerestories,towerOpenings,boundary,flat} : null;
+}
+
+function roofEdgeTrace([start,end],planes,top,rise){
+  const endpoints=planes.map(plane=>[planeAt(plane,start),planeAt(plane,end)]);
+  const stations=[0,1];
+  for(const [i,[a,b]] of endpoints.entries())for(const [c,d] of endpoints.slice(i+1)){
+    if((a-c)*(b-d)<0)stations.push((a-c)/((a-c)-(b-d)));
+  }
+  return stations.sort((a,b)=>a-b).filter((t,i,order)=>i===0||t-order[i-1]>EPS).map(t=>
+    [t,top+rise*Math.max(0,Math.min(...endpoints.map(([a,b])=>a+(b-a)*t)))]);
+}
+
+/** Form the overlap between the two roofs from their exact edge heights.
+ * Only the exposed strip becomes a wall, including where the profiles cross. */
+export function buildingRoofFaces(building,top){
+  const roof=building.roofWings;
+  if(!roof){
+    const faces=fittedRoofFaces(building,top);
+    return faces?[faces]:null;
+  }
+  const {outer}=building, [a,b]=[roof.start,roof.end].map(station=>wallStationPoint(outer,station));
+  const dx=b[0]-a[0],dz=b[2]-a[2],span=Math.hypot(dx,dz);
+  if(span<.4)return null;
+  const parts=splitBuildingOutline(outer,roof.start,roof.end);
+  const part={wallBase:top,edge:[a,b]};
+  const roofs=parts.map(({ring},i)=>{
+    const wing=roof.wings[i];
+    return fittedRoofFaces({outer:ring,roofStyle:wing.style,roofHeight:wing.rise,
+      roofDirectionDegrees:wing.direction,roofAuthority:'surveyed'},top+wing.eave,part);
+  });
+  if(roofs.some(faces=>!faces))return null;
+  const traces=roofs.map(faces=>faces.boundary);
+  const stations=traces.flatMap(points=>points.map(([t])=>t)).sort((a,b)=>a-b);
+  const heightAt=(points,t)=>{
+    const i=points.findIndex(([value])=>value>=t-EPS);
+    if(i===-1)return points.at(-1)[1];
+    if(i===0)return points[0][1];
+    const [s,y]=points[i-1],[u,z]=points[i];
+    return y+(z-y)*(t-s)/(u-s);
+  };
+  const forward=ringArea(parts[0].ring.map(([x,,z])=>[x,z]))>0;
+  const point=(t,y)=>[a[0]+t*dx,y,a[2]+t*dz];
+  for(let i=1;i<stations.length;i++){
+    const s=stations[i-1],t=stations[i];
+    if(t-s<EPS)continue;
+    const [y0,z0]=traces.map(points=>heightAt(points,s)),[y1,z1]=traces.map(points=>heightAt(points,t));
+    const d0=y0-z0,d1=y1-z1;
+    const ranges=d0*d1<0?[s,s+(t-s)*d0/(d0-d1),t]:[s,t];
+    for(let j=1;j<ranges.length;j++){
+      const u=ranges[j-1],v=ranges[j], h0=traces.map(points=>heightAt(points,u)),h1=traces.map(points=>heightAt(points,v));
+      const firstHigher=h0[0]+h1[0]>h0[1]+h1[1];
+      const bottom=firstHigher?1:0, above=1-bottom;
+      const face=[point(u,h0[bottom])];
+      if(h0[above]-h0[bottom]>.003)face.push(point(u,h0[above]));
+      if(h1[above]-h1[bottom]>.003)face.push(point(v,h1[above]));
+      face.push(point(v,h1[bottom]));
+      if(face.length<3)continue;
+      if(firstHigher===forward)face.reverse();
+      roofs[above].walls.push(face);
+    }
+  }
+  return roofs;
 }

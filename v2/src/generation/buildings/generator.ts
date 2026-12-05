@@ -21,6 +21,7 @@ import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingP
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle, StorefrontLocale } from './model.js';
 import { compactRoofAxis, fitSurveyRoof, pitchedRoofFrame, roofDownhill, surveyedStoreyStep } from './roof.js';
 import { fitSurveyChurch } from './church-roof.js';
+import { fitSurveyWings } from './roof-wings.js';
 import { ENTRY_RISER_METERS, facadeLevels, FINISHED_FLOOR_OFFSET, minimumFacadeHeight, PUBLIC_USES } from './storeys.js';
 
 export { syntheticBuildingFootprints } from './synthetic.js';
@@ -958,7 +959,8 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const church=canFit ? fitSurveyChurch(footprint,local[0]!) : null;
   const levels=canFit&&!church&&high-low<=1.6 ? facadeLevels({floors},districtShape.height,groundFloorUse) : null;
   const storeyStep=levels&&levels.rows>1 ? surveyedStoreyStep(footprint,local[0]!,levels.first,districtShape.height) : null;
-  const fitted=church??(canFit ? fitSurveyRoof(footprint,local[0]!,districtShape.height,profile,storeyStep) : null);
+  const wings=canFit&&!church&&!storeyStep ? fitSurveyWings(footprint,local[0]!,districtShape.height) : null;
+  const fitted=church??wings??(canFit ? fitSurveyRoof(footprint,local[0]!,districtShape.height,profile,storeyStep) : null);
   const buildingRoof=fitted||storeyStep ? {...districtShape,...fitted,...(storeyStep?{storeyStep,roofFitted:true as const}:{})} : districtShape;
   const section=buildingRoof.roofStyle==='gable'&&buildingRoof.roofAuthority==='surveyed'?footprint.roofSection:undefined;
   const roofSection=section&&roofLift

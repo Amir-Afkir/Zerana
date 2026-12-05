@@ -27,7 +27,7 @@ import loireRoofs from '../../demo/regional/catalog/loire-roofs.json';
 import combleuxRoofs from '../../demo/regional/catalog/combleux-roofs.json';
 import semoyRoofs from '../../demo/regional/catalog/semoy-roofs.json';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
-import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
+import { buildingRoofFaces,fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
 import { BuildingView } from '../../demo/render/building-view.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT } from '../../demo/render/facade-glazing.mjs';
@@ -599,6 +599,58 @@ test('Semoy nave aligns to its long walls and its measured spire belongs to a se
   assert.equal(roof.towerOpenings.length,4);
   const other=buildingVisualStyle({...footprint,church:undefined},outer[0],[local],0,0,13);
   assert.equal(other.roofTower,undefined);
+});
+
+test('a measured L-shaped building keeps both roof orientations and its ground-floor plan',()=>{
+  const [u0,v0]=regionalMercator([1.9502,47.9318]);
+  const [mx,mz]=metricAt([u0,v0]), uv=([x,z])=>[u0+x/mx,v0+z/mz];
+  const local=[[0,0,0],[24,0,0],[24,0,9],[9,0,9],[9,0,24],[0,0,24]];
+  const outer=local.map(([x,,z])=>uv([x,z]));
+  const heights=new Uint8Array(25*25);
+  for(let row=0;row<25;row++)for(let col=0;col<25;col++){
+    const z=row+.15,x=col+.15;
+    if(x>=23.85||z>=23.85||z>=9&&x>=9)continue;
+    const across=z<9?z:x, rise=z<9?2.4:3.4;
+    heights[row*25+col]=Math.round(10*(4+rise*(1-Math.abs(across-4.5)/4.5)));
+  }
+  const surveyedRoofHeights={bounds:[...uv([.15,.15]),...uv([24.15,24.15])],columns:25,rows:25,heights};
+  const footprint={id:'measured-wings',sourceKey:'fixture',kind:'residential',typology:'house',heightMeters:4,levels:1,outer,holes:[]};
+  const scheme=new MercatorCellScheme();
+  const address=scheme.getCellAt(geodeticDegrees(1.95034,47.93171,0),19);
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),32);
+  const baseline=buildBuildingPacket(terrain,[footprint],source).buildings[0];
+  const packet=buildBuildingPacket(terrain,[{...footprint,surveyedRoofHeights}],source);
+  validateBuildingPacket(packet,terrain);
+  const [building]=packet.buildings;
+  assert.ok(building.roofWings);
+  const [a,b]=building.roofWings.wings;
+  assert.equal(a.style,'gable'); assert.equal(b.style,'gable');
+  assert.ok(Math.abs(Math.cos((a.direction-b.direction)*Math.PI/180))<.05);
+  for(const field of ['outer','height','entryEdge','entryFraction','baseY','floors'])
+    assert.deepEqual(building[field],baseline[field]);
+  const surface=buildingRoofFaces(building,building.height);
+  assert.equal(surface.length,2);
+  const area=points=>Math.abs(points.reduce((sum,[x,,z],i)=>{
+    const [u,,v]=points[(i+1)%points.length];
+    return sum+x*v-z*u;
+  },0))*.5;
+  const covered=surface.flatMap(part=>part.surface).reduce((sum,panel)=>sum+area(panel),0);
+  assert.ok(Math.abs(covered-area(building.outer))<1e-5);
+  assert.ok(surface.some(part=>part.boundary.length>2));
+  assert.equal(buildingRoofFaces({...building,roofWings:undefined},building.height)?.length,1);
+});
+
+test('crossing roof profiles close the exposed strip on each side of the join',()=>{
+  const outer=[[0,0,0],[15,0,0],[15,0,6],[9,0,6],[9,0,14],[0,0,14]];
+  const roofWings={start:[3,0],end:[5,8/14],wings:[
+    {style:'gable',direction:90,eave:0,rise:3},
+    {style:'flat',direction:0,eave:1.5,rise:0}
+  ]};
+  const [a,b]=buildingRoofFaces({outer,roofWings},4);
+  const bands=[a,b].map(part=>part.walls.filter(face=>face.every(([,y,z])=>Math.abs(z-6)<1e-8&&y>=4)));
+  assert.ok(bands[0].some(face=>face.some(([,y])=>y>6)));
+  assert.ok(bands[1].some(face=>face.some(([,y])=>y<5.5)));
+  assert.ok(bands.flat().every(face=>face.length===3||face.length===4));
 });
 
 test('buffered geometry is held by its source-core owner and retains a rotated ring key',()=>{

@@ -13,15 +13,21 @@ function perimeterPath(outer:readonly BuildingVertex[],start:WallStation,end:Wal
     edges.push(edge);
     edge=(edge+1)%outer.length;
   }
-  ring.push(outer[edge]!,wallStationPoint(outer,end));
-  edges.push(edge,-1);
+  ring.push(outer[edge]!);
+  if(end[1]>0){ring.push(wallStationPoint(outer,end));edges.push(edge);}
+  edges.push(-1);
   return {ring,edges};
 }
 
 /** Close both parts with the same chord. The original ground floor is the
  * union of the two, including its whole original facade and all its doors. */
 export function splitStoreyStep(outer:readonly BuildingVertex[],step:BuildingStoreyStep){
-  return {lower:perimeterPath(outer,step.start,step.end),upper:perimeterPath(outer,step.end,step.start)};
+  const [lower,upper]=splitBuildingOutline(outer,step.start,step.end);
+  return {lower,upper};
+}
+
+export function splitBuildingOutline(outer:readonly BuildingVertex[],start:WallStation,end:WallStation){
+  return [perimeterPath(outer,start,end),perimeterPath(outer,end,start)] as const;
 }
 
 export function upperEdgeRange(step:BuildingStoreyStep, edge:number, perimeter:number):readonly [number,number] | null {
