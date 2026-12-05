@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TYRE_RADIUS, VEHICLE_BODY } from '../../src/physics/parking-vehicles.ts';
+import { disposeStreetModel } from './street-models.mjs';
 
+const vehiclePack = new URL('../assets/streets/parked-cars.glb', import.meta.url);
 const paint = { color: 0xffffff, roughness: .46, metalness: .20, paint: 1 };
 const rubber = { color: 0x242521, roughness: .93 };
 const trim = { color: 0x303437, roughness: .77 };
@@ -11,6 +13,71 @@ const plate = { color: 0xcecbb8, roughness: .72 };
 const headlight = { color: 0xb7bdba, roughness: .25 };
 const rearLight = { color: 0x973b37, roughness: .31 };
 const palette = [0x788780,0xb0a99b,0x596a7b,0x7d4942,0x515453,0xa9aea8,0x646e58,0xb3ada0].map(hex=>new THREE.Color(hex));
+
+function finishImportedVehicle(material) {
+  material.onBeforeCompile=shader=>{
+    shader.vertexShader=shader.vertexShader
+      .replace('#include <common>','#include <common>\nvarying float vVehicleHeight;')
+      .replace('#include <begin_vertex>','#include <begin_vertex>\nvVehicleHeight=position.y;');
+    shader.fragmentShader=shader.fragmentShader
+      .replace('#include <common>','#include <common>\nvarying float vVehicleHeight;')
+      .replace('#include <color_fragment>',`
+        // The opaque color texture stores the paint mask in its alpha channel.
+        #ifdef USE_INSTANCING_COLOR
+          float paintMask=smoothstep(.56,.94,diffuseColor.a);
+          diffuseColor.rgb*=mix(vec3(1.),.24+2.25*vColor,paintMask);
+        #endif
+        float dust=(1.-smoothstep(.17,.73,vVehicleHeight))*.18;
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.105,.083,.061),dust);
+      `)
+      .replace('#include <opaque_fragment>',`
+        vec3 viewer=normalize(vViewPosition);
+        vec3 reflected=reflect(-viewer,normal);
+        float horizon=smoothstep(-.10,.50,dot(reflected,vec3(viewMatrix[1])));
+        float angle=1.-max(0.,dot(normal,viewer));
+        float polish=1.-smoothstep(.15,.80,roughnessFactor);
+        float daylight=.7;
+        #if NUM_DIR_LIGHTS > 0
+          daylight=clamp(length(directionalLights[0].color)*.50,.04,1.);
+        #endif
+        vec3 reflection=mix(vec3(.07,.08,.08),vec3(.26,.36,.48),horizon);
+        outgoingLight+=reflection*daylight*polish*(.20+.40*angle*angle*angle);
+        #include <opaque_fragment>
+      `);
+  };
+  material.customProgramCacheKey=()=> 'parked-vehicle-import-v1';
+}
+
+export async function loadParkedVehicleModels() {
+  const [response,{ GLTFLoader },{ MeshoptDecoder }]=await Promise.all([
+    fetch(vehiclePack,{signal:AbortSignal.timeout(3500)}),
+    import('three/addons/loaders/GLTFLoader.js'),
+    import('three/addons/libs/meshopt_decoder.module.js'),
+  ]);
+  if(!response.ok)return null;
+  const {scene}=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await response.arrayBuffer(),'');
+  const models=new Map();
+  for(const body of Object.keys(VEHICLE_BODY)){
+    const near=scene.getObjectByName(body+'-near');
+    const distant=scene.getObjectByName(body+'-far');
+    if(!near?.isMesh||!distant?.isMesh){
+      const released=new Set();
+      scene.traverse(mesh=>{if(mesh.isMesh)disposeStreetModel(mesh,released);});
+      return null;
+    }
+    finishImportedVehicle(near.material);
+    models.set(body,{near,distant});
+  }
+  return models;
+}
+
+export function disposeParkedVehicleModels(models) {
+  const released=new Set();
+  for(const {near,distant} of models?.values()??[]){
+    disposeStreetModel(near,released);
+    disposeStreetModel(distant,released);
+  }
+}
 
 function tintGeometry(geometry, finish) {
   const { count }=geometry.attributes.position;

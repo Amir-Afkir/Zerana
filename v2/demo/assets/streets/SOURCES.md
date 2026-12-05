@@ -37,6 +37,13 @@ Les trois textures `door-wood*.webp` reprennent [Wood Peeling Paint Weathered](h
 
 Le mobilier utilisé en jeu provient de `street-furniture.glb`. Les douze modèles sont originaux et peuvent être régénérés avec `node v2/scripts/build-street-furniture.mjs`.
 
+## Voitures stationnées
+
+`parked-cars.glb` réunit deux modèles adaptés aux dimensions du jeu, avec deux niveaux de détail par carrosserie, des textures WebP intégrées et des maillages compressés avec meshoptimizer.
+
+- [Hot Hatchback](https://vinish.dev/free-3d-models/realistic-cars#hot-hatchback) par vinish.dev, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Le maillage extérieur et les roues ont été fusionnés et simplifiés. Les matériaux ont été regroupés dans un atlas et la peinture peut changer de teinte en jeu.
+- [Gray Station Wagon](https://mint.gg/free-3d-models/gray-station-wagon) par Mint, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Le maillage a été simplifié et les textures ont été redimensionnées.
+
 ## Végétation 3D
 
 - `oak-tree.glb` et `pine-tree.glb` reprennent [Oak Tree et Pine Tree de vinish.dev](https://vinish.dev/free-3d-models/trees) sous licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Les maillages ont été simplifiés pour Zerana. `oak-canopy.webp` et `pine-canopy.webp` sont des projections des modèles optimisés en huit directions et en vue aérienne.

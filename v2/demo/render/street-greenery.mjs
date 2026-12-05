@@ -3,7 +3,7 @@ import { woodlandTreeGeometry } from './woodland-tree.mjs';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { parkedVehicles } from '../../src/physics/parking-vehicles.ts';
-import { vehicleBatch, vehicleGeometry, vehicleMaterial } from './vehicle-models.mjs';
+import { disposeParkedVehicleModels, loadParkedVehicleModels, vehicleBatch, vehicleGeometry, vehicleMaterial } from './vehicle-models.mjs';
 import { refitTraffic, trafficModelParts } from './traffic-fixtures.mjs';
 import { STREET_TRAFFIC_MODELS } from '../../src/generation/roads/traffic-layout.ts';
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
@@ -14,6 +14,8 @@ import { buildGroundPlants, canRenderGroundPlants, groundPlantGeometry, groundPl
 const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
 const CANOPY_LOD_OUT_METERS = 70;
+const VEHICLE_LOD_IN_METERS = 31;
+const VEHICLE_LOD_OUT_METERS = 39;
 const CANOPY_LOD_UPDATE_MS = 125;
 const MAX_MESHES_PER_UPLOAD = 3;
 const PLANT_LOD = {
@@ -434,13 +436,16 @@ export class StreetGreeneryView {
       for (const model of STREET_TRAFFIC_MODELS) append('procedural-traffic-'+model,()=>paintedGeometry(trafficModelParts(model)),
         traffic.filter(item=>item.model===model),'traffic');
       if (vehicles.length) {
-        const material=this.materials.get('parked-vehicles')??vehicleMaterial();
-        this.materials.set('parked-vehicles',material);
+        this.loadVehicles();
         for(const body of ['hatchback','estate']){
           const batch=vehicles.filter(vehicle=>vehicle.body===body);
           if(!batch.length)continue;
-          const near=vehicleBatch(geometryFor(body,()=>vehicleGeometry(body)),material,batch);
-          const distant=new THREE.InstancedMesh(geometryFor(body+'-distance',()=>vehicleGeometry(body,true)),material,near.count);
+          const model=this.vehicleModels?.get(body);
+          if(!model&&!this.materials.has('parked-vehicles'))this.materials.set('parked-vehicles',vehicleMaterial());
+          const material=model?.near.material??this.materials.get('parked-vehicles');
+          const near=vehicleBatch(model?.near.geometry??geometryFor(body,()=>vehicleGeometry(body)),material,batch);
+          const distant=new THREE.InstancedMesh(model?.distant.geometry??geometryFor(body+'-distance',()=>vehicleGeometry(body,true)),
+            model?.distant.material??material,near.count);
           distant.name=near.name+'-distance';
           distant.instanceMatrix=near.instanceMatrix;
           distant.instanceColor=near.instanceColor;
@@ -449,7 +454,7 @@ export class StreetGreeneryView {
           distant.visible=false;
           attach(near);
           attach(distant);
-          loadLevels.push({near,distant});
+          loadLevels.push({near,distant,body});
         }
       }
       for (const kind of ['hedge','bench','bin','bollard','bus_shelter','bus_stop','memorial','fence','wood_fence','stump','boulder','vine','soccer_goal','basket','swing']) {
@@ -524,17 +529,33 @@ export class StreetGreeneryView {
     return this.furnitureLoading;
   }
 
+  loadVehicles() {
+    this.vehicleLoading??=loadParkedVehicleModels().then(assets=>{
+      if(!this.disposed)return (this.vehicleModels=assets);
+      disposeParkedVehicleModels(assets);
+    },()=>null);
+    return this.vehicleLoading;
+  }
+
   async compile(handle, waitForAssets = false) {
     if (!handle || handle.disposed) return;
     const models = handle.meshes.map(mesh => [mesh, this.requestModel(mesh)]);
     const vegetation = new Set(handle.plants.flatMap(plant => plant.levels));
     const furniture = handle.meshes.filter(mesh=>mesh.userData.streetFurniture);
-    if(furniture.length){
-      const assets=await this.loadFurniture();
-      if(assets&&!handle.disposed)for(const mesh of furniture){
-        const model=assets.get(mesh.userData.streetFurniture);
-        if(model&&mesh.geometry!==model.geometry)this.applyModel(mesh,model);
-      }
+    const [furnitureAssets,vehicleAssets]=await Promise.all([
+      furniture.length ? this.loadFurniture() : null,
+      handle.vehicles.length ? this.loadVehicles() : null,
+    ]);
+    if(handle.disposed)return;
+    for(const mesh of furniture){
+      const model=furnitureAssets?.get(mesh.userData.streetFurniture);
+      if(model&&mesh.geometry!==model.geometry)this.applyModel(mesh,model);
+    }
+    if(vehicleAssets)for(const {near,distant,body} of handle.loadLevels){
+      const model=vehicleAssets.get(body);
+      if(!model)continue;
+      this.applyModel(near,model.near);
+      this.applyModel(distant,model.distant);
     }
     await Promise.all(models.filter(([mesh]) => waitForAssets || vegetation.has(mesh)).map(([, loading]) => loading));
     if (!handle.disposed) await this.view.renderer.compileAsync(handle.group, this.view.camera, this.view.scene);
@@ -569,10 +590,12 @@ export class StreetGreeneryView {
     for (const plant of handle.plants) if (updatePlantLod(plant, camera, force)) {
       if(visibleCell)this.view.renderer.shadowMap.needsUpdate = true;
     }
-    for (const { near, distant } of handle.loadLevels) {
+    for (const { near, distant, body } of handle.loadLevels) {
       const { center, radius } = near.boundingSphere;
       const distance = camera.distanceTo(center) - radius;
-      const threshold = near.visible ? CANOPY_LOD_OUT_METERS : CANOPY_LOD_IN_METERS;
+      const threshold = body
+        ? (near.visible ? VEHICLE_LOD_OUT_METERS : VEHICLE_LOD_IN_METERS)
+        : (near.visible ? CANOPY_LOD_OUT_METERS : CANOPY_LOD_IN_METERS);
       const visible = distance < threshold;
       if (visibleCell && visible !== near.visible && near.castShadow) this.view.renderer.shadowMap.needsUpdate = true;
       near.visible = visible;
@@ -590,6 +613,8 @@ export class StreetGreeneryView {
     const released=new Set();
     for(const model of this.furniture?.values()??[])disposeStreetModel(model,released);
     this.furniture=null;
+    disposeParkedVehicleModels(this.vehicleModels);
+    this.vehicleModels=null;
     this.models.clear();
     this.geometries.clear();
     this.materials.clear();
