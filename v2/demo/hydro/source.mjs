@@ -6,7 +6,7 @@ import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
 import { buildRoadSurface,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
-import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, placeArcDrapedRoads, placeArcRoadAssembly, placeArcRoadObservations, preparePlaceArc } from '../regional/place-arc.mjs';
+import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, placeArcDrapedRoads, placeArcRampCover, placeArcRoadAssembly, placeArcRoadObservations, placeArcTerrainSource, preparePlaceArc } from '../regional/place-arc.mjs';
 import { buildRealEngineeringRegion, engineeringRegionAt, REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
@@ -78,7 +78,7 @@ function regionAddress(id,includeBuildings,engineering){
   const address=hydroSourceRegion(id);
   return {...address,cacheKey:`${address.key}:${Number(includeBuildings)}:${Number(engineering)}`};
 }
-const BRIDGE_VERSION='procedural-bridges-v16';
+const BRIDGE_VERSION='procedural-bridges-v17';
 const SHORE_RECONSTRUCTION_VERSION='surveyed-bank-shoulders-v2';
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(v=>v.toString(16).padStart(2,'0')).join('');
 const readset = rows => {
@@ -426,7 +426,8 @@ export class HydroSource {
     };
     const source=r.field?{...r.source,heightAt:position=>engineeredHeight(position,true)}:r.source;
     const arcDatum=job.visuals ? placeArcDatum(r.raw,job.id) : undefined;
-    const sampler=new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:true});
+    const terrainSource=placeArcTerrainSource(source,arcDatum,job.id);
+    const sampler=new TerrainSampler(terrainSource,undefined,{allowUnresolvedDatumPreview:true});
     let packet;try{packet=buildTerrainCell(job.id,sampler,32);}finally{sampler.clear();}
     abort(signal);
     const openWaterTriangles=r.region.geometry.basins.length?[]:null;
@@ -534,7 +535,7 @@ export class HydroSource {
       const position=geodeticRadians(longitudeRad,latitudeRad,meters(0));
       const raw=r.raw.heightAt(position),cut=raw-(r.roadCut?.loweringAt(position)??0);
       if(island)return localAt(position,cut);
-      const base=r.field?engineeredHeight(position,false):r.source.heightAt(position);
+      const base=terrainSource===source&&r.field?engineeredHeight(position,false):terrainSource.heightAt(position);
       const sample=r.field||restoreBanks&&cut-base>1e-7?r.source.sampleUV(u,v,cut):null;
       const restoration=restoreAt(u,v,base,raw,cut,sample);
       const dry=restoration?base+(restoration.target-base)*restoration.influence:base;
@@ -619,7 +620,7 @@ export class HydroSource {
         ...(arcDatum!==undefined?{stationFloorMeters:PLACE_ARC_HALL_FLOOR+arcDatum}:{}),
       });
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
-    const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[])];
+    const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[]),...placeArcRampCover(job.id,arcDatum)];
     const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,
       r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'),landscape?.surfaces,r.streetGround,r.parkingRows);
     const landscapeFeatures=landscape?.featuresAt(job.id)??[];
