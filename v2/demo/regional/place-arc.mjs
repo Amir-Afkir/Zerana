@@ -240,6 +240,23 @@ const coveredRoad=heightStations(survey.lower.coveredRoad);
 const coveredRoadAxis=line(coveredRoad[0].at,coveredRoad[1].at);
 const {at:coveredRoadHeight}=elevationProfile(coveredRoad,coveredRoadAxis);
 
+const mappedClearances=survey.lower.mappedClearances.map(({portals,height})=>({portals:portals.map(point),height}));
+export const placeArcRoadObservations={
+  excludes(trace){
+    return trace.every(([u,v])=>{
+      const p=local([u,v]),progress=clamp(coveredRoadAxis.along(p)/coveredRoadAxis.distance);
+      return horizontal(p,coveredRoadAxis.at(progress))<3.6;
+    });
+  },
+  clearanceAt(trace){
+    const [start,end]=[local(trace[0]),local(trace.at(-1))];
+    const match=mappedClearances.find(({portals:[a,b]})=>
+      horizontal(start,a)<1.5&&horizontal(end,b)<1.5||horizontal(start,b)<1.5&&horizontal(end,a)<1.5);
+    // The posted vehicle limit leaves a small margin below the lining.
+    return match&&match.height+.15;
+  },
+};
+
 export function placeArcUnderpass(datum){
   if(datum===undefined)return null;
   const route=heightStations(survey.lower.roadUnderpass);

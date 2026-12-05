@@ -40,6 +40,8 @@ export interface BridgeProfile {
   readonly rampGroundStart?: boolean;
   readonly rampGroundEnd?: boolean;
   readonly surveyedCutMeters?: number;
+  readonly embeddedRoadway?: true;
+  readonly coveredClearanceMeters?: number;
   readonly rampSourceKeys?: readonly string[];
   readonly rampOpenings?: readonly {readonly distanceMeters:number;readonly radiusMeters:number;readonly side:-1|1}[];
   readonly stations: readonly BridgeStation[];
@@ -139,7 +141,7 @@ function joinSourcePorts(nodes:ReadonlyMap<string,Node>,level:number):ReadonlyMa
   return partners;
 }
 
-function traces(edges:readonly RoadEdge[],level:number):Trace[] {
+function traces(edges:readonly RoadEdge[],level:number,keyPrefix='bridge-v1'):Trace[] {
   const nodes=new Map<string,Node>();
   for(const edge of edges)for(const point of [edge.a,edge.b]){
     const key=bridgeNodeKey(edge,point),node=nodes.get(key)??{key,point,edges:[]};
@@ -170,7 +172,7 @@ function traces(edges:readonly RoadEdge[],level:number):Trace[] {
     }
     const {bridgeStyle: _hint,...base}=start.edges[0]!.attributes,bridgeStyle=styles.size===1?[...styles][0]:undefined;
     const attributes=bridgeStyle?{...base,bridgeStyle}:base;
-    const key=`bridge-v1/${stratum(attributes)}/${pointKey(start.point)}/${pointKey(node.point)}`;
+    const key=`${keyPrefix}/${stratum(attributes)}/${pointKey(start.point)}/${pointKey(node.point)}`;
     if(complete&&key.length<=LIMITS.maxKeyLength)result.push({key,attributes,width,points,ends:[start.point,node.point]});
   }
   return result;
@@ -228,6 +230,96 @@ function pointHeight(point:Point2,source:TerrainHeightSource):number {
   return source.heightAt(geodeticRadians(longitudeRad,latitudeRad,meters(0)));
 }
 
+const UNDERPASS_APPROACH_METERS=18;
+const MAX_UNDERPASS_SPAN_METERS=145;
+const MAX_UNDERPASS_GRADE=.125;
+const MAX_UNDERPASSES_PER_SOURCE_TILE=8;
+const MAX_ESTIMATED_UNDERPASS_CLEARANCE_METERS=3.65;
+const MIN_UNDERPASS_CLEARANCE_METERS=2.45;
+const UNDERPASS_SAMPLE_METERS=4.5;
+const THROUGH_ROAD_CATEGORIES=new Set(['PRIMARY','SECONDARY','TERTIARY','MOTORWAY','TRUNK','STREET','SERVICE']);
+
+function isThroughTunnel({attributes:a}:RoadEdge):boolean {
+  return a.structure==='tunnel'&&(a.layer??0)>=-1&&(a.layer??0)<=0&&
+    THROUGH_ROAD_CATEGORIES.has(a.category)&&
+    (a.category!=='SERVICE'||a.layer===-1&&!/parking|driveway|emergency/.test(a.sourceType));
+}
+
+function underpassStations(stations:readonly Sample[],start:number,end:number,clearance?:number):BridgeStation[]|null {
+  const first=stations[0],last=stations.at(-1);
+  if(!first||!last||stations.some(s=>s.water!==null)||last.distance<=end)return null;
+  const grades=stations.map(({distance,ground})=>{
+    const slope=first.ground+(last.ground-first.ground)*distance/last.distance;
+    // Inside the structure the DEM can follow the deck above the road.
+    const blend=Math.max(0,Math.min(1,Math.max(start-distance,distance-end)/8));
+    const fade=blend*blend*(3-2*blend);
+    const height=Math.min(ground,slope+fade*Math.max(0,ground-slope));
+    const depth=ground-height;
+    if(clearance===undefined||depth<1.5)return height;
+    const inside=Math.max(0,Math.min(1,Math.min(distance-start,end-distance)/6));
+    return height-Math.max(0,Math.min(.9,clearance+.23-depth))*inside*inside*(3-2*inside);
+  });
+  for(let i=1;i<grades.length;i++)
+    grades[i]=Math.min(grades[i]!,grades[i-1]!+MAX_UNDERPASS_GRADE*(stations[i]!.distance-stations[i-1]!.distance));
+  for(let i=grades.length-2;i>=0;i--)
+    grades[i]=Math.min(grades[i]!,grades[i+1]!+MAX_UNDERPASS_GRADE*(stations[i+1]!.distance-stations[i]!.distance));
+  if(first.ground-grades[0]!>.06||last.ground-grades.at(-1)!>.06||
+    stations.some((s,i)=>s.ground-grades[i]!>9))return null;
+  return stations.map(({point:[u,v],distance},i)=>({u,v,distanceMeters:distance,heightMeters:grades[i]!}));
+}
+
+/** Reuse the already loaded road graph and DEM. A complete mapped motor-road
+ * tunnel needs two reachable, dry portals in the same vector context. */
+export function buildMappedUnderpasses(graph:RoadGraph,terrain:TerrainHeightSource,water:WaterSurfaceProfile,
+  owner:WorldCellId,observations?:{
+    excludes:(points:readonly Point2[])=>boolean;
+    clearanceAt:(points:readonly Point2[])=>number|undefined;
+  }):readonly BridgeProfile[] {
+  if(terrain.verticalReference!==water.verticalReference)return [];
+  const tunnels=graph.edges.filter(isThroughTunnel),level=Number(graph.sourceTiles[0]?.split('/')[0]);
+  if(!tunnels.length||!Number.isInteger(level)||level<0||level>24)return [];
+  const ground=new Map<string,RoadEdge[]>();
+  for(const edge of graph.edges)if(edge.attributes.structure==='ground'&&THROUGH_ROAD_CATEGORIES.has(edge.attributes.category)&&
+    resolveRoadSurfaceStyle(edge.attributes)){
+    for(const point of [edge.a,edge.b]){
+      const key=pointKey(point),list=ground.get(key)??[];list.push(edge);ground.set(key,list);
+    }
+  }
+  const levelAt=waterAt(water),kept:BridgeProfile[]=[],ownership=new Map<string,number>(),n=2**level;
+  for(const trace of traces(tunnels,level,'ramp-v1/underpass')){
+    if(!intersectsOwner(trace,owner)||observations?.excludes(trace.points))continue;
+    const spanLength=length(trace.points);
+    if(spanLength<8||spanLength>MAX_UNDERPASS_SPAN_METERS||
+      !trace.ends.every(end=>ground.get(pointKey(end))?.some(edge=>sameUse(edge.attributes,trace.attributes))))continue;
+    const mid=trace.points[Math.floor(trace.points.length/2)]!;
+    const tile=`${Math.floor((mid[0]-Math.floor(mid[0]))*n)}/${Math.floor(mid[1]*n)}`;
+    const used=ownership.get(tile)??0;
+    if(used>=MAX_UNDERPASSES_PER_SOURCE_TILE)continue;
+    try {
+      const left=approachPath(trace,true,ground,UNDERPASS_APPROACH_METERS);
+      const right=approachPath(trace,false,ground,UNDERPASS_APPROACH_METERS);
+      if(!left?.length||!right?.length)continue;
+      const spanStartMeters=length([trace.points[0]!,...left]),spanEndMeters=spanStartMeters+spanLength;
+      const clearance=observations?.clearanceAt(trace.points);
+      const samplesList=samples([...left.reverse(),...trace.points,...right],trace.width,terrain,levelAt,[],
+        undefined,UNDERPASS_SAMPLE_METERS);
+      const stations=underpassStations(samplesList,spanStartMeters,spanEndMeters,clearance);
+      if(!stations)continue;
+      const cover=samplesList.flatMap((s,i)=>s.distance>spanStartMeters+2&&s.distance<spanEndMeters-2
+        ? [s.ground-stations[i]!.heightMeters] : []);
+      const headroom=clearance??(cover.length>=2?Math.min(MAX_ESTIMATED_UNDERPASS_CLEARANCE_METERS,Math.min(...cover)-.23):0);
+      kept.push({key:trace.key,attributes:trace.attributes,widthMeters:trace.width,thicknessMeters:.15,
+        ramp:true,rampGroundStart:true,rampGroundEnd:true,surveyedCutMeters:9,embeddedRoadway:true,spanStartMeters,spanEndMeters,
+        ...(headroom>=MIN_UNDERPASS_CLEARANCE_METERS?{coveredClearanceMeters:headroom}:{}),stations,supports:[]});
+      ownership.set(tile,used+1);
+    }catch(error){
+      if(!(error instanceof RangeError)&&!(error instanceof Error&&
+        /^(?:Missing raster coverage: |Elevation nodata|RASTER_SAMPLE_UNAVAILABLE|HYDRO_CONTEXT_INCOMPLETE)/.test(error.message)))throw error;
+    }
+  }
+  return kept;
+}
+
 function lowerCrossings(trace:Trace,roads:readonly LowerPath[],terrain:TerrainHeightSource,wet:boolean,cut:boolean):Underpass[] {
   if((trace.attributes.layer??0)<0)return [];
   const result:Underpass[]=[],start=trace.points[0]!,end=trace.points.at(-1)!;
@@ -257,7 +349,7 @@ function lowerCrossings(trace:Trace,roads:readonly LowerPath[],terrain:TerrainHe
 }
 
 function samples(points:readonly Point2[],width:number,terrain:TerrainHeightSource,water:(p:Point2)=>number|null,
-  crossings:readonly Underpass[],dryTerrain?:TerrainHeightSource):Sample[] {
+  crossings:readonly Underpass[],dryTerrain?:TerrainHeightSource,stepMeters=SAMPLE_METERS):Sample[] {
   const result:Sample[]=[];
   const append=(p:Point2,d:number,tangent:Point2)=>{
     const [mx,my]=metricFactors(p[1]),l=Math.hypot(...tangent),side=width/(2*l);
@@ -272,7 +364,7 @@ function samples(points:readonly Point2[],width:number,terrain:TerrainHeightSour
   };
   let d=0;
   for(let i=1;i<points.length;i++){
-    const a=points[i-1]!,b=points[i]!,tangent=delta(a,b),length=Math.hypot(...tangent),count=Math.ceil(length/SAMPLE_METERS);
+    const a=points[i-1]!,b=points[i]!,tangent=delta(a,b),length=Math.hypot(...tangent),count=Math.ceil(length/stepMeters);
     if(length<.03||d+length>LIMITS.maxSpanMeters||result.length+count>=LIMITS.maxStationsPerProfile)return [];
     for(let j=0;j<count;j++)append(mix(a,b,j/count),d+length*j/count,tangent);
     if(i===points.length-1)append(b,d+length,tangent);

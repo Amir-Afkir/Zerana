@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBridgeProfiles, BRIDGE_PROFILE_LIMITS } from '../dist/generation/bridges/profiles.js';
+import { buildBridgeProfiles, buildMappedUnderpasses, BRIDGE_PROFILE_LIMITS } from '../dist/generation/bridges/profiles.js';
 import { attachBridgeRamps } from '../dist/generation/bridges/ramps.js';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { cellId } from '../dist/geo/mercator-cell-scheme.js';
@@ -23,6 +23,28 @@ function river(fromX,toX,level){
   return {revision:'test',verticalReference:terrain.verticalReference,authority:'estimated-not-hydraulically-qualified',
     footprints:[{key:'river',kind:'FLOWING_WATER',rings,core:[.5,.5,.5+2/2**16,.5+1/2**16],level}],levelAt:()=>level};
 }
+
+test('a mapped road underpass follows its joined portals across a vector seam',()=>{
+  const ground=attributes('ground');
+  const tunnel=attributes('tunnel',-1);
+  const a=tile(32768,[line([[3350,200],[3730,200]],ground),line([[3730,200],[4096,200]],tunnel)]);
+  const b=tile(32769,[line([[0,201],[330,201]],tunnel),line([[330,201],[650,205]],ground)]);
+  const surface={...terrain,heightAt:p=>p.longitudeRad>3739/scale*2*Math.PI&&p.longitudeRad<4416/scale*2*Math.PI?14.8:10};
+  const water={...river(0,0,0),footprints:[]};
+  const one=buildMappedUnderpasses(buildRoadGraph([a,b]),surface,water,cellId(16,32768,32768));
+  const two=buildMappedUnderpasses(buildRoadGraph([b,a]),surface,water,cellId(16,32769,32768));
+  assert.deepEqual(one,two);
+  assert.equal(one.length,1);
+  const [underpass]=one;
+  assert.equal(underpass.coveredClearanceMeters,3.65);
+  assert.ok(underpass.stations.every(station=>Math.abs(station.heightMeters-10)<.01));
+  assert.ok(underpass.stations.every(station=>Math.abs(station.v-mercator(0,200)[1])<6/scale));
+  const incomplete={...b,features:[b.features[0]]};
+  const deep={...b,features:[line([[0,201],[330,201]],attributes('tunnel',-2)),b.features[1]]};
+  for(const end of [incomplete,deep])
+    assert.deepEqual(buildMappedUnderpasses(buildRoadGraph([a,end]),surface,water,cellId(16,32768,32768)),[]);
+  assert.deepEqual(buildMappedUnderpasses(buildRoadGraph([a,b]),surface,river(3950,4150,9),cellId(16,32768,32768)),[]);
+});
 
 test('a quantized river bridge joins deterministically across source tiles',()=>{
   const graph=buildRoadGraph([west,east]),water=river(3600,4600,5);

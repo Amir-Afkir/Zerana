@@ -6,7 +6,7 @@ import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
 import { buildRoadSurface,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
-import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, placeArcUnderpass, preparePlaceArc } from '../regional/place-arc.mjs';
+import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, placeArcRoadObservations, placeArcUnderpass, preparePlaceArc } from '../regional/place-arc.mjs';
 import { buildRealEngineeringRegion, engineeringRegionAt, REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
@@ -49,7 +49,7 @@ import { RegionalSource } from '../regional/regional-source.mjs';
 import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
 import { loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
 import { applyStationElevation, preloadStationSurvey, stationReliefTouches } from '../regional/station-survey.mjs';
-import { buildBridgeProfiles } from '../../src/generation/bridges/profiles.ts';
+import { buildBridgeProfiles, buildMappedUnderpasses } from '../../src/generation/bridges/profiles.ts';
 import { attachBridgeRamps } from '../../src/generation/bridges/ramps.ts';
 import { prepareBridgeMeshes } from '../../src/generation/bridges/mesh.ts';
 import { buildDryRoadCuts } from '../../src/generation/bridges/road-cut.ts';
@@ -78,7 +78,7 @@ function regionAddress(id,includeBuildings,engineering){
   const address=hydroSourceRegion(id);
   return {...address,cacheKey:`${address.key}:${Number(includeBuildings)}:${Number(engineering)}`};
 }
-const BRIDGE_VERSION='procedural-bridges-v12';
+const BRIDGE_VERSION='procedural-bridges-v13';
 const SHORE_RECONSTRUCTION_VERSION='surveyed-bank-shoulders-v2';
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(v=>v.toString(16).padStart(2,'0')).join('');
 const readset = rows => {
@@ -309,8 +309,20 @@ export class HydroSource {
       Math.min(128*1024,WATER_LIMITS.regionBytes-storedBytes),buildingFootprints) : null;
     const approachNeighbours=residentialApproachNeighbours({z,x,y},buildingFootprints,adjacent,
       Math.min(64*1024,WATER_LIMITS.regionBytes-storedBytes-(plazaNeighbours?.bytes??0)));
+    let estimatedBytes=storedBytes+(plazaNeighbours?.bytes??0)+(approachNeighbours?.bytes??0);
+    const underpasses=[];
+    if(includeBuildings&&WATER_LIMITS.regionBytes-estimatedBytes>=4096){
+      const observed=placeArcDatum(raw.source,regionId)!==undefined?placeArcRoadObservations:undefined;
+      for(const passage of bridgesForRegion(buildMappedUnderpasses(graphContext,source,profile,regionId,observed),regionId)){
+        const bytes=512+passage.key.length*2+passage.stations.length*96;
+        if(estimatedBytes+bytes>WATER_LIMITS.regionBytes)continue;
+        estimatedBytes+=bytes;
+        underpasses.push(passage);
+      }
+    }
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
-    const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
+    const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,
+      bridgeProfiles:underpasses.length?[...bridgeProfiles,...underpasses]:bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       streetGround:keepStreetGround?footprintTile.streetGround:[],
@@ -322,7 +334,7 @@ export class HydroSource {
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
         ...(loireCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),...(surveyUsed?[BASIN_SURVEY_CREDIT]:[]),
         ...(combleuxWater?[LOIRE_QUAYS_CREDIT]:[]),...(bionneStreams?[BIONNE_STREAM_CREDIT]:[])])],
-      estimatedBytes:storedBytes+(plazaNeighbours?.bytes??0)+(approachNeighbours?.bytes??0)};
+      estimatedBytes};
     abort(signal);if(!this.regions.set(cacheKey,result,result.estimatedBytes))throw new Error('HYDRO_REGION_BUDGET');this.built++;
     return result;
   }
@@ -372,23 +384,24 @@ export class HydroSource {
   previewBridges(region,readTiles){
     const hit=this.sceneryBridges.get(region.revision);
     if(hit)return hit;
+    const elevated=region.bridgeProfiles.filter(profile=>profile.attributes.structure!=='tunnel');
     try{
       const tiles=readTiles();
-      if(tiles.some(tile=>!tile))return region.bridgeProfiles;
+      if(tiles.some(tile=>!tile))return elevated;
       // Borrow the whole warm context so that a bridge in an adjacent sector
       // does not depend on the player crossing into that sector first.
       const available=tiles.some(tile=>tile.features.some(feature=>feature.attributes.structure==='bridge'));
       const graph=available?buildRoadGraph(tiles):null;
       const survey=graph?applyLoireBridgeSurvey(region.raw,region.basinSurvey?surveyBasinCrossing(graph):graph):null;
       const profiles=survey?[...buildBridgeProfiles(survey.graph,region.source,region.profile),...survey.profiles]:[];
-      const merged=new Map([...profiles,...region.bridgeProfiles].map(bridge=>[bridge.key,bridge]));
+      const merged=new Map([...profiles,...elevated].map(bridge=>[bridge.key,bridge]));
       const preview=[...merged.values()].map(({widthMeters,thicknessMeters,stations})=>({
         widthMeters,thicknessMeters,stations:stations.map(({u,v,heightMeters})=>({u,v,heightMeters})),
       }));
       const bytes=512+preview.reduce((sum,bridge)=>sum+128+bridge.stations.length*80,0);
       this.sceneryBridges.set(region.revision,preview,bytes);
       return preview;
-    }catch{return region.bridgeProfiles;}
+    }catch{return elevated;}
   }
   async build(job,signal,consume,onRelief,fitBundle) {
     abort(signal);

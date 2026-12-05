@@ -12,6 +12,7 @@ import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { fraction } from '../dist/generation/roads/exact.js';
 import { buildRoadSurface, validateRoadSurface } from '../dist/generation/roads/surface.js';
 import { buildTerrainCell } from '../dist/generation/terrain/terrain-builder.js';
+import { cutTerrainForRoads } from '../dist/generation/terrain/road-contact.js';
 import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevation.js';
 import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
 import { sampleTerrainPoint } from '../dist/generation/terrain/surface-query.js';
@@ -61,6 +62,33 @@ test('bridge mesh owns its clipped deck and joints in adjacent world cells', () 
   }
   const remote = build(x + 8);
   assert.equal(remote.road, remote.base);
+});
+
+test('a covered roadway carries both levels across the same world-cell seam',()=>{
+  const underpass={...bridge,key:'fixture/underpass',widthMeters:6,roadwayWidthMeters:6,
+    ramp:true,rampGroundStart:false,rampGroundEnd:false,embeddedRoadway:true,coveredClearanceMeters:3.65,surveyedCutMeters:9,
+    spanStartMeters:12,spanEndMeters:54,supports:[],stations:[-33,-21,-9,3,15,21,33].map(east=>at(east,0))};
+  const sampler=new TerrainSampler({...syntheticElevation('flat'),heightAt:()=>meters(4.5)});
+  const walkable=new Map();
+  for(const column of [x-1,x]){
+    const terrain=buildTerrainCell(cellId(level,column,x),sampler,32);
+    const prepared=prepareBridgeMeshes(terrain,[underpass],{cutGround:true});
+    const road=prepared.appendTo(buildRoadSurface(buildRoadGraph([]),terrain,undefined,undefined,prepared.contacts));
+    const cut=cutTerrainForRoads(terrain,prepared.terrainContacts);
+    walkable.set(cut,new TriangleIndex(road.positions,road.walkableIndices));
+  }
+  const physics=new TerrainPhysics([...walkable.keys()],geoAnchor,{walkable});
+  for(const east of [-.35,.35]){
+    const roof=physics.raycast([east,6,0],[0,-1,0],4);
+    const ceiling=physics.raycast([east,2,0],[0,1,0],4);
+    const floor=physics.raycast([east,2,0],[0,-1,0],4);
+    assert.ok(roof&&Math.abs(roof.distance-1.535)<.01);
+    assert.ok(ceiling&&Math.abs(ceiling.distance-1.65)<.01&&ceiling.normal[1]<-.99);
+    assert.ok(floor&&Math.abs(floor.distance-2)<.01);
+  }
+  const across=physics.move({foot:[-.8,.015,0],up:[0,1,0],height:1.8,radius:.25},[1.6,0,0]);
+  assert.ok(across.position[0]>.75&&!across.limited);
+  physics.dispose();
 });
 
 test('zebra paint follows the approach top and leaves the separated span above a lower crossing unpainted',()=>{

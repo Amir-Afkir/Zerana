@@ -29,6 +29,7 @@ interface BridgeVertex {
   readonly deckHeight: number;
   readonly along: number;
   readonly across: number;
+  readonly groundCap?: number;
 }
 type Face = readonly [BridgeVertex, BridgeVertex, BridgeVertex];
 type Bounds = readonly [west: number, north: number, east: number, south: number];
@@ -63,7 +64,8 @@ const smooth = (rate: number): number => rate * rate * (3 - 2 * rate);
 function interpolateVertex(a: BridgeVertex, b: BridgeVertex, t: number): BridgeVertex {
   return {u: interpolate(a.u, b.u, t), v: interpolate(a.v, b.v, t),
     height: interpolate(a.height, b.height, t), deckHeight: interpolate(a.deckHeight, b.deckHeight, t),
-    along: interpolate(a.along, b.along, t), across: interpolate(a.across, b.across, t)};
+    along: interpolate(a.along, b.along, t), across: interpolate(a.across, b.across, t),
+    ...(a.groundCap||b.groundCap?{groundCap:interpolate(a.groundCap??0,b.groundCap??0,t)}:{})};
 }
 
 function slice(face: readonly BridgeVertex[], axis: 'u' | 'v', bound: number, sign: number): BridgeVertex[] {
@@ -108,6 +110,16 @@ function localVertex(point: BridgeVertex, terrain: TerrainCellPacket, length: nu
   // correction to the entire section so the parapet and slab stay attached.
   return [result[0] + (ground[0] - gauge[0]) * blend, result[1] + (ground[1] - gauge[1]) * blend,
     result[2] + (ground[2] - gauge[2]) * blend];
+}
+
+function groundSurfaceUnderpassCap(point: BridgeVertex, terrain: TerrainCellPacket, clearance:number): Vec3 {
+  const ground=sampleTerrainPoint({
+    u:fraction(Math.round(point.u*SAMPLE_SCALE),SAMPLE_SCALE),
+    v:fraction(Math.round(point.v*SAMPLE_SCALE),SAMPLE_SCALE),
+  },terrain);
+  const top=positionAt(point,point.deckHeight+clearance+.23,terrain);
+  const vertex=positionAt(point,point.height,terrain);
+  return [vertex[0],vertex[1]+(point.groundCap??0)*Math.max(0,ground[1]-.035-top[1]),vertex[2]];
 }
 
 function normal(a: Vec3, b: Vec3, c: Vec3): Vec3 {
@@ -472,6 +484,7 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
       quad(top, leftA, centerA, centerB, leftB, deck);
       quad(top, centerA, rightA, rightB, centerB, deck);
     } else quad(top, leftA, rightA, rightB, leftB, deck);
+    if (profile.embeddedRoadway) return;
     const outside = (s: Section, sign: number, up: number): BridgeVertex => vertex(s, sign * (half + footway(s)), up);
     quad(emit, outside(a, -1, -thickness), outside(b, -1, -thickness),
       outside(b, 1, -thickness), outside(a, 1, -thickness), UNDERSIDE);
@@ -509,6 +522,23 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
     const a = ordered[i - 1]!, b = ordered[i]!;
     strip(a, b, emitAt((a.station.distanceMeters + b.station.distanceMeters) / 2));
   }
+  if(profile.coveredClearanceMeters!==undefined&&profile.spanStartMeters!==undefined&&profile.spanEndMeters!==undefined){
+    const start=profile.spanStartMeters,end=profile.spanEndMeters,clearance=profile.coveredClearanceMeters;
+    const covered=[sectionAt(sections,start),...ordered.filter(({station})=>
+      station.distanceMeters>start&&station.distanceMeters<end),sectionAt(sections,end)];
+    const cap=(s:Section,side:number)=>({...vertex(s,side*(half+.18),clearance+.23),groundCap:1});
+    const soffit=(s:Section,side:number)=>vertex(s,side*(half+.18),clearance);
+    const foot=(s:Section,side:number)=>vertex(s,side*(half+.18),-.16);
+    for(let i=1;i<covered.length;i++){
+      const a=covered[i-1]!,b=covered[i]!;
+      quad(emit,soffit(a,-1),soffit(b,-1),soffit(b,1),soffit(a,1),UNDERSIDE,true,false);
+      quad(emit,cap(a,-1),cap(a,1),cap(b,1),cap(b,-1),CONCRETE,true,false);
+      quad(emit,foot(b,-1),cap(b,-1),cap(a,-1),foot(a,-1),CONCRETE,true,false);
+      quad(emit,foot(a,1),cap(a,1),cap(b,1),foot(b,1),CONCRETE,true,false);
+    }
+    quad(emit,soffit(covered[0]!,-1),soffit(covered[0]!,1),cap(covered[0]!,1),cap(covered[0]!,-1),FASCIA,true,false);
+    quad(emit,soffit(covered.at(-1)!,1),soffit(covered.at(-1)!,-1),cap(covered.at(-1)!,-1),cap(covered.at(-1)!,1),FASCIA,true,false);
+  }
   const first = sections[0]!, last = sections[sections.length - 1]!;
   const cap = (s: Section, start: boolean, draw: Emit): void => {
     const w = half + footway(s);
@@ -517,8 +547,10 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
     if (start) quad(draw, a, b, c, d, FASCIA);
     else quad(draw, a, d, c, b, FASCIA);
   };
-  if (!profile.ramp || profile.rampGroundStart) cap(first, true, emit);
-  if (!profile.ramp || profile.rampGroundEnd !== false) cap(last, false, emit);
+  if (!profile.embeddedRoadway) {
+    if (!profile.ramp || profile.rampGroundStart) cap(first, true, emit);
+    if (!profile.ramp || profile.rampGroundEnd !== false) cap(last, false, emit);
+  }
   for (const distance of divisions) {
     const s = sectionAt(sections,distance);
     cap(s, false, emitAt(distance - .001));
@@ -673,7 +705,8 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
             const shade: Vec3 = surfaceNormal ?? [Math.fround(turn[0] / area),Math.fround(turn[1] / area),
               Math.fround(turn[2] / area)];
             const onFace = ([a,b,c]: Vec3): BridgeVertex => {
-              const sample = (key: keyof BridgeVertex): number => a * points[0][key] + b * points[1][key] + c * points[2][key];
+              const sample = (key: keyof Omit<BridgeVertex,'groundCap'>): number =>
+                a * points[0][key] + b * points[1][key] + c * points[2][key];
               return {u:sample('u'),v:sample('v'),along:sample('along'),across:sample('across'),
                 height:sample('height'),deckHeight:sample('deckHeight')};
             };
@@ -698,7 +731,9 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
       const polygon = clip(source, bounds);
       for (let i = 1; i + 1 < polygon.length; i++) {
         const points = [polygon[0]!, polygon[i]!, polygon[i + 1]!] as const;
-        const local = points.map(p => localVertex(p, terrain, length, approach, groundStart, groundEnd)
+        const local = points.map(p => (p.groundCap&&profile.coveredClearanceMeters!==undefined
+          ? groundSurfaceUnderpassCap(p,terrain,profile.coveredClearanceMeters)
+          : localVertex(p, terrain, length, approach, groundStart, groundEnd))
           .map(Math.fround) as unknown as Vec3);
         const conformed = !options.cutGround && topSurface && approach && profile.attributes.category !== 'RAILWAY' &&
           points.some(point => groundFit(point.along) > 0)
@@ -708,7 +743,7 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
           continue;
         }
         const restored = ({weights: [, b, c]}: FittedTopVertex): BridgeVertex => {
-          const sample = (key: keyof BridgeVertex): number => points[0][key] +
+          const sample = (key: keyof Omit<BridgeVertex,'groundCap'>): number => points[0][key] +
             b * (points[1][key] - points[0][key]) + c * (points[2][key] - points[0][key]);
           return {u:sample('u'), v:sample('v'), along:sample('along'), across:sample('across'),
             height:sample('height'), deckHeight:sample('deckHeight')};
