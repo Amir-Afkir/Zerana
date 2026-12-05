@@ -13,6 +13,7 @@ import type { HydroFootprint } from '../hydro/conditioned-elevation.js';
 import type { TerrainHeightSource } from '../terrain/elevation-source.js';
 import { sampleTerrainPoint, terrainSegmentParameters } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
+import type { PlazaNeighbour } from '../environment/street-frontages.js';
 import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
   buildingBytes, buildingSeed, isHighRise } from './model.js';
 import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
@@ -37,6 +38,7 @@ type WallSample = (fraction:number,depth:number)=>BuildingPoint;
 interface BuildingContext {
   readonly pedestrianAreas?: readonly PedestrianArea[];
   readonly mappedPlazas?: readonly PedestrianArea[];
+  readonly plazaNeighbours?: readonly PlazaNeighbour[];
   readonly roadGraph?: RoadGraph;
   readonly waterFootprints?: readonly HydroFootprint[];
 }
@@ -496,7 +498,7 @@ interface PlazaAccess {
 function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[], m: BuildingPoint,
   neighbours:readonly NearbyBuilding[], groundFloor:GroundFloorUse, plazas:PlazaAccess,
   footprint:BuildingFootprint, garageEligible:boolean, partyWallHeight?: (neighbours:readonly NearbyBuilding[])=>number,
-  plazaApproach?: (sample:WallSample)=>boolean) {
+  plazaApproach?: (sample:WallSample,length:number)=>boolean) {
   const origin = outer[0]!;
   const winding = Math.sign(outer.reduce((sum,a,i) => {
     const b = outer[(i + 1) % outer.length]!;
@@ -550,7 +552,7 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       if(surveyed!==undefined){distance=surveyed;surveyedFrontage=true;alongStreet=true;}
       else if(plazaApproach&&length>=3){
         const mapped=pedestrianFrontageScore(plazas.mapped,sample,true);
-        if(mapped!==undefined&&plazaApproach(sample)){
+        if(mapped!==undefined&&plazaApproach(sample,length)){
           plazaDistance=mapped+1;
           alongStreet=true;
         }
@@ -606,7 +608,7 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
   }
   if(!surveyedFrontage&&plazaEntry&&better(plazaEntry.score,plazaEntry.midpoint,best,bestMidpoint)){
     entryEdge=plazaEntry.edge;
-    entryFraction=undefined;
+    entryFraction=.5;
   }
   if(footprint.entryEdge!==undefined){entryEdge=footprint.entryEdge;entryFraction=undefined;}
   const [a,b]=[outer[entryEdge]!,outer[(entryEdge+1)%outer.length]!];
@@ -691,11 +693,16 @@ function makeBuilding(
     const rise=baseY+FINISHED_FLOOR_OFFSET-localGround(point,terrain,elevation)[1];
     return rise>=-ENTRY_RISER_METERS&&rise<=ENTRY_RISER_METERS*L.maxEntryRisers;
   };
-  const plazaApproach=plazaObstructed&&lift===undefined&&plazaFrontageBuilding(style) ? (sample:WallSample)=>
-    [.35,.8,1.3].every(depth=>{
-      const point=sample(.5,depth);
-      return !inRing(point,rings[0]!)&&!plazaObstructed(point);
-    })&&reachable(sample(.5,0))&&reachable(sample(.5,.8)) : undefined;
+  const plazaApproach=plazaObstructed&&lift===undefined&&plazaFrontageBuilding(style) ? (sample:WallSample,length:number)=>{
+    // The chosen bay is near the middle of the wall. Allow for its width and
+    // test both sides so a neighbouring shell cannot seal the opening inside.
+    const side=Math.min(.43,1.6/length), [outer,...holes]=rings;
+    return [-1.3,-.4,.4,1.3].every(depth=>[.5-side,.5,.5+side].every(f=>{
+      const point=sample(f,depth);
+      const inside=inRing(point,outer!)&&!holes.some(hole=>inRing(point,hole));
+      return inside===(depth<0)&&!plazaObstructed(point);
+    }))&&reachable(sample(.5,0))&&reachable(sample(.5,.8));
+  } : undefined;
   const access=chooseEntry(rings[0]!,roads,m,neighbours,lift===undefined?style.groundFloorUse:'unknown',plazas,footprint,
     lift===undefined&&style.kind==='residential'&&style.groundFloorUse==='residential'&&
     ['house','terraced'].includes(style.typology)&&style.height>=MIN_OCCUPIED_EAVE_METERS&&!footprint.holes.length,partialPartyWall,plazaApproach);
@@ -840,6 +847,16 @@ export function buildBuildingPacket(
     if (footprint.minHeightMeters===undefined) neighbours.push({id:footprint.id,footprint,outer,box,holes});
     if (owned) candidates.push({footprint,outer,holes,box,owner});
   }
+  const plazaObstacles:{id:string; box:Bounds; outer:readonly BuildingPoint[]; holes:BuildingFootprint['holes']}[]=[];
+  if(mapped){
+    plazaObstacles.push(...neighbours);
+    for(const {id,outer,holes} of context.plazaNeighbours??[]){
+      const box=bounds(outer,centreU);
+      if(!overlaps(box,plazaScope))continue;
+      const align=(ring:readonly BuildingPoint[]):BuildingPoint[]=>ring.map(([u,v])=>[unwrap(u,centreU),v]);
+      plazaObstacles.push({id,box,outer:align(outer),holes:holes.map(align)});
+    }
+  }
   candidates.sort((a,b)=>Number(a.footprint.minHeightMeters!==undefined)-Number(b.footprint.minHeightMeters!==undefined)||
     a.footprint.id.localeCompare(b.footprint.id)||a.footprint.sourceKey.localeCompare(b.footprint.sourceKey));
   let points=0, bytes=BUILDING_PACKET_HEADER_BYTES;
@@ -861,7 +878,7 @@ export function buildBuildingPacket(
     const clearance=footprint.kind==='residential' ? RESIDENTIAL_CLEARANCE_METERS : .3;
     const touch={west:box.west-clearance/m[0],east:box.east+clearance/m[0],north:box.north-clearance/m[1],south:box.south+clearance/m[1]};
     const adjacent=raised ? [] : neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch));
-    const plazaObstructed=mapped ? (point:BuildingPoint)=>neighbours.some(({id,box,outer,holes})=>
+    const plazaObstructed=mapped ? (point:BuildingPoint)=>plazaObstacles.some(({id,box,outer,holes})=>
       id!==footprint.id&&box.west<=point[0]&&point[0]<=box.east&&box.north<=point[1]&&point[1]<=box.south&&
       inRing(point,outer)&&!holes.some(hole=>inRing(point,hole))) : undefined;
     const result=makeBuilding(footprint,rings,terrain,elevation,owner,m,roads,adjacent,plazas,gradeFor,measuredNeighbourTop,plazaObstructed);

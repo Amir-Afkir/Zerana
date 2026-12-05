@@ -132,7 +132,7 @@ Les places de plain-pied portées par la couche de voirie peuvent orienter l'ent
 
 Le décor distant réutilise le test géométrique de la façade. Les fenêtres sont encodées sur les mêmes murs et le décodeur conserve les anneaux du sol déjà disponibles. Le test de proximité vérifie l'enveloppe des contours avant de vérifier l'intérieur du polygone. Les contours utilisés proviennent de la tuile vectorielle qui porte le bâtiment.
 
-Parmi les bâtiments présents dans les mêmes cellules lors des cinq reprises appariées, douze entrées principales changent de façade, une à Paris, neuf à New York et deux à Chamonix. Semoy et Orléans servent de témoins. Le nombre de bâtiments chargés et les compteurs de requêtes restent identiques. Les vues appariées où le compteur de rendu est lisible indiquent 140 appels à New York et 172 à Semoy sur les deux versions. À Paris, le compteur passe de 107 à 110 et une porte supplémentaire est disponible dans la fenêtre visible.
+La première comparaison sur cinq reprises a repéré des changements de façade à Paris, New York et Chamonix. Le test de passage parisien a trouvé un mur d'un second volume issu de la tuile vectorielle adjacente, exactement au droit de la porte ouverte. Les approches vérifient désormais le passage de part et d'autre du seuil et les contours voisins qui recoupent les abords de la place. Ces contours restent soumis au budget de mémoire de la région. La porte vise la travée proche du centre contrôlé.
 
 ## Marquage des parkings
 

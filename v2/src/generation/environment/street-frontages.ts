@@ -17,6 +17,31 @@ export interface StreetGroundArea extends LandCoverArea {
 export function mappedPedestrianPlazas(areas: readonly StreetGroundArea[] = []) {
   return areas.filter(area=>area.pedestrianPlaza).map(area=>area.rings);
 }
+export type PlazaNeighbour = Pick<BuildingFootprint,'id'|'outer'|'holes'>;
+
+/** Retain only the adjoining source outlines that can obstruct a plaza entrance. */
+export function plazaNeighbourFootprints(areas:readonly StreetGroundArea[], adjacent:readonly BuildingFootprint[],
+  budget=128*1024):{footprints:PlazaNeighbour[];bytes:number}|null {
+  const approachReach=9;
+  const boxes=areas.filter(area=>area.pedestrianPlaza).map(({bounds:[w,n,e,s]}):Bounds=>{
+    const [mx,my]=metricAt([(w+e)/2,(n+s)/2]);
+    return [w-approachReach/mx,n-approachReach/my,e+approachReach/mx,s+approachReach/my];
+  });
+  const footprints:PlazaNeighbour[]=[];
+  let bytes=0;
+  if(boxes.length)for(const {id,outer,holes,minHeightMeters} of adjacent){
+    if(minHeightMeters!==undefined)continue;
+    const [w,n,e,s]=bounds(outer);
+    if(!boxes.some(box=>{
+      const shift=Math.round((box[0]+box[2]-w-e)/2);
+      return overlaps(box,[w+shift,n,e+shift,s]);
+    }))continue;
+    bytes+=128+id.length*2+48*(outer.length+holes.reduce((sum,hole)=>sum+hole.length,0));
+    if(bytes>budget)return null;
+    footprints.push({id,outer,holes});
+  }
+  return {footprints,bytes};
+}
 interface Building {
   readonly source: BuildingFootprint;
   readonly rings: readonly (readonly Point2[])[];
