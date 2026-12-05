@@ -337,7 +337,7 @@ test('tagged roof forms retain height references through simplification and mode
     validateBuildingPacket(packet,t);
     return packet.buildings[0];
   };
-  for (const roofHint of ['gable','hip','shed','mansard','pyramid','terrace']) {
+  for (const roofHint of ['gable','hip','shed','mansard','pyramid','terrace','half-hip','gambrel','saltbox','butterfly','sawtooth','barrel']) {
     const b=generate({roofHint});
     assert.equal(b.profile,'modern');
     assert.equal(b.roofStyle,roofHint);
@@ -349,6 +349,10 @@ test('tagged roof forms retain height references through simplification and mode
   assert.equal(eave.roofHeight,2);
   assert.equal(eave.groundFloorUse,'loading');
   assert.equal(generate({levels:null}).floors,1);
+  const angled=generate({heightReference:'eave',roofHint:'gable',roofHeightMeters:undefined,roofPitchDegrees:30});
+  assert.ok(angled.roofHeight>2&&angled.roofHeight<6);
+  assert.equal(angled.roofAuthority,'tagged');
+  assert.equal(generate({roofHint:'gable',roofPitchDegrees:60}).roofHeight,2);
   const courtyard=generate({heightReference:'eave',roofHint:'mansard',holes:[rect(u(.3),v(.4),u(.5),v(.55))]});
   assert.equal(courtyard.roofStyle,'flat');
   assert.equal(courtyard.roofAuthority,'simplified');

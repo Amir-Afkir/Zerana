@@ -16,10 +16,11 @@ import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import type { PlazaNeighbour } from '../environment/street-frontages.js';
 import { entranceWall } from './mapped-entrances.js';
 import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
-  buildingBytes, buildingSeed, isHighRise } from './model.js';
+  buildingBytes, buildingSeed, isHighRise, profiledRoofStyles } from './model.js';
 import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle, StorefrontLocale } from './model.js';
-import { compactRoofAxis, fitSurveyRoof, pitchedRoofFrame, surveyedStoreyStep } from './roof.js';
+import { compactRoofAxis, fitSurveyRoof, pitchedRoofFrame, roofDownhill, surveyedStoreyStep } from './roof.js';
+import { fitSurveyChurch } from './church-roof.js';
 import { ENTRY_RISER_METERS, facadeLevels, FINISHED_FLOOR_OFFSET, minimumFacadeHeight, PUBLIC_USES } from './storeys.js';
 
 export { syntheticBuildingFootprints } from './synthetic.js';
@@ -466,22 +467,50 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
   footprintSpan: number, profile: BuildingProfile, seed: number, height: number,
 ): { roofStyle: RoofStyle; height: number; roofHeight: number; roofDirectionDegrees?: number;
      roofAuthority: NonNullable<GeneratedBuilding['roofAuthority']> } {
-  const frame = pitchedRoofFrame(local[0]!,footprint.roofOrientation,footprint.roofDirectionDegrees);
-  const fitted = !frame && !footprint.roofSurveyed && local.length===1 && footprint.kind==='residential' && height<=11
-    ? compactRoofAxis(local[0]!,footprint.roofOrientation,footprint.roofDirectionDegrees) : null;
+  const outer=local[0]!;
+  const frame = pitchedRoofFrame(outer,footprint.roofOrientation,footprint.roofDirectionDegrees);
+  const taggedProfile=profiledRoofStyles.some(style=>style===footprint.roofHint);
+  const industrial=footprint.use==='industrial'&&['warehouse','workshop'].includes(footprint.typology??'') &&
+    height>=4.2&&height<=11&&local.length===1&&footprint.heightMeters!==null&&
+    (footprint.levels===null||footprint.levels<=2);
+  const fitted = !frame && !footprint.roofSurveyed &&
+    (local.length===1&&footprint.kind==='residential'&&height<=11||taggedProfile||industrial)
+    ? compactRoofAxis(outer,footprint.roofOrientation,footprint.roofDirectionDegrees) : null;
   const supportsRidges = (frame||fitted) && local.length === 1 && height >= 3.5;
+  // Use a single shallow pitch on low, deep work volumes with a clear axis.
+  const workshopPitch=industrial && (frame?.span??fitted?.span??0)>=7.5 &&
+    (frame?.ridgeLength??footprintSpan)>=9 && !footprint.surveyedRoofHeights;
   const fallback = profile==='maghreb'||profile==='makkah'&&height<30 ? 'terrace' : profile === 'modern' || profile==='makkah' || !supportsRidges ? 'flat'
     : profile==='japanese' ? (seed%3===0?'gable':'hip')
     : profile === 'coastal' ? (seed % 5 ? 'terrace' : 'hip') : (seed % 4 ? 'gable' : 'hip');
   const lift=footprint.minHeightMeters;
-  const requested = footprint.roofHint ?? (lift===undefined&&height<HIGH_RISE_MIN_HEIGHT_METERS?fallback:'flat');
+  const requested = footprint.roofHint ?? (lift===undefined&&height<HIGH_RISE_MIN_HEIGHT_METERS
+    ? workshopPitch ? 'shed' : fallback : 'flat');
   const requiresFrame = requested === 'gable' || requested === 'hip' || requested === 'pyramid' || requested === 'mansard';
   const surveyedPitch=footprint.roofSurveyed && footprint.roofDirectionDegrees!==undefined && (requested==='gable'||requested==='hip');
   const fittedPitch=requested==='gable'||requested==='hip' ? fitted : null;
-  const unsupported = requiresFrame && !(frame && supportsRidges || fittedPitch && supportsRidges || surveyedPitch);
+  const profiled=profiledRoofStyles.some(style=>style===requested);
+  const roofEdge=frame?.points;
+  const direction=footprint.roofDirectionDegrees??fitted?.direction??(roofEdge
+    ? (Math.atan2(roofEdge[1][2]-roofEdge[0][2],roofEdge[1][0]-roofEdge[0][0])*180/Math.PI+360)%180
+    : undefined);
+  const unsupported = requiresFrame && !(frame && supportsRidges || fittedPitch && supportsRidges || surveyedPitch) ||
+    profiled && direction===undefined && requested!=='shed';
   const eaveHeight = footprint.heightMeters !== null && footprint.heightReference === 'eave';
   const span = frame?.span ?? fitted?.span ?? footprintSpan;
-  const naturalRise = requested === 'terrace' ? 0.39 : Math.min(requested === 'mansard' ? 4 : 2.9,span * .25,height * .27);
+  const naturalRise = requested === 'terrace' ? .39 : workshopPitch&&requested==='shed'&&!footprint.roofHint
+    ? Math.min(1.35,span*.065,height*.17)
+    : Math.min(requested === 'mansard' ? 4 : 2.9,span * .25,height * .27);
+  const designPitch = footprint.roofPitchDegrees;
+  let taggedRise: number | undefined;
+  if(footprint.roofHeightMeters===undefined&&designPitch!==undefined&&designPitch>=1&&designPitch<=85&&
+    ['gable','hip','half-hip','shed','pyramid','butterfly'].includes(requested)){
+    const [dx,dz]=roofDownhill(direction??180);
+    const bounds=outer.map(([x,,z])=>x*dx+z*dz);
+    const width=Math.max(...bounds)-Math.min(...bounds);
+    const run=requested==='shed' ? width : (requested==='pyramid' ? Math.min(width,frame?.ridgeLength??span) : width)*.5;
+    taggedRise=Math.tan(designPitch*Math.PI/180)*run;
+  }
   // An inferred rise may use the remaining height after known storeys fit.
   // A measured eave, roof rise or surveyed section keeps its own geometry.
   const minimumThickness=lift===undefined?1.8:L.minElevatedThicknessMeters;
@@ -489,15 +518,15 @@ function roof(footprint: BuildingFootprint, local: readonly (readonly BuildingVe
     ? Math.min(height,minimumFacadeHeight(footprint.levels)) : minimumThickness;
   const roofHeight = requested === 'flat' ? 0 : Math.min(requested === 'terrace' ? 1.2 : 30,
     eaveHeight ? L.maxBuildingHeightMeters-(lift??0)-height : height-minimumWall,
-    Math.max(0,footprint.roofHeightMeters ?? naturalRise));
+    Math.max(0,footprint.roofHeightMeters ?? taggedRise ?? naturalRise));
   const wallHeight = eaveHeight ? height : Math.max(minimumThickness,height - roofHeight);
   if (requested !== 'flat' && (roofHeight < .12 || unsupported)) {
     return { roofStyle: 'flat', height: wallHeight + roofHeight, roofHeight: 0,
       roofAuthority: footprint.roofHint ? 'simplified' : 'estimated' };
   }
   return { roofStyle: requested, height: wallHeight, roofHeight,
-    ...(fittedPitch ? {roofDirectionDegrees:fittedPitch.direction} : {}),
-    roofAuthority: footprint.roofSurveyed ? 'surveyed' : footprint.roofHint ? 'tagged' : 'estimated' };
+    ...(profiled ? {roofDirectionDegrees:direction??180} : fittedPitch ? {roofDirectionDegrees:fittedPitch.direction} : {}),
+    roofAuthority: footprint.roofSurveyed ? 'surveyed' : footprint.roofHint||taggedRise!==undefined ? 'tagged' : 'estimated' };
 }
 
 /** Give inferred roofs a silhouette of their own while retaining the eaves
@@ -924,10 +953,12 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const typology=footprint.typology??(use==='residential'?(floors>=3?'apartment':'house'):'unknown');
   const groundFloorUse=groundUse(footprint,use,typology);
   const canFit=footprint.surveyedRoofHeights&&!footprint.roofHint&&footprint.minHeightMeters===undefined&&
-    footprint.roofHeightMeters===undefined&&footprint.roofDirectionDegrees===undefined&&footprint.roofOrientation===undefined;
-  const levels=canFit&&high-low<=1.6 ? facadeLevels({floors},districtShape.height,groundFloorUse) : null;
+    footprint.roofHeightMeters===undefined&&footprint.roofPitchDegrees===undefined&&
+    footprint.roofDirectionDegrees===undefined&&footprint.roofOrientation===undefined;
+  const church=canFit ? fitSurveyChurch(footprint,local[0]!) : null;
+  const levels=canFit&&!church&&high-low<=1.6 ? facadeLevels({floors},districtShape.height,groundFloorUse) : null;
   const storeyStep=levels&&levels.rows>1 ? surveyedStoreyStep(footprint,local[0]!,levels.first,districtShape.height) : null;
-  const fitted=canFit ? fitSurveyRoof(footprint,local[0]!,districtShape.height,profile,storeyStep) : null;
+  const fitted=church??(canFit ? fitSurveyRoof(footprint,local[0]!,districtShape.height,profile,storeyStep) : null);
   const buildingRoof=fitted||storeyStep ? {...districtShape,...fitted,...(storeyStep?{storeyStep,roofFitted:true as const}:{})} : districtShape;
   const section=buildingRoof.roofStyle==='gable'&&buildingRoof.roofAuthority==='surveyed'?footprint.roofSection:undefined;
   const roofSection=section&&roofLift
@@ -947,13 +978,14 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   }
   const contextualFinish=neighborhood==='industrial'&&(use==='unknown'||use==='industrial')
     ? (seed%4===0?'concrete':'metal') : neighborhood==='residential'&&profile==='masonry'&&traditional ? 'plaster' : undefined;
-  const wallMaterial=footprint.wallMaterial??regionalFinish??contextualFinish??(windowlessShaft?'metal':profile==='masonry'&&!limewash?'stone':
+  const wallMaterial=footprint.wallMaterial??regionalFinish??contextualFinish??(windowlessShaft?'metal':church||profile==='masonry'&&!limewash?'stone':
     profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
   const workRoof=neighborhood==='industrial'&&contextualFinish==='metal'&&['flat','shed','gable'].includes(buildingRoof.roofStyle);
   const roofMaterial=footprint.roofMaterial??(workRoof?'metal':buildingRoof.roofStyle==='flat'||buildingRoof.roofStyle==='terrace'?'gravel':
-    buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||districtShape!==baselineRoof&&(seed>>>11)%5===0?'slate':
+    church&&profile==='loire'||buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||
+    districtShape!==baselineRoof&&(seed>>>11)%5===0?'slate':
       profile==='japanese'&&seed%3===0?'metal':'tile');
-  const wallColors=footprint.wallMaterial||regionalFinish||contextualFinish||windowlessShaft ? wallsByMaterial[wallMaterial]??colors.walls :
+  const wallColors=footprint.wallMaterial||regionalFinish||contextualFinish||windowlessShaft||church ? wallsByMaterial[wallMaterial]??colors.walls :
     limewash ? palette.loire.walls : colors.walls;
   const roofColors=footprint.roofMaterial || workRoof || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
     ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;

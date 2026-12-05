@@ -1063,6 +1063,11 @@ function buildRoof(data, building, top, palette) {
     for(const panel of survey.surface)for(let i=1;i+1<panel.length;i++)
       data.top(panel[0],panel[i],panel[i+1],palette.roof,palette.roofFinish);
     for(const face of survey.walls)data.polygon(face,palette.wall,palette.wallFinish);
+    for(const face of survey.clerestories)data.polygon(face,palette.glass,FINISH.glass);
+    if(survey.towerOpenings.length){
+      const shadow=fadedColor(0x221f1c);
+      for(const face of survey.towerOpenings)data.polygon(face,shadow,FINISH.smooth);
+    }
     return;
   }
   if (buildPitchedRoof(data, building, top, palette)) return;

@@ -25,6 +25,7 @@ import { normalizeBuildingProperties } from '../../demo/buildings/mapbox-buildin
 import { applyRoofSurvey,compileRoofSurvey,loadRoofSurvey } from '../../demo/regional/roof-survey.mjs';
 import loireRoofs from '../../demo/regional/catalog/loire-roofs.json';
 import combleuxRoofs from '../../demo/regional/catalog/combleux-roofs.json';
+import semoyRoofs from '../../demo/regional/catalog/semoy-roofs.json';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
 import { fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
@@ -560,13 +561,44 @@ test('fitted roof panels cover a notched outline and leave its courtyard open',(
     const [u,,v]=points[(i+1)%points.length];
     return sum+x*v-z*u;
   },0))*.5;
-  for(const roofStyle of ['gable','hip','shed']){
+  for(const roofStyle of ['gable','hip','shed','half-hip','gambrel','saltbox','butterfly','sawtooth','barrel']){
     const result=fittedRoofFaces({outer,holes,roofStyle,roofAuthority:'surveyed',roofHeight:2.1,roofDirectionDegrees:180},5);
     near(result.surface.reduce((sum,panel)=>sum+polygonArea(panel),0),polygonArea(outer)-polygonArea(holes[0]));
     near(Math.max(...result.surface.flat().map(point=>point[1])),7.1);
     assert.ok(result.surface.every(panel=>panel.every(point=>point[1]>=5)));
     assert.ok(result.walls.length>0);
   }
+});
+
+test('a sawtooth uses separate glazed risers on both sides of a courtyard',()=>{
+  const outer=[[0,0,0],[12,0,0],[12,0,14],[0,0,14]];
+  const holes=[[[5,0,6],[5,0,8],[7,0,8],[7,0,6]]];
+  const roof=fittedRoofFaces({outer,holes,roofStyle:'sawtooth',roofHeight:2,roofDirectionDegrees:180},5);
+  assert.equal(roof.clerestories.length,2);
+  assert.ok(roof.clerestories.every(face=>face.every(([x,y,z])=>
+    Math.abs(z-7)<1e-8 && (x<=5+1e-8||x>=7-1e-8) && (y===5||y===7))));
+  const alongBottom=roof.walls.filter(face=>face.every(([,y,z])=>Math.abs(z-6)<1e-8));
+  assert.ok(alongBottom.length>0);
+});
+
+test('Semoy nave aligns to its long walls and its measured spire belongs to a separate volume',()=>{
+  const [survey]=compileRoofSurvey(semoyRoofs.filter(row=>row[0]==='BATIMENT0000000316835819'));
+  const [outer]=survey.rings;
+  const [mx,mz]=metricAt(outer[0]);
+  const local=outer.map(([u,v])=>[(u-outer[0][0])*mx,0,(v-outer[0][1])*mz]);
+  const footprint={...normalizeBuildingProperties({type:'church',height:4,iso_3166_2:'FR-CVL'}),
+    id:'semoy-church',sourceKey:'fixture',outer,holes:[],surveyedRoofHeights:survey.heights};
+  const style=buildingVisualStyle(footprint,outer[0],[local],0,0,13);
+  assert.equal(style.roofAuthority,'surveyed');
+  assert.equal(style.roofStyle,'gable');
+  assert.ok(Math.abs((style.roofDirectionDegrees+5)%180-5)<5);
+  assert.ok(style.height>4&&style.height+style.roofHeight>11&&style.height+style.roofHeight<13);
+  assert.ok(style.roofTower&&style.roofTower.peak>21&&style.roofTower.width>=3);
+  const roof=fittedRoofFaces({...style,outer:local},style.height);
+  assert.equal(Math.max(...roof.surface.flat().map(p=>p[1])),style.roofTower.peak);
+  assert.equal(roof.towerOpenings.length,4);
+  const other=buildingVisualStyle({...footprint,church:undefined},outer[0],[local],0,0,13);
+  assert.equal(other.roofTower,undefined);
 });
 
 test('buffered geometry is held by its source-core owner and retains a rotated ring key',()=>{
@@ -612,6 +644,10 @@ test('cartographic building distinguishes apartment form, residential use and re
   assert.equal(normalizeBuildingProperties({facade_material:'46',roof_material:'02'}).wallMaterial,'brick');
   assert.equal(normalizeBuildingProperties({facade_material:'46',roof_material:'02'}).roofMaterial,'slate');
   assert.equal(normalizeBuildingProperties({roof_direction:-20,roof_shape:'unmapped'}).roofHint,undefined);
+  assert.equal(normalizeBuildingProperties({'roof:shape':'half-hipped','roof:angle':'42,5°'}).roofHint,'half-hip');
+  assert.equal(normalizeBuildingProperties({'roof:angle':'42,5°'}).roofPitchDegrees,42.5);
+  assert.equal(normalizeBuildingProperties({'roof:angle':'45 ft'}).roofPitchDegrees,undefined);
+  assert.equal(normalizeBuildingProperties({type:'mosque'}).church,undefined);
 });
 
 test('batched facade and roof render the normalized loading bay and downhill slope',()=>{

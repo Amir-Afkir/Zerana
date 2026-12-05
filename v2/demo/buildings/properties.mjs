@@ -48,6 +48,8 @@ const roofs = new Map([
   ['gable','gable'], ['gabled','gable'], ['hip','hip'], ['hipped','hip'], ['flat','flat'],
   ['terrace','terrace'], ['terrasse','terrace'], ['skillion','shed'], ['shed','shed'], ['lean_to','shed'],
   ['pyramidal','pyramid'], ['pyramid','pyramid'], ['mansard','mansard'], ['mansarde','mansard'],
+  ['half_hipped','half-hip'], ['half_hip','half-hip'], ['gambrel','gambrel'], ['saltbox','saltbox'],
+  ['butterfly','butterfly'], ['sawtooth','sawtooth'], ['round','barrel'], ['barrel','barrel'],
 ]);
 const wallMaterials = new Map([
   ['stone','stone'], ['pierre','stone'], ['plaster','plaster'], ['stucco','plaster'], ['render','plaster'],
@@ -126,6 +128,7 @@ export function normalizeBuildingProperties(properties = {}) {
     const canonical = value.replace(/_/g,'-');
     return typologies.has(canonical) ? canonical : types.get(value)?.typology;
   }).find(Boolean) ?? 'unknown';
+  const church=typology==='place-of-worship'&&physicalValues.some(value=>['church','chapel','cathedral','eglise'].includes(key(value)));
   const explicitUse = firstMatch(types,properties.use,properties['building:use'],properties.usage_1);
   const shop = key(properties.shop);
   const mappedRetail = firstMatch(groundFloors,properties.amenity) === 'retail' ||
@@ -149,6 +152,9 @@ export function normalizeBuildingProperties(properties = {}) {
   const roofMaterial = firstMatch(roofMaterials,roofCover,properties['roof:material']) ?? codedMaterial(roofCover,roofMaterialCodes);
   const roofHint = firstMatch(roofs,properties.roof_shape,properties['roof:shape']);
   const roofHeightMeters = number(properties.roof_height ?? properties['roof:height'],0,30);
+  const angle = properties.roof_angle ?? properties['roof:angle'];
+  const roofPitchDegrees = typeof angle === 'number' || typeof angle === 'string' && /^\d+(?:[.,]\d+)?\s*°?$/.test(angle.trim())
+    ? number(angle,1,85) : null;
   const roofOrientation = key(properties.roof_orientation ?? properties['roof:orientation']);
   const roofDirectionDegrees = direction(properties.roof_direction ?? properties['roof:direction']);
   const heightMeters = number(properties.height ?? properties.height_meters,1.8,BUILDING_LIMITS.maxBuildingHeightMeters);
@@ -158,6 +164,7 @@ export function normalizeBuildingProperties(properties = {}) {
     ...(/^[A-Z]{2}$/.test(properties.iso_3166_1 ?? '') ? { countryCode:properties.iso_3166_1 } : {}),
     ...(/^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(properties.iso_3166_2 ?? '') ? { regionCode:properties.iso_3166_2 } : {}),
     kind, typology, use, heightMeters, levels: levelValue === null ? null : Math.round(levelValue),
+    ...(church ? {church:true} : {}),
     ...(minHeightMeters ? {minHeightMeters} : {}),
     ...(venue && use === venueUse ? {venue} : {}),
     ...(groundFloorUse === undefined ? {} : {groundFloorUse}),
@@ -166,6 +173,7 @@ export function normalizeBuildingProperties(properties = {}) {
     ...(roofMaterial === undefined ? {} : {roofMaterial}),
     ...(roofHint === undefined ? {} : {roofHint}),
     ...(roofHeightMeters === null ? {} : {roofHeightMeters}),
+    ...(roofPitchDegrees === null ? {} : {roofPitchDegrees}),
     ...(['along','across'].includes(roofOrientation) ? {roofOrientation} : {}),
     ...(roofDirectionDegrees === undefined ? {} : {roofDirectionDegrees}),
     ...(properties.height_reference === 'eave' ? {heightReference:'eave'} : {}),

@@ -88,7 +88,17 @@ Le levé IGN autour de la boulangerie de Semoy regroupe environ 879 m² dans un 
 
 Les catalogues de Semoy et Combleux conservent les hauteurs classées bâtiment sur les contours pour lesquels l’ajustement initial n’a pas trouvé de toit simple. Une seule grille de relevé peut renseigner plusieurs emprises lorsque le recouvrement est suffisant et que le rattachement est clair. Les échantillons guident le choix entre toit plat, monopente, deux pans et croupe. Les variantes sont ajustées aux directions des murs extérieurs, avec une influence limitée pour les points isolés et une préférence tenant compte de l’usage du bâtiment. La forme, la hauteur et l’orientation explicitement renseignées gardent la priorité. [Attributs de toiture OpenStreetMap](https://wiki.openstreetmap.org/wiki/Key:roof:shape)
 
-Les deux distances de rendu reçoivent la forme, l’orientation et la hauteur retenues. Les mêmes plans sont découpés sur le contour réel, y compris les cours. Les échantillons restent dans le catalogue régional et leur taille est comptée dans le budget des tuiles. Les paquets de bâtiments transmettent uniquement les paramètres nécessaires au rendu. Les toits-terrasses, mansardes et pavillons déjà pris en charge ont leurs propres formes. Les demi-croupes, doubles pentes brisées, sheds répétés, noues de volumes croisés et formes courbes demandent des règles dédiées de sélection et de raccord.
+Les deux distances de rendu reçoivent la forme, l’orientation et la hauteur retenues. Les mêmes plans sont découpés sur le contour réel, y compris les cours. Les échantillons restent dans le catalogue régional et leur taille est comptée dans le budget des tuiles. Les paquets de bâtiments transmettent les paramètres nécessaires au rendu.
+
+## Orientation des toits et volumes distincts
+
+1. La forme, l’orientation, la pente et les hauteurs documentées guident la reconstruction. Une hauteur de toiture explicite prime sur la montée calculée à partir d’un angle.
+2. Si le LiDAR est disponible, le générateur compare les hauteurs aux formes compatibles avec les axes des murs. Il recherche des volumes distincts lorsqu’il dispose d’un contour et d’indices altimétriques suffisants. Le type du bâtiment détermine quelles formes essayer.
+3. En l’absence de levé exploitable, une emprise compacte fournit ses axes. Les entrepôts et ateliers bas explicitement identifiés peuvent recevoir une monopente peu profonde. Le type de construction et les pratiques régionales guident l’estimation. La proximité d’une route aide à placer les entrées.
+
+À Semoy, la carte identifie l’église et le relevé classé bâtiment permet de suivre le faîtage de la nef et de repérer une concentration de hauteurs de 14,6 à 22,4 m dans la grille. Le générateur ajuste la nef sur l’axe des longs murs, puis inscrit un clocher dans l’emprise à proximité de cette concentration. La flèche est une approximation géométrique fondée sur le relevé. Le voisinage compte encore des emprises agrégées dont la toiture et les façades sont estimées. [Description du LiDAR HD de l’IGN](https://geoservices.ign.fr/sites/default/files/2025-03/DC_LiDAR_HD_1-0.pdf)
+
+Le moteur prend en charge les demi-croupes, les toits à pente brisée ou dissymétrique, les toits papillon, les sheds à redents et les toits en berceau lorsque la forme est renseignée. Les sheds ferment les changements de niveau de part et d’autre des cours. Les raccords de noues entre plusieurs ailes restent à couvrir.
 
 ## Ailes basses et retraits d’étage
 

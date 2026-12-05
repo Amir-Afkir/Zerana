@@ -60,7 +60,7 @@ export function planEntryCover({building,use,character,head,ceiling,setback,marg
   const room=ceiling-head;
   if(room<.245||margin<.10)return null;
   const porch=character==='house'&&building.typology!=='terraced'&&setback>=1.14&&room>=.33&&margin>=.13&&
-    ['gable','hip','mansard','shed'].includes(building.roofStyle);
+    ['gable','hip','half-hip','mansard','shed','gambrel','saltbox'].includes(building.roofStyle);
   const canopy=character==='public'&&['healthcare','transport','recreation'].includes(building.use)||
     character==='street'&&['office','lobby','retail'].includes(use);
   const depth=porch ? 1.04 : Math.min(.82,setback);

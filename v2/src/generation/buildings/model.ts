@@ -20,7 +20,9 @@ export const storefrontLocales = ['symbol','fr','en','es','ar','ja','pt'] as con
 export type StorefrontLocale = typeof storefrontLocales[number];
 export type BuildingWallMaterial = 'stone' | 'plaster' | 'brick' | 'concrete' | 'wood' | 'metal' | 'glass';
 export type BuildingRoofMaterial = 'tile' | 'slate' | 'metal' | 'concrete' | 'gravel';
-export type RoofStyle = 'gable' | 'hip' | 'flat' | 'terrace' | 'shed' | 'pyramid' | 'mansard';
+export const profiledRoofStyles = ['shed','half-hip','gambrel','saltbox','butterfly','sawtooth','barrel'] as const;
+export const roofStyles = ['gable','hip','flat','terrace','pyramid','mansard',...profiledRoofStyles] as const;
+export type RoofStyle = typeof roofStyles[number];
 export type RoofOrientation = 'along' | 'across';
 
 export const BUILDING_VERSION = 'procedural-buildings-v1';
@@ -80,6 +82,15 @@ export interface BuildingStoreyStep {
   readonly height: number;
 }
 
+export interface BuildingRoofTower {
+  /** Position in the same normalized roof frame as the nave. */
+  readonly center: BuildingPoint;
+  readonly width: number;
+  /** Heights above the rendered ground-floor datum. */
+  readonly eave: number;
+  readonly peak: number;
+}
+
 export interface MappedEntrancePoint {
   readonly id: string;
   readonly kind: 'main' | 'yes' | 'home';
@@ -116,8 +127,10 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly levels: number | null;
   readonly roofHint?: RoofStyle;
   readonly roofHeightMeters?: number;
+  readonly roofPitchDegrees?: number;
   readonly roofSurveyed?: true;
   readonly surveyedRoofHeights?: SurveyRoofHeightGrid;
+  readonly church?: true;
   readonly entryEdge?: number;
   readonly mappedEntrances?: readonly MappedEntrancePoint[];
 }
@@ -142,6 +155,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly roofStyle: RoofStyle;
   readonly roofFitted?: true;
   readonly storeyStep?: BuildingStoreyStep;
+  readonly roofTower?: BuildingRoofTower;
   readonly roofAuthority?: 'tagged' | 'estimated' | 'surveyed' | 'simplified';
   readonly wallColor: number;
   readonly roofColor: number;
@@ -188,7 +202,7 @@ export function buildingBytes(b: GeneratedBuilding): number {
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
     (b.garageAccess ? 32 : 0) + (b.secondaryEntrance ? 64 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
-    + (b.roofFitted ? 16 : 0) + (b.storeyStep ? 96 : 0) + (b.publicExit?64:0) + (b.publicCrossing?8:0)
+    + (b.roofFitted ? 16 : 0) + (b.storeyStep ? 96 : 0) + (b.roofTower ? 96 : 0) + (b.publicExit?64:0) + (b.publicCrossing?8:0)
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -209,6 +223,17 @@ function validStoreyStep(b: GeneratedBuilding): boolean {
     Number.isFinite(step.height) && step.height>=2.55 && step.height<=b.height-2.15+1e-8 &&
     [step.start,step.end].every(station=>Array.isArray(station)&&station.length===2&&Number.isInteger(station[0])&&
       station[0]>=0&&station[0]<b.outer.length&&station[1]>0&&station[1]<1) && step.start[0]!==step.end[0];
+}
+
+function validRoofTower(b:GeneratedBuilding):boolean {
+  const tower=b.roofTower;
+  if(tower===undefined)return true;
+  return !!tower && b.roofFitted===true && b.roofStyle==='gable' && b.roofAuthority==='surveyed' &&
+    b.typology==='place-of-worship' && b.roofDirectionDegrees!==undefined && !b.storeyStep &&
+    Array.isArray(tower.center) && tower.center.length===2 && tower.center.every(p=>Number.isFinite(p)&&p>0&&p<1) &&
+    Number.isFinite(tower.width) && tower.width>=3 && tower.width<=10 &&
+    Number.isFinite(tower.eave) && tower.eave>=b.height && Number.isFinite(tower.peak) &&
+    tower.peak>=tower.eave+2 && tower.peak<=BUILDING_LIMITS.maxBuildingHeightMeters;
 }
 export function buildingPacketBytes(packet: BuildingPacket): number {
   return packet.buildings.reduce((bytes, b) => bytes + buildingBytes(b), BUILDING_PACKET_HEADER_BYTES);
@@ -282,7 +307,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       !['residential','commercial','industrial','civic'].includes(b.kind)||
       !buildingProfiles.includes(b.profile)||
       (b.neighborhood!==undefined&&!buildingNeighborhoods.includes(b.neighborhood))||
-      !['gable','hip','flat','terrace','shed','pyramid','mansard'].includes(b.roofStyle)||!validStoreyStep(b)||
+      !roofStyles.includes(b.roofStyle)||!validStoreyStep(b)||!validRoofTower(b)||
       (b.roofFitted!==undefined&&(b.roofFitted!==true||b.minHeightMeters!==undefined))||
       !['mapped','levels','estimated'].includes(b.heightAuthority)||
       (b.roofAuthority!==undefined&&!['tagged','estimated','surveyed','simplified'].includes(b.roofAuthority))||

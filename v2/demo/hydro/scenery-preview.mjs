@@ -13,7 +13,7 @@ import { mappedPedestrianPlazas } from '../../src/generation/environment/street-
 import { surveyedStoneBankCover } from '../regional/assembly.mjs';
 import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, pedestrianAreaQuery, pedestrianFrontageScore,
   plazaFrontageBuilding, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
-import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise, neighborhoodBaySpacing } from '../../src/generation/buildings/model.ts';
+import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise, neighborhoodBaySpacing, profiledRoofStyles } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
@@ -382,10 +382,13 @@ function waterLayer(frame, profile, cover) {
 function roofFaces(builder, frame, rings, ground, top, style, owner, roofReserve=0) {
   const roofColor = colorsOf(style.roofColor);
   const survey=fittedRoofFaces({...style,outer:ground[0],holes:ground.slice(1)},top);
-  if(survey&&(!style.roofFitted||builder.room(roofReserve+[...survey.surface,...survey.walls].reduce((vertices,face)=>vertices+face.length,0)))){
+  if(survey&&builder.room(roofReserve+[...survey.surface,...survey.walls,...survey.clerestories,...survey.towerOpenings]
+    .reduce((vertices,face)=>vertices+face.length,0))){
     for(const panel of survey.surface)builder.face(panel,panel.map(()=>owner),roofColor,true);
     const wall=colorsOf(style.wallColor);
     for(const face of survey.walls)builder.face(face,face.map(()=>owner),wall);
+    for(const face of survey.clerestories)builder.face(face,face.map(()=>owner),colorsOf(0x475d6a));
+    for(const face of survey.towerOpenings)builder.face(face,face.map(()=>owner),colorsOf(0x221f1c));
     return;
   }
   const roof = style.roofHeight > .1 && pitchedRoofFrame(ground[0],style.roofOrientation,style.roofDirectionDegrees);
@@ -423,7 +426,7 @@ function roofFaces(builder, frame, rings, ground, top, style, owner, roofReserve
     return;
   }
   const { indices } = triangulate(rings);
-  const flat = ground.flat().map(p => [p[0],top+(style.roofFitted?0:style.roofHeight),p[2]]);
+  const flat = ground.flat().map(p => [p[0],top+(style.roofFitted||survey?0:style.roofHeight),p[2]]);
   for (let i = 0; i < indices.length; i += 3) {
     const face = indices.slice(i,i+3);
     builder.face(face.map(i=>flat[i]),[owner,owner,owner],roofColor,true);
@@ -496,7 +499,7 @@ function streetFacade(a,b,winding,roads,frame,plazas) {
 function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null, plazas) {
   const withFacades=district||!!streets||!!plazas||footprints.some(footprint=>
     (footprint.heightMeters??(footprint.levels??0)*3.3+.5)>=HIGH_RISE_MIN_HEIGHT_METERS);
-  const buildings = layerBuilder('buildings',withFacades), seen = new Set(), measuredRoofs=[];
+  const buildings = layerBuilder('buildings',withFacades), seen = new Set(), deferredRoofs=[];
   const gradeFor=buildingGradeSampler(frame.gradeAt);
   let elevatedBuildings=0, roofReserve=0;
   const ordered = [...footprints].sort((a,b) => (b.heightMeters??0) - (a.heightMeters??0) || a.id.localeCompare(b.id));
@@ -573,11 +576,11 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       roofFaces(buildings,frame,lowerRings,[stepped.lower.ring],lowerTop,{roofColor:0x75716a,roofHeight:0,roofStyle:'flat'},owner);
       const base=3*(upper.length-2);
       roofReserve+=base;
-      measuredRoofs.push({rings:upperRings,ground:[upper],top,style,owner,base});
-    }else if(style.roofFitted){
+      deferredRoofs.push({rings:upperRings,ground:[upper],top,style,owner,base});
+    }else if(style.roofFitted||profiledRoofStyles.includes(style.roofStyle)){
       const base=3*(pointCount+2*footprint.holes.length-2);
       roofReserve+=base;
-      measuredRoofs.push({rings,ground,top,style,owner,base});
+      deferredRoofs.push({rings,ground,top,style,owner,base});
     }else roofFaces(buildings,frame,rings,ground,top,style,owner);
     if (soffit) {
       const underside=wallColor.map(channel=>channel*.62);
@@ -592,7 +595,7 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     }
     seen.add(footprint.id);
   }
-  for(const {rings,ground,top,style,owner,base} of measuredRoofs){
+  for(const {rings,ground,top,style,owner,base} of deferredRoofs){
     roofReserve-=base;
     roofFaces(buildings,frame,rings,ground,top,style,owner,roofReserve);
   }
