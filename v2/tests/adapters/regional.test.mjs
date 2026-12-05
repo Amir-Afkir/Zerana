@@ -121,8 +121,11 @@ test('the Place d’Arc busway keeps a continuous lower road below the pedestria
     return geodeticRadians(longitudeRad,latitudeRad,meters(height));
   };
   const sampler=new TerrainSampler({...syntheticElevation('flat'),
-    // The survey can interpolate the upper slab through the covered road.
-    heightAt:()=>meters(5.2),
+    heightAt:({longitudeRad})=>{
+      const lon=longitudeRad*180/Math.PI;
+      // A low survey surface crosses the western portal below the concrete roof.
+      return meters(lon>=1.90497&&lon<=1.905155?-1.72:5.2);
+    },
   });
   const graph=buildRoadGraph([]),cells=new Map();
   for(const station of profile.stations.slice(1,-1)){
@@ -147,6 +150,11 @@ test('the Place d’Arc busway keeps a continuous lower road below the pedestria
     const surface=physics.raycast(origin,[0,-1,0],3);
     assert.ok(surface&&Math.abs(surface.distance-1.6)<.12,`road is continuous at ${station.distanceMeters.toFixed(1)} m`);
   }
+  const intruding=profile.stations.find(s=>s.u>regionalMercator([1.905035,47.906735])[0]);
+  const inside=ecefToThreeLocal(geodeticToEcef(at(intruding,intruding.heightMeters+.85)),frame);
+  const ceilingAboveIntrusion=physics.raycast(inside,[0,1,0],4);
+  assert.ok(ceilingAboveIntrusion&&ceilingAboveIntrusion.normal[1]<-.96&&ceilingAboveIntrusion.distance>2.7,
+    'the excavated vault has no soil overhead below the concrete');
   const covered=profile.stations.find(station=>station.distanceMeters>=94);
   const upper=ecefToThreeLocal(geodeticToEcef(at(covered,6)),frame);
   const surface=physics.raycast(upper,[0,-1,0],4);

@@ -371,6 +371,7 @@ export function placeArcDrapedRoads(graph){
 }
 
 const busUnderpassRoute=heightStations(survey.lower.roadUnderpass);
+const {at:busUnderpassGrade}=elevationProfile(busUnderpassRoute,coveredRoadAxis);
 
 function portalSpan(segments,axis){
   // Intersect each surveyed lane with the shared portal plane, including skewed junctions.
@@ -426,11 +427,22 @@ function compileUnderpassCeiling(mesh){
     mesh.quad([underside(start,left),underside(end,left),underside(end,right),underside(start,right)],
       ceiling,true,false,false);
   }
-  mesh.plane([rectangle(start,end,half*2)],roofTop,concrete);
+  const roofOutline=[rectangle(start,end,half*2)];
+  mesh.plane(roofOutline,roofTop,concrete);
+  // Match the open ramp cut at each portal. The collar prevents a remnant of terrain
+  // from spanning the join, while the altitude limit keeps the original ground above the crown.
+  const overlap=1.55/axis.distance;
+  const floor=p=>busUnderpassGrade(p)-.085;
+  for(const [a,b] of [[-overlap,0],[0,1],[1,1+overlap]])
+    mesh.plane([rectangle(axis.at(a),axis.at(b),half*2)],floor,null,false,true,underpassRoofClearance);
   for(const side of [-1,1]){
-    const gutter=(at,width)=>[...offset(at,axis.normal,side*width),coveredRoadHeight(at)-.035];
-    const inner=underpassWidth/2-.11,outer=underpassWallOffset+.02;
-    mesh.quad([gutter(start,inner),gutter(end,inner),gutter(end,outer),gutter(start,outer)],concrete,true,false,true);
+    const gutter=(t,width)=>{
+      const p=axis.at(t);
+      return [...offset(p,axis.normal,side*width),busUnderpassGrade(p)-.052];
+    };
+    const inner=underpassWidth/2-.27,outer=underpassWallOffset+.09;
+    for(const [a,b] of [[-overlap,0],[0,1],[1,1+overlap]])
+      mesh.quad([gutter(a,inner),gutter(b,inner),gutter(b,outer),gutter(a,outer)],concrete,true,false,true);
   }
   for(const at of [start,end]){
     const portalOnStart=at===start;
@@ -542,6 +554,7 @@ function compileLowerStation(mesh){
     walls(mesh,part.map(ring=>ring.slice(0,-1)),115.3,119.88,shell);
   compileBusStation(mesh,lower);
   compileUnderpassCeiling(mesh);
+  compileBusSideFascia(mesh);
   ribbon(mesh,lower.tramAccess,2.38,hallFloor);
   ribbon(mesh,lower.tramFloors,7.36,stone,{cuts:false});
   for(const track of lower.tramTracks){
@@ -751,6 +764,36 @@ export function placeArcRoadAssembly(datum){
   return assembledRoads={datum,profiles:[busway.profile,...roads],walls:busway.walls};
 }
 
+function compileBusSideFascia(mesh){
+  // The upper Alexandre-Martin ramp exposes its underside to the bus trench at this split.
+  const {profiles}=placeArcSection();
+  const start=point([1.90445,47.90664]),end=point([1.90487,47.90662]),axis=line(start,end);
+  const lanes=['albert-westbound','alexandre-eastbound'].map(name=>{
+    const profile=profiles.find(({key})=>key.endsWith(`/${name}`));
+    return {width:profile.widthMeters,stations:profile.stations.map(({u,v,heightMeters:height})=>({at:local([u,v]),height}))};
+  });
+  const section=gradeSeparatedSection(axis,lanes,{clearance:0});
+  const edge=along=>{
+    const [below,above]=section.at(along),center=axis.at(along/axis.distance);
+    const fromBus=offset(center,axis.normal,above.across-above.half+.06);
+    const clear=above.across-above.half-below.across-below.half;
+    const drains=[-1,1].map(side=>[-.12,.65].map(extra=>[
+      ...offset(center,axis.normal,below.across+side*(below.half+extra)),below.height-.036,
+    ]));
+    return {fromBus,top:above.height+.018,bottom:Math.min(below.height-.38,above.height-.17),clear,drains};
+  };
+  for(let i=1;i<section.covered.length;i++){
+    const a=edge(section.covered[i-1]),b=edge(section.covered[i]);
+    if(Math.min(a.clear,b.clear)<.32)continue;
+    const panel=[[...b.fromBus,b.bottom],[...a.fromBus,a.bottom],[...a.fromBus,a.top],[...b.fromBus,b.top]];
+    mesh.quad(panel,concrete,true);
+    for(let side=0;side<2;side++){
+      const [inA,outA]=a.drains[side],[inB,outB]=b.drains[side];
+      mesh.quad([inA,outA,outB,inB],concrete,true,false,true);
+    }
+  }
+}
+
 function compileSite(){
   const mesh=faces();
   const floor=survey.galleryFloor;
@@ -931,6 +974,19 @@ export function preparePlaceArc(terrain,source,datum,section=placeArcCell(terrai
     if(!intersects(bounds,areaBounds([a,b])))continue;
     const crest=p=>Math.max(soffit(p)+.36,source.heightAt(position(p))-datum+.06);
     ramp.panel(a,b,soffit,crest,concrete);
+  }
+  // Finish the northern gutter of the eastern portal where the tram paving
+  // begins above the bus shoulder, independently of the terrain cut.
+  const [approachStart,approachEnd]=[1-.18/coveredRoadAxis.distance,1+4.4/coveredRoadAxis.distance].map(t=>coveredRoadAxis.at(t));
+  if(intersects(bounds,areaBounds(rectangle(approachStart,approachEnd,underpassWallOffset*2+2.4)))){
+    const edge=(p,across)=>offset(p,coveredRoadAxis.normal,-across);
+    const inner=underpassWallOffset-.18,outer=underpassWallOffset+1.15;
+    const grade=p=>busUnderpassGrade(p);
+    const bottom=p=>grade(p)-.42;
+    const top=p=>Math.max(grade(p)+.1,Math.min(grade(p)+.79,source.heightAt(position(p))-datum+.03));
+    const a=edge(approachStart,inner),b=edge(approachEnd,inner),c=edge(approachEnd,outer),d=edge(approachStart,outer);
+    ramp.panel(a,b,bottom,top,concrete);
+    ramp.quad([a,b,c,d].map(p=>[...p,top(p)]),concrete,true,false,true);
   }
   const clipTo=(vertices,[west,north,east,south])=>clip(clip(clip(clip(vertices,0,west,1),0,east,-1),1,north,1),1,south,-1);
   const collar=[x-.22,z-.22,e+.22,s+.22];

@@ -9,7 +9,7 @@ import type { LocalFrameTransform } from '../geo/floating-origin.js';
 import { vector } from '../geo/linear.js';
 import type { Vec3 } from '../geo/linear.js';
 import { add, sub, scale, dot, cross, length, unit, bounds, contactSegmentTriangle, prepareContactSegment,
-  prepareContactTriangle, rayTriangle, TriangleIndex } from './geometry.js';
+  prepareContactTriangle, TriangleIndex } from './geometry.js';
 import type { Box, Triangle } from './geometry.js';
 
 export const COLLISION = Object.freeze({skinMeters:.015, toleranceMeters:1e-6, maxSweepIterations:32,
@@ -310,12 +310,12 @@ export class TerrainPhysics implements PhysicsWorld {
     let nearest=maxDistance,normal: Vec3|null=null;
     for(const c of colliders){
       const from=transformPoint(origin,c.toCell),dir=transformDirection(direction,c.toCell);
-      const box=bounds([from,add(from,scale(dir,maxDistance))],RAY_EDGE_TOLERANCE_METERS);
-      for(const t of [...c.index.query(box),...(c.walkable?.query(box)??[]),...(this.buildingPortals.get(c.packet)?.floors?.query(box)??[])]){
-        const distance=rayTriangle(from,dir,t,RAY_EDGE_TOLERANCE_METERS);
-        if(distance!==null && distance<=nearest){
-          nearest=distance;normal=transformDirection(unit(cross(sub(t.b,t.a),sub(t.c,t.a))),c.fromCell);
-        }
+      for(const index of [c.index,c.walkable,this.buildingPortals.get(c.packet)?.floors]){
+        const hit=index?.raycast(from,dir,nearest,RAY_EDGE_TOLERANCE_METERS);
+        if(!hit)continue;
+        const {a,b,c:third}=hit.triangle;
+        nearest=hit.distance;
+        normal=transformDirection(unit(cross(sub(b,a),sub(third,a))),c.fromCell);
       }
     }
     return normal?{distance:nearest,normal}:null;

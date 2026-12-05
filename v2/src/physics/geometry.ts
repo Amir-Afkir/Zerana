@@ -73,25 +73,37 @@ function segmentPairDifference(segment: ReturnType<typeof prepareContactSegment>
 /** Double-sided Möller–Trumbore; t is in metres for a unit ray direction. */
 export function rayTriangle(origin: Vec3,direction: Vec3,t: Triangle, edgeToleranceMeters=0): number | null {
   const e1=sub(t.b,t.a),e2=sub(t.c,t.a);
-  return rayTriangleWithEdges(origin,direction,t,e1,e2,1e-12*length(e1)*length(e2),edgeToleranceMeters);
+  return rayTriangleWithEdges(origin,direction,t,e1,e2,undefined,edgeToleranceMeters);
 }
 function rayTriangleWithEdges(origin: Vec3,direction: Vec3,t: Triangle,e1: Vec3,e2: Vec3,
-  parallelTolerance: number,edgeToleranceMeters: number): number | null {
-  const h=cross(direction,e2),det=dot(e1,h);
-  if(Math.abs(det)<parallelTolerance) return null;
-  const s=sub(origin,t.a),u=dot(s,h)/det;
-  const padded=edgeToleranceMeters!==0;
-  const area=padded ? length(cross(e1,e2)) : 1;
-  const uTolerance=padded ? 1e-12+edgeToleranceMeters*length(e2)/area : 1e-12;
-  if(u < -uTolerance) return null;
-  const q=cross(s,e1),v=dot(direction,q)/det;
-  const vTolerance=padded ? 1e-12+edgeToleranceMeters*length(e1)/area : 1e-12;
-  if(v < -vTolerance) return null;
-  const wTolerance=padded ? 1e-12+edgeToleranceMeters*length(sub(t.c,t.b))/area : 1e-12;
-  if(1-u-v < -wTolerance) return null;
-  const distance=dot(e2,q)/det;
+  parallelTolerance: number|undefined,edgeToleranceMeters: number): number | null {
+  return rayFace(origin,direction,t.a[0],t.a[1],t.a[2],e1[0],e1[1],e1[2],e2[0],e2[1],e2[2],parallelTolerance,edgeToleranceMeters);
+}
+function rayFace(origin: Vec3,direction: Vec3,x: number,y: number,z: number,
+  ax: number,ay: number,az: number,bx: number,by: number,bz: number,
+  parallelTolerance: number|undefined,edgeToleranceMeters: number): number|null {
+  const [dx,dy,dz]=direction;
+  const hx=dy*bz-dz*by,hy=dz*bx-dx*bz,hz=dx*by-dy*bx;
+  const det=ax*hx+ay*hy+az*hz;
+  const ab=ax*ax+ay*ay+az*az,ac=bx*bx+by*by+bz*bz;
+  if(Math.abs(det)<(parallelTolerance??1e-12*Math.sqrt(ab*ac))) return null;
+  const sx=origin[0]-x,sy=origin[1]-y,sz=origin[2]-z;
+  const u=(sx*hx+sy*hy+sz*hz)/det;
+  if(u < -1e-12 && edgeToleranceMeters===0) return null;
+  const qx=sy*az-sz*ay,qy=sz*ax-sx*az,qz=sx*ay-sy*ax;
+  const v=(dx*qx+dy*qy+dz*qz)/det,w=1-u-v;
+  if(u < -1e-12 || v < -1e-12 || w < -1e-12){
+    if(edgeToleranceMeters===0) return null;
+    // Exact interior hits never need the metric padding around a triangle edge.
+    const area=Math.hypot(ay*bz-az*by,az*bx-ax*bz,ax*by-ay*bx);
+    if(u < -1e-12 && u < -(1e-12+edgeToleranceMeters*Math.sqrt(ac)/area)) return null;
+    if(v < -1e-12 && v < -(1e-12+edgeToleranceMeters*Math.sqrt(ab)/area)) return null;
+    if(w < -1e-12 && w < -(1e-12+edgeToleranceMeters*Math.hypot(bx-ax,by-ay,bz-az)/area)) return null;
+  }
+  const distance=(bx*qx+by*qy+bz*qz)/det;
   return distance>=-1e-9 ? Math.max(0,distance) : null;
 }
+
 /** Closest segment/triangle pair, including a segment crossing the triangle face. */
 export function segmentTriangle(p: Vec3,q: Vec3,t: Triangle): {distance: number; normal: Vec3} {
   return contactSegmentTriangle(prepareContactSegment(p,q),prepareContactTriangle(t));
@@ -134,7 +146,7 @@ export function contactSegmentTriangle(segment: ReturnType<typeof prepareContact
 }
 
 interface IndexedTriangle extends Triangle { readonly sourceIndex: number; }
-interface Leaf { readonly box: Box; readonly triangles: readonly IndexedTriangle[]; }
+interface Leaf { readonly box: Box; readonly triangles: readonly IndexedTriangle[]; readonly first: number; }
 interface Branch { readonly box: Box; readonly left: Node; readonly right: Node; }
 type Node=Leaf|Branch;
 type TriangleElements=Uint16Array|Uint32Array;
@@ -177,6 +189,7 @@ export class TriangleIndex {
       unit(cross(sub(t.b,t.a),sub(t.c,t.a)));triangles.push(t);
     }
     this.triangleCount=triangles.length;
+    let order=0;
     const build=(items: IndexedTriangle[]): Node=>{
       // Avoid spreading a potentially large array into Math.min/max.
       const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
@@ -184,7 +197,10 @@ export class TriangleIndex {
         min[i]=Math.min(min[i]!,p[i]!);max[i]=Math.max(max[i]!,p[i]!);
       }
       const box={min:min as unknown as Vec3,max:max as unknown as Vec3};
-      if(items.length<=8) return {box,triangles:items};
+      if(items.length<=8){
+        const first=order;order+=items.length;
+        return {box,triangles:items,first};
+      }
       let axis=0;for(let i=1;i<3;i++) if(max[i]!-min[i]!>max[axis]!-min[axis]!) axis=i;
       items.sort((a,b)=>(a.a[axis]!+a.b[axis]!+a.c[axis]!)-(b.a[axis]!+b.b[axis]!+b.c[axis]!));
       const middle=Math.floor(items.length/2);
@@ -277,6 +293,64 @@ export class TriangleIndex {
   }
   intersectsBox(box: Box): boolean {
     return this.prepared ? overlapsPacked(box,this.prepared.boxes,0) : !!this.root && overlaps(box,this.root.box);
+  }
+  /** Ray traversal visits the near end first and tightens the search box after every closer hit. */
+  raycast(origin: Vec3, direction: Vec3, maxDistance: number, edgeToleranceMeters = 0):
+    {distance: number; triangle: Triangle} | null {
+    // Order nodes along the ray's dominant axis. The other coordinates are
+    // rejected by the bounds of the ray segment, including the edge tolerance.
+    let axis=0;
+    if(Math.abs(direction[1])>Math.abs(direction[axis]!))axis=1;
+    if(Math.abs(direction[2])>Math.abs(direction[axis]!))axis=2;
+    const sign=direction[axis]!>0?1:-1;
+    const extreme=sign>0?0:3;
+    const padding=edgeToleranceMeters+1e-9;
+    let box=bounds([origin,add(origin,scale(direction,maxDistance))],padding);
+    let nearest=maxDistance, hit: Triangle|null=null, lastOrder=-1;
+    const accept=(distance: number,order: number): void=>{
+      if(distance<nearest)box=bounds([origin,add(origin,scale(direction,distance))],padding);
+      nearest=distance;lastOrder=order;
+    };
+    if(this.prepared){
+      const {boxes,links,sourceIds,positions,indices}=this.prepared,stack=[0];
+      while(stack.length){
+        const id=stack.pop()!;
+        if(!overlapsPacked(box,boxes,id*6))continue;
+        const o=id*4,left=links[o]!,right=links[o+1]!;
+        if(left===-1){
+          for(let t=links[o+2]!,end=t+links[o+3]!;t<end;t++){
+            const offset=sourceIds[t]!*3;
+            const a=indices[offset]!*3,b=indices[offset+1]!*3,c=indices[offset+2]!*3;
+            const x=positions[a]!,y=positions[a+1]!,z=positions[a+2]!;
+            const distance=rayFace(origin,direction,x,y,z,
+              positions[b]!-x,positions[b+1]!-y,positions[b+2]!-z,
+              positions[c]!-x,positions[c+1]!-y,positions[c+2]!-z,undefined,edgeToleranceMeters);
+            if(distance!==null&&(distance<nearest||distance===nearest&&t>lastOrder))accept(distance,t);
+          }
+        }else if(sign*(boxes[left*6+extreme+axis]!-boxes[right*6+extreme+axis]!)<=0)stack.push(right,left);
+        else stack.push(left,right);
+      }
+      if(lastOrder>=0)hit=readTriangle(positions,indices,sourceIds[lastOrder]!*3);
+    }else{
+      const visit=(node: Node): void=>{
+        if(!overlaps(box,node.box))return;
+        if('triangles' in node){
+          for(let i=0;i<node.triangles.length;i++){
+            const triangle=node.triangles[i]!,order=node.first+i;
+            const distance=rayTriangle(origin,direction,triangle,edgeToleranceMeters);
+            if(distance!==null&&(distance<nearest||distance===nearest&&order>lastOrder)){
+              accept(distance,order);hit=triangle;
+            }
+          }
+        }else{
+          const near=sign>0?'min':'max';
+          if(sign*(node.left.box[near][axis]!-node.right.box[near][axis]!)<=0){visit(node.left);visit(node.right);}
+          else {visit(node.right);visit(node.left);}
+        }
+      };
+      visit(this.root!);
+    }
+    return hit?{distance:nearest,triangle:hit}:null;
   }
   query(box: Box): readonly Triangle[]{
     if (this.prepared) {

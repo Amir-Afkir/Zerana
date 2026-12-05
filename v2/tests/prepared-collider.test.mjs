@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { colliderArrays, TriangleIndex } from '../dist/physics/geometry.js';
+import { add, bounds, colliderArrays, rayTriangle, scale, TriangleIndex, unit } from '../dist/physics/geometry.js';
 import { TerrainPhysics } from '../dist/physics/terrain-physics.js';
 import { RecyclingIndex } from '../dist/streaming/recycling.js';
 import { CellScheduler } from '../dist/streaming/scheduler.js';
@@ -68,6 +68,36 @@ test('validation yields at bounded batches and retains Float32 source coordinate
   const {index,yields}=adopt(snapshot,p);assert(yields>=16);assert.equal(index.triangleCount,2048);
   const before=clean(index.query({min:[-1e5,-1e5,-1e5],max:[1e5,1e5,1e5]}));
   p.positions.fill(0);assert.deepEqual(clean(index.query({min:[-1e5,-1e5,-1e5],max:[1e5,1e5,1e5]})),before);
+});
+test('built and transferred colliders find the same nearest ray hit through stacked geometry',()=>{
+  const positions=[],indices=[];
+  for(const height of [-12,0,3.8,6])for(let x=-5;x<5;x++)for(let z=-5;z<5;z++){
+    const n=positions.length/3;
+    positions.push(x,height,z,x+1,height,z,x,height,z+1,x+1,height,z+1);
+    indices.push(n,n+2,n+1,n+1,n+2,n+3);
+  }
+  const buffers={positions:Float32Array.from(positions),indices:Uint16Array.from(indices)};
+  const built=new TriangleIndex(buffers.positions,buffers.indices);
+  const transferred=adopt(built.snapshot(),buffers).index;
+  const edgeTolerance=.00002;
+  for(const [origin,raw,maximum] of [
+    [[0,12,0],[0,-1,0],32],[[.99,2.4,.01],[.018,-1,-.027],32],
+    [[-4,-1,4],[.012,1,-.045],20],[[5.00001,2,0],[0,-1,0],2],
+    [[-8,3,7],[1,-.2,-1],16],[[.5,0,.5],[0,-1,0],0],[[0,2,6],[0,-1,0],32],
+  ]){
+    const direction=unit(raw);
+    const area=bounds([origin,add(origin,scale(direction,maximum))],edgeTolerance);
+    let distance=maximum,triangle=null;
+    for(const face of built.query(area)){
+      const hit=rayTriangle(origin,direction,face,edgeTolerance);
+      if(hit!==null&&hit<=distance){distance=hit;triangle=face;}
+    }
+    const expected=triangle?{distance,triangle:clean([triangle])[0]}:null;
+    for(const index of [built,transferred]){
+      const hit=index.raycast(origin,direction,maximum,edgeTolerance);
+      assert.deepEqual(hit?{distance:hit.distance,triangle:clean([hit.triangle])[0]}:null,expected);
+    }
+  }
 });
 test('streaming adopts a validated collider without a main-thread BVH build',()=>{
   const a=packet(),b=buildTerrainCell(scheme.getNeighbors(a.id)[0],new TerrainSampler(syntheticElevation('flat')),16);
