@@ -6,7 +6,7 @@ import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
 import { buildRoadSurface,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
-import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, placeArcRoadObservations, placeArcUnderpass, preparePlaceArc } from '../regional/place-arc.mjs';
+import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, placeArcDrapedRoads, placeArcRoadAssembly, placeArcRoadObservations, preparePlaceArc } from '../regional/place-arc.mjs';
 import { buildRealEngineeringRegion, engineeringRegionAt, REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
@@ -78,7 +78,7 @@ function regionAddress(id,includeBuildings,engineering){
   const address=hydroSourceRegion(id);
   return {...address,cacheKey:`${address.key}:${Number(includeBuildings)}:${Number(engineering)}`};
 }
-const BRIDGE_VERSION='procedural-bridges-v13';
+const BRIDGE_VERSION='procedural-bridges-v14';
 const SHORE_RECONSTRUCTION_VERSION='surveyed-bank-shoulders-v2';
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(v=>v.toString(16).padStart(2,'0')).join('');
 const readset = rows => {
@@ -274,7 +274,9 @@ export class HydroSource {
     const eligibleBridges=baseBytes+bridgeBytes<=WATER_LIMITS.regionBytes?bridgeCandidates:[];
     const {profiles:bridgeProfiles,attributions:bridgeAttributions}=await resolveRegionalBridgeStyles(eligibleBridges,this.regional,signal);
     const rampEdges=new Set(bridgeProfiles.flatMap(bridge=>bridge.rampSourceKeys||[]));
-    const drapedGraph=rampEdges.size?{...graph,edges:graph.edges.filter(edge=>!rampEdges.has(edge.key))}:graph;
+    const surfaceGraph=rampEdges.size?{...graph,edges:graph.edges.filter(edge=>!rampEdges.has(edge.key))}:graph;
+    const arcDatum=includeBuildings?placeArcDatum(raw.source,regionId):undefined;
+    const drapedGraph=arcDatum===undefined?surfaceGraph:placeArcDrapedRoads(surfaceGraph);
     const bridgeEstimate=baseBytes+(bridgeProfiles.length?bridgeBytes:0);
     const wallCandidates=[...planRetainingWalls(bridgeProfiles,graphContext,source,roadCut?.shoulders),
       ...loireQuaysInCell(quaySource,regionId)];
@@ -312,7 +314,7 @@ export class HydroSource {
     let estimatedBytes=storedBytes+(plazaNeighbours?.bytes??0)+(approachNeighbours?.bytes??0);
     const underpasses=[];
     if(includeBuildings&&WATER_LIMITS.regionBytes-estimatedBytes>=4096){
-      const observed=placeArcDatum(raw.source,regionId)!==undefined?placeArcRoadObservations:undefined;
+      const observed=arcDatum===undefined?undefined:placeArcRoadObservations;
       for(const passage of bridgesForRegion(buildMappedUnderpasses(graphContext,source,profile,regionId,observed),regionId)){
         const bytes=512+passage.key.length*2+passage.stations.length*96;
         if(estimatedBytes+bytes>WATER_LIMITS.regionBytes)continue;
@@ -551,8 +553,8 @@ export class HydroSource {
     const crossings=job.streetDetails||job.visuals ? collectRoadCrossings(r.graph,job.id,r.crossingPoints) : [];
     const arcDatum=job.visuals ? placeArcDatum(r.raw,job.id) : undefined;
     const placeArc=preparePlaceArc(roadTerrain,r.raw,arcDatum);
-    const underpass=placeArcUnderpass(arcDatum);
-    const bridges=prepareBridgeMeshes(roadTerrain,underpass?[...bridgeProfiles,underpass.profile]:bridgeProfiles,
+    const arcRoads=placeArcRoadAssembly(arcDatum);
+    const bridges=prepareBridgeMeshes(roadTerrain,arcRoads?[...bridgeProfiles,...arcRoads.profiles]:bridgeProfiles,
       {cutGround:true,crossings});
     const baseGround=shore?.packet??bed;
     const ground=cutTerrainForRoads(baseGround,[...bridges.terrainContacts,...(placeArc?.contacts??[])],water);
@@ -562,7 +564,7 @@ export class HydroSource {
     if(groundProof&&!groundProof.passed)throw Error('HYDRO_ROAD_CONTACT_CONFLICT');
     const buildRoads=street=>{
       const roads=buildRoadSurface(r.drapedGraph,roadTerrain,shore?.dryPanels,street,bridges.contacts);
-      const walls=underpass?[...r.retainingWalls,...underpass.walls]:r.retainingWalls;
+      const walls=arcRoads?[...r.retainingWalls,...arcRoads.walls]:r.retainingWalls;
       const structured=appendRetainingWalls(bridges.appendTo(roads),roadTerrain,walls);
       return placeArc?.appendTo(structured)??structured;
     };
@@ -581,7 +583,7 @@ export class HydroSource {
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
     const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
       landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[]),
-      ...(placeArc||underpass?[PLACE_ARC_REVISION]:[])]);abort(signal);
+      ...(placeArc||arcRoads?[PLACE_ARC_REVISION]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){

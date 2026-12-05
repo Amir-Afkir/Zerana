@@ -8,7 +8,7 @@ import {RegionalSource} from '../../demo/regional/regional-source.mjs';
 import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembly.mjs';
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {prepareRegionalData} from '../../scripts/regional-data.mjs';
-import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcUnderpass} from '../../demo/regional/place-arc.mjs';
+import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcRoadAssembly, placeArcUnderpass} from '../../demo/regional/place-arc.mjs';
 import placeArc from '../../demo/regional/catalog/orleans-place-arc.json' with {type:'json'};
 import {geodeticDegrees, geodeticRadians} from '../../src/geo/geodetic.ts';
 import {geodeticToEcef} from '../../src/geo/ecef.ts';
@@ -67,11 +67,11 @@ test('Place d’Arc connects the hall, gallery, streets and transit levels acros
     {featureId:String(placeArc.sources.passageWing)},otherAnnex,
   ],elevation,datum),[otherAnnex]);
   const sampler=new TerrainSampler(elevation),graph=buildRoadGraph([]),packets=[],walkable=new Map();
-  const {profile,walls}=placeArcUnderpass(datum);
+  const {profiles,walls}=placeArcRoadAssembly(datum);
   for(let y=min('y');y<=max('y');y++)for(let x=min('x');x<=max('x');x++){
     const id=cellId(level,x,y),terrain=buildTerrainCell(id,sampler,16);
     const location=preparePlaceArc(terrain,elevation,placeArcDatum(elevation,id));
-    const bridge=prepareBridgeMeshes(terrain,[profile],{cutGround:true});
+    const bridge=prepareBridgeMeshes(terrain,profiles,{cutGround:true});
     if(!location&&!bridge.contacts.length){packets.push(terrain);continue;}
     const base=buildRoadSurface(graph,terrain,undefined,undefined,bridge.contacts);
     const structure=appendRetainingWalls(bridge.appendTo(base),terrain,walls);
@@ -150,6 +150,64 @@ test('the Place d’Arc busway keeps a continuous lower road below the pedestria
   const surface=physics.raycast(upper,[0,-1,0],4);
   assert.ok(surface&&surface.distance>2&&surface.distance<3.6,'the deck has its own surface above the road');
   physics.dispose();
+});
+
+test('Place d’Arc surveyed passages keep the junctions and the upper slab distinct',()=>{
+  const datum=-116,level=19,scheme=new MercatorCellScheme();
+  const assembly=placeArcRoadAssembly(datum);
+  const {profiles}=assembly;
+  const road=name=>profiles.find(profile=>profile.key.endsWith(`/${name}`));
+  const [verdun,northbound,albert,southRoad,cycleLink]=['verdun-west','alexandre-westbound',
+    'albert-westbound','albert-eastbound','cycle-albert-link'].map(road);
+  const junction=verdun.stations[0];
+  for(const branch of [northbound,albert]){
+    const end=branch.stations.at(-1);
+    assert.deepEqual([end.u,end.v,end.heightMeters],[junction.u,junction.v,junction.heightMeters]);
+  }
+  const link=cycleLink.stations.at(-1);
+  const landing=southRoad.stations.find(s=>Math.hypot(s.u-link.u,s.v-link.v)<1e-12);
+  assert.ok(landing&&Math.abs(link.heightMeters-landing.heightMeters)<.06);
+  for(const profile of profiles.slice(1))for(let i=1;i<profile.stations.length;i++){
+    const a=profile.stations[i-1],b=profile.stations[i];
+    assert.ok(Math.abs(a.heightMeters-b.heightMeters)<=(b.distanceMeters-a.distanceMeters)*.11201,profile.key);
+    const c=profile.stations[i+1];
+    if(c)assert.ok((b.u-a.u)*(c.u-b.u)+(b.v-a.v)*(c.v-b.v)>0,`overlapping approach in ${profile.key}`);
+  }
+
+  const source={...syntheticElevation('flat'),heightAt:()=>meters(4.5)};
+  const sampler=new TerrainSampler(source),graph=buildRoadGraph([]),cache=new Map();
+  const roadPoint=(at,height)=>{
+    const {longitudeRad,latitudeRad}=unprojectMercator(at);
+    return geodeticRadians(longitudeRad,latitudeRad,meters(height));
+  };
+  const sample=(station,height,direction,distance)=>{
+    const pos=roadPoint(station,height),id=scheme.getCellAt(pos,level),key=`${id.x}/${id.y}`;
+    if(!cache.has(key)){
+      const terrain=buildTerrainCell(id,sampler,32);
+      const roads=prepareBridgeMeshes(terrain,profiles,{cutGround:true});
+      const place=preparePlaceArc(terrain,source,datum);
+      const base=roads.appendTo(buildRoadSurface(graph,terrain,undefined,undefined,roads.contacts));
+      const packed=place?.appendTo(base)??base;
+      const ground=cutTerrainForRoads(terrain,[...roads.terrainContacts,...(place?.contacts??[])]);
+      const walkable=new Map([[ground,new TriangleIndex(packed.positions,packed.walkableIndices)]]);
+      cache.set(key,{ground,physics:new TerrainPhysics([ground],ground.anchor,{walkable})});
+    }
+    const {ground,physics}=cache.get(key);
+    return physics.raycast(ecefToThreeLocal(geodeticToEcef(pos),ground.anchor),direction,distance);
+  };
+  for(const profile of profiles.slice(1)){
+    const mid=profile.stations[Math.floor(profile.stations.length/2)];
+    const floor=sample(mid,mid.heightMeters+1.6,[0,-1,0],4);
+    assert.ok(floor&&Math.abs(floor.distance-1.6)<.12,profile.key);
+  }
+  // The new westbound lanes pass below the same walkable pedestrian structure.
+  for(const profile of [northbound,albert,southRoad]){
+    const [u]=regionalMercator([1.905127,47.9066]);
+    const mid=profile.stations.reduce((first,s)=>Math.abs(first.u-u)<Math.abs(s.u-u)?first:s);
+    const ceiling=sample(mid,mid.heightMeters+1.2,[0,1,0],5.5);
+    assert.ok(ceiling&&ceiling.distance>=1.88&&ceiling.normal[1]<-.96,profile.key);
+  }
+  for(const {physics} of cache.values())physics.dispose();
 });
 
 test('Semoy mapped public surfaces paint the parvis and preserve its smaller green islands', () => {
