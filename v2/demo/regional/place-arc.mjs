@@ -2,11 +2,11 @@ import earcut from 'earcut';
 import polygonClipping from 'polygon-clipping';
 import { geodeticToEcef } from '../../src/geo/ecef.ts';
 import { geodeticRadians } from '../../src/geo/geodetic.ts';
-import { unprojectMercator } from '../../src/geo/mercator.ts';
+import { projectMercator, unprojectMercator } from '../../src/geo/mercator.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { meters } from '../../src/geo/units.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
-import { value } from '../../src/generation/roads/exact.ts';
+import { fraction, value } from '../../src/generation/roads/exact.ts';
 import { inRing } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts';
 import { ROAD_SURFACE_LIMITS, validateRoadSurface } from '../../src/generation/roads/surface.ts';
@@ -245,6 +245,14 @@ const {at:coveredRoadHeight}=elevationProfile(coveredRoad,coveredRoadAxis);
 
 const passageRoutes=passages.roads.map(road=>({...road,controls:heightStations(road.axis)}));
 const mappedPortals=Object.fromEntries(Object.entries(passages.mappedPortals).map(([id,ends])=>[id,ends.map(point)]));
+// The civil-engineering plan shows two frames, with two opposing roadways in the eastern frame.
+const trenchFrames=[{ways:[53646158],width:6.74,clearance:3},
+  {ways:[38592667,674036896],width:6.76,clearance:3.3}].map(frame=>{
+  const lanes=frame.ways.map(id=>[...mappedPortals[id]].sort((a,b)=>a[0]-b[0]));
+  const average=i=>lanes.map(lane=>lane[i]).reduce((sum,p)=>[sum[0]+p[0]/lanes.length,sum[1]+p[1]/lanes.length],[0,0]);
+  const axis=line(average(0),average(1));
+  return {...frame,axis,limits:areaBounds(rectangle(axis.at(-.15),axis.at(1.15),frame.width+27))};
+});
 
 function routeSegments(controls){
   let distance=0;
@@ -285,23 +293,55 @@ export const placeArcRoadObservations={
 };
 
 export function placeArcDrapedRoads(graph){
-  const edges=graph.edges.filter(({a,b,attributes:{category,structure}})=>{
-    if(structure!=='ground')return true;
+  const scale=2**49;
+  const fixed=at=>{
+    const {u,v}=uv(at);
+    return {u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
+  };
+  const edges=graph.edges.flatMap(edge=>{
+    const {a,b,attributes:{category,structure}}=edge;
+    if(structure!=='ground')return [edge];
     const start=local([value(a.u),value(a.v)]),end=local([value(b.u),value(b.v)]);
     const [x,z]=start,[e,s]=end;
-    if(!overlapsSite([Math.min(x,e),Math.min(z,s),Math.max(x,e),Math.max(z,s)]))return true;
-    if(category==='RAILWAY')return !tramApproaches.some(({axis})=>[start,end].every(p=>{
+    if(!overlapsSite([Math.min(x,e),Math.min(z,s),Math.max(x,e),Math.max(z,s)]))return [edge];
+    if(category==='RAILWAY')return tramApproaches.some(({axis})=>[start,end].every(p=>{
       const nearest=axis.at(clamp(axis.along(p)/axis.distance));
       return horizontal(nearest,p)<1.17;
-    }));
-    return !passageAxes.some(({kind,segments})=>{
-      const car=['PRIMARY','SECONDARY','TERTIARY','SERVICE'].includes(category);
-      if(kind==='cycleway'?!['CYCLEWAY','FOOTWAY'].includes(category):!car)return false;
-      const tolerance=kind==='busway'?2.05:1.18;
-      return [start,mix(start,end,.5),end].every(p=>routeSample(segments,p).offset<tolerance);
-    });
+    }))?[]:[edge];
+    const length=horizontal(start,end),taken=[];
+    const matching=['PRIMARY','SECONDARY','TERTIARY','SERVICE'].includes(category);
+    for(const {kind,segments} of passageAxes){
+      if(kind==='cycleway'?!['CYCLEWAY','FOOTWAY'].includes(category):!matching)continue;
+      const tolerance=kind==='busway'?2.05:1.53;
+      for(const {axis,start:routeStart} of segments){
+        const from=axis.along(start),to=axis.along(end);
+        if(Math.abs(to-from)<length*.88)continue;
+        const across=p=>(p[0]-routeStart.at[0])*axis.normal[0]+(p[1]-routeStart.at[1])*axis.normal[1];
+        let low=0,high=1;
+        for(const [a,b,min,max] of [[from,to,-.48,axis.distance+.48],[across(start),across(end),-tolerance,tolerance]]){
+          if(Math.abs(b-a)<1e-6){if(a<min||a>max)high=-1;continue;}
+          const first=(min-a)/(b-a),last=(max-a)/(b-a);
+          low=Math.max(low,Math.min(first,last)); high=Math.min(high,Math.max(first,last));
+        }
+        if((high-low)*length>.06)taken.push([low,high]);
+      }
+    }
+    if(!taken.length)return [edge];
+    const remaining=[];
+    const append=(from,to)=>{
+      if((to-from)*length<.08)return;
+      remaining.push({...edge,key:`${edge.key}/place-arc/${Math.round(from*scale)}`,a:from===0?a:fixed(mix(start,end,from)),
+        b:to===1?b:fixed(mix(start,end,to))});
+    };
+    let remainingFrom=0;
+    for(const [from,to] of taken.sort((a,b)=>a[0]-b[0])){
+      append(remainingFrom,from);
+      remainingFrom=Math.max(remainingFrom,to);
+    }
+    append(remainingFrom,1);
+    return remaining;
   });
-  return edges.length===graph.edges.length?graph:{...graph,edges};
+  return {...graph,edges};
 }
 
 export function placeArcUnderpass(datum){
@@ -592,8 +632,16 @@ function compilePassages(){
     }
     let span={};
     if(cover){
-      const limits=mappedPortals[cover[0]].map(p=>routeSample(segments,p).along).sort((a,b)=>a-b);
-      span={spanStartMeters:limits[0],spanEndMeters:limits[1],coveredClearanceMeters:cover[1]};
+      const {axis}=trenchFrames.find(frame=>frame.ways.includes(cover[0]));
+      // Intersect each surveyed lane with the shared portal plane, including a slightly skewed junction.
+      const limits=[0,axis.distance].map(portal=>{
+        const segment=segments.find(({start,at})=>(axis.along(start.at)-portal)*(axis.along(at)-portal)<=0);
+        if(!segment)return routeSample(segments,axis.at(portal/axis.distance)).along;
+        const {start,at,from}=segment;
+        const a=axis.along(start.at),b=axis.along(at);
+        return from+segment.axis.distance*clamp((portal-a)/(b-a));
+      }).sort((a,b)=>a-b);
+      span={buriedSpan:limits};
     }
     const category=kind==='cycleway'?'CYCLEWAY':kind==='busway'?'TERTIARY':'PRIMARY';
     const sourceType=kind??'primary';
@@ -605,7 +653,87 @@ function compilePassages(){
   });
 }
 
-let compiledPassages,assembledRoads;
+let compiledPassages,assembledRoads,coveredTrenches;
+function trenchSections(){
+  if(coveredTrenches)return coveredTrenches;
+  compiledPassages??=compilePassages();
+  return coveredTrenches=trenchFrames.map(frame=>{
+    const floors=frame.ways.map(way=>{
+      const route=passageRoutes.find(({cover})=>cover?.[0]===way);
+      const profile=compiledPassages.find(({key})=>key.endsWith(`/${route.id}`));
+      const elevation=profile.stations.map(({u,v,heightMeters:height})=>({at:local([u,v]),height}))
+        .sort((a,b)=>frame.axis.along(a.at)-frame.axis.along(b.at));
+      return elevationProfile(elevation,frame.axis).at;
+    });
+    const floor=p=>Math.max(...floors.map(at=>at(p)));
+    const invert=p=>Math.min(...floors.map(at=>at(p)));
+    const ceiling=p=>floor(p)+frame.clearance+.045;
+    return {...frame,floor,invert,ceiling};
+  });
+}
+
+/** Restore the ground above the box as a continuation of the upper road and park. */
+export function placeArcCoverSource(source,datum,cell){
+  if(datum===undefined)return source;
+  const bounds=cellBounds(cell);
+  const nearby=trenchSections().filter(frame=>intersects(bounds,frame.limits));
+  if(!nearby.length)return source;
+  const smooth=t=>t*t*(3-2*t);
+  return {...source,heightAt(geo){
+    let height=source.heightAt(geo);
+    const {u,v}=projectMercator(geo.longitudeRad,geo.latitudeRad),p=local([u,v]);
+    for(const {axis,width,ceiling} of nearby){
+      const along=axis.along(p),anchor=axis.at(clamp(along/axis.distance));
+      const across=(p[0]-anchor[0])*axis.normal[0]+(p[1]-anchor[1])*axis.normal[1];
+      const end=Math.max(0,-along,along-axis.distance);
+      const side=Math.max(0,Math.abs(across)-width/2-1.6);
+      const influence=smooth(clamp((5.5-end)/3.2))*smooth(clamp(1-side/9));
+      if(influence>0)height+=influence*Math.max(0,ceiling(anchor)+datum+.38-height);
+    }
+    return meters(height);
+  }};
+}
+
+function compileBuriedTrenches(mesh){
+  for(const {axis,width,floor,invert,ceiling:soffit} of trenchSections()){
+    const edge=(t,side)=>offset(axis.at(t),axis.normal,side*width/2);
+    const top=(t,side)=>{const p=edge(t,side);return [...p,soffit(p)];};
+    const count=Math.ceil(axis.distance/4.5);
+    for(let i=1;i<=count;i++){
+      const a=(i-1)/count,b=i/count;
+      mesh.quad([top(a,-1),top(b,-1),top(b,1),top(a,1)],ceiling,true,false,false);
+      for(const side of [-1,1]){
+        const start=edge(side<0?a:b,side),end=edge(side<0?b:a,side);
+        mesh.panel(start,end,p=>floor(p)-.42,soffit,shell);
+      }
+    }
+    for(const [t,side] of [[0,-1],[1,1]]){
+      const a=edge(t,side),b=edge(t,-side);
+      mesh.panel(a,b,soffit,p=>soffit(p)+.38,shell);
+      for(const wing of [-1,1]){
+        const inner=edge(t,wing),outer=offset(inner,axis.normal,1.42*wing);
+        // Tie the face into the surrounding earth at the two exposed corners.
+        const [from,to]=wing===side?[outer,inner]:[inner,outer];
+        mesh.panel(from,to,p=>floor(p)-.55,p=>soffit(p)+.38,shell);
+        const lip=offset(inner,axis.normal,.04*wing);
+        const far=offset(edge(t+side*12/axis.distance,wing),axis.normal,-.16*wing);
+        const grade=line(lip,far),height=p=>clamp(grade.along(p)/grade.distance);
+        const crest=p=>interpolate(soffit(inner)+.30,floor(inner)+.55,height(p));
+        const toe=p=>floor(inner)-.42+.4*height(p);
+        const [near,away]=wing===side?[far,lip]:[lip,far];
+        mesh.panel(near,away,toe,crest,shell);
+      }
+      if(width>6.75){
+        // The ramp is a single excavation across the two mapped lanes. Fill
+        // their narrow median below the asphalt and keep the portal edge high.
+        const head=axis.at(t),tail=axis.at(t+side*10/axis.distance);
+        const outline=rectangle(head,tail,1.05);
+        mesh.plane([outline],p=>invert(p)-.05,lane,true,true,9);
+      }
+    }
+  }
+}
+
 export function placeArcRoadAssembly(datum){
   if(datum===undefined)return null;
   if(assembledRoads?.datum===datum)return assembledRoads;
@@ -672,6 +800,7 @@ function compileSite(){
     mesh.panel(b,a,p=>stairAt(p)-.14,p=>stairAt(p)+.96,parapet);
   }
   compileLowerStation(mesh);
+  compileBuriedTrenches(mesh);
   compileStationPlatforms(mesh);
   return mesh.rows;
 }
@@ -721,6 +850,21 @@ export function preparePlaceArc(terrain,source,datum){
   const bounds=cellBounds(terrain.id);
   const [x,z,e,s]=bounds;
   const positions=[],normals=[],colors=[],uvs=[],paint=[],indices=[],walkable=[],contacts=[];
+  const project=(vertex,height)=>{
+    const sample=position(vertex);
+    return ecefToThreeLocal(geodeticToEcef(geodeticRadians(sample.longitudeRad,sample.latitudeRad,
+      meters(height+datum))),terrain.anchor).map(Math.fround);
+  };
+  const shoulders=trenchSections().filter(frame=>intersects(bounds,frame.limits)).map(({axis,width,ceiling})=>{
+    const boundsAt=t=>{const p=axis.at(t),[x,,z]=project(p,ceiling(p));return [x,z];};
+    return {axis:line(boundsAt(0),boundsAt(1)),width};
+  });
+  const preserveGrade=shoulders.length?p=>shoulders.some(({axis,width})=>{
+    const along=axis.along(p);
+    if(along < -1.15 || along > axis.distance+1.15)return false;
+    const a=axis.at(along/axis.distance);
+    return horizontal(a,p)<width/2+.35;
+  }):undefined;
   const ground=source.heightAt(position(deckStart))-datum+.025;
   const ramp=faces();
   stairs(ramp,deckStart,deckEnd,2.38,Math.min(deckAt(deckEnd)-.08,ground),deckAt(deckEnd),stone);
@@ -728,18 +872,15 @@ export function preparePlaceArc(terrain,source,datum){
     ...prepareTramApproaches(source,datum,bounds)]){
     if(!intersects(bounds,extent))continue;
     const polygon=clip(clip(clip(clip(vertices,0,x,1),0,e,-1),1,z,1),1,s,-1);
-    const projected=polygon.map(vertex=>{
-      const sample=position(vertex);
-      return ecefToThreeLocal(geodeticToEcef(geodeticRadians(sample.longitudeRad,sample.latitudeRad,
-        meters(vertex[2]+datum))),terrain.anchor).map(Math.fround);
-    });
+    const projected=polygon.map(vertex=>project(vertex,vertex[2]));
     for(let i=1;i+1<projected.length;i++){
       const a=projected[0],b=projected[i],c=projected[i+1];
       const normal=cross(sub(b,a),sub(c,a)),size=length(normal);
       if(size<1e-5)continue;
       const flip=up!==undefined&&(normal[1]>0)!==up;
       const points=flip?[a,c,b]:[a,b,c];
-      if(cuts)contacts.push({points,...(cuts==='surveyed'?{surveyedCutMeters:4.5}:{})});
+      if(cuts)contacts.push({points,...(cuts==='surveyed'?{surveyedCutMeters:4.5}:
+        typeof cuts==='number'?{surveyedCutMeters:cuts}:{})});
       if(!material)continue;
       const order=flip?[0,i+1,i]:[0,i,i+1];
       const first=positions.length/3,scale=(flip?-1:1)/size;
@@ -753,7 +894,7 @@ export function preparePlaceArc(terrain,source,datum){
     }
   }
   if(!indices.length&&!contacts.length)return null;
-  return {contacts, appendTo(road){
+  return {contacts,preserveGrade,appendTo(road){
     const vertexOffset=road.positions.length/3;
     if(vertexOffset+positions.length/3>ROAD_SURFACE_LIMITS.maxVertices||
       road.indices.length+indices.length>ROAD_SURFACE_LIMITS.maxTriangles*3||

@@ -473,7 +473,7 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
   const emitAt = (distance: number): Emit => distance > hingeA && distance < hingeB
     ? moveEmits.get(distance < center ? -1 : 1) ?? emit : emit;
   const divisions = open ? kind === 'lift' ? [hingeA,hingeB] : [hingeA,center,hingeB] : [];
-  const ordered = splitSections(sections, profile, divisions);
+  const ordered = splitSections(sections, profile, [...divisions, ...(profile.buriedSpan ?? [])]);
 
   const strip = (a: Section, b: Section, emit: Emit): void => {
     const top: Emit = (face, surface, collidable, approach) => emit(face, surface, collidable, approach, true);
@@ -697,9 +697,13 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
         if (area >= 1e-10 && turn[1] > 0) {
           const top = topTriangle(points, local);
           contacts.push(top);
-          if (options.cutGround && collidable && profile.attributes.category !== 'RAILWAY')
+          const buried = profile.buriedSpan;
+          const along = (points[0].along + points[1].along + points[2].along) / 3;
+          if (options.cutGround && collidable && profile.attributes.category !== 'RAILWAY' &&
+              (!buried || along < buried[0] || along > buried[1])) {
             terrainContacts.push({points:[local[0]!,local[1]!,local[2]!],
               ...(profile.surveyedCutMeters===undefined?{}:{surveyedCutMeters:profile.surveyedCutMeters})});
+          }
           const painted = surface.asphalt ? paintCrossings?.(top) : undefined;
           if (painted) {
             const shade: Vec3 = surfaceNormal ?? [Math.fround(turn[0] / area),Math.fround(turn[1] / area),

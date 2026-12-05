@@ -113,7 +113,8 @@ function opposingInterval(a: Point2, b: Point2, c: Point2, d: Point2): Point2 | 
 /** Remove earth that would cover the open roadway. The exposed contour
  * joins the road and shares its shape between rendering and collision. */
 export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonly TerrainRoadFace[],
-  water?: { readonly positions: Float32Array; readonly indices: Uint16Array | Uint32Array }): TerrainCellPacket {
+  water?: { readonly positions: Float32Array; readonly indices: Uint16Array | Uint32Array },
+  preserveGrade?: (point: Point2) => boolean): TerrainCellPacket {
   if (!contacts.length || terrain.positions.length / 3 >= 65536) return terrain;
   // The narrow shoulder segments benefit from finer bins than the terrain grid.
   const n = terrain.subdivisions * 2;
@@ -310,6 +311,7 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
         if ((to - from) * length <= EDGE_TOLERANCE) continue;
         covered = to;
         for (const p of [add(a, b, from), add(a, b, to)]) {
+          if (preserveGrade?.(p)) continue;
           const height = road.height(p);
           if (t.height(p) - height > .00001) addShoulder(p, height);
         }

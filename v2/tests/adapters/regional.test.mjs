@@ -8,7 +8,7 @@ import {RegionalSource} from '../../demo/regional/regional-source.mjs';
 import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembly.mjs';
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {prepareRegionalData} from '../../scripts/regional-data.mjs';
-import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcRoadAssembly, placeArcUnderpass} from '../../demo/regional/place-arc.mjs';
+import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcCoverSource, placeArcRoadAssembly, placeArcUnderpass} from '../../demo/regional/place-arc.mjs';
 import placeArc from '../../demo/regional/catalog/orleans-place-arc.json' with {type:'json'};
 import {geodeticDegrees, geodeticRadians} from '../../src/geo/geodetic.ts';
 import {geodeticToEcef} from '../../src/geo/ecef.ts';
@@ -183,12 +183,13 @@ test('Place d’Arc surveyed passages keep the junctions and the upper slab dist
   const sample=(station,height,direction,distance)=>{
     const pos=roadPoint(station,height),id=scheme.getCellAt(pos,level),key=`${id.x}/${id.y}`;
     if(!cache.has(key)){
-      const terrain=buildTerrainCell(id,sampler,32);
+      const covered=placeArcCoverSource(source,datum,id);
+      const terrain=buildTerrainCell(id,covered===source?sampler:new TerrainSampler(covered),32);
       const roads=prepareBridgeMeshes(terrain,profiles,{cutGround:true});
       const place=preparePlaceArc(terrain,source,datum);
       const base=roads.appendTo(buildRoadSurface(graph,terrain,undefined,undefined,roads.contacts));
       const packed=place?.appendTo(base)??base;
-      const ground=cutTerrainForRoads(terrain,[...roads.terrainContacts,...(place?.contacts??[])]);
+      const ground=cutTerrainForRoads(terrain,[...roads.terrainContacts,...(place?.contacts??[])],undefined,place?.preserveGrade);
       const walkable=new Map([[ground,new TriangleIndex(packed.positions,packed.walkableIndices)]]);
       cache.set(key,{ground,physics:new TerrainPhysics([ground],ground.anchor,{walkable})});
     }
@@ -206,6 +207,14 @@ test('Place d’Arc surveyed passages keep the junctions and the upper slab dist
     const mid=profile.stations.reduce((first,s)=>Math.abs(first.u-u)<Math.abs(s.u-u)?first:s);
     const ceiling=sample(mid,mid.heightMeters+1.2,[0,1,0],5.5);
     assert.ok(ceiling&&ceiling.distance>=1.88&&ceiling.normal[1]<-.96,profile.key);
+  }
+  for(const profile of [verdun,northbound,road('alexandre-eastbound')]){
+    const [start,end]=profile.buriedSpan;
+    const mid=profile.stations.find(s=>s.distanceMeters>(start+end)/2);
+    const ceiling=sample(mid,mid.heightMeters+1.6,[0,1,0],4);
+    assert.ok(ceiling&&ceiling.normal[1]<-.99&&ceiling.distance>1.3,`clearance in ${profile.key}`);
+    const surface=sample(mid,mid.heightMeters+10,[0,-1,0],8);
+    assert.ok(surface&&surface.normal[1]>.95&&surface.distance<6.7,`continuous upper ground above ${profile.key}`);
   }
   for(const {physics} of cache.values())physics.dispose();
 });
