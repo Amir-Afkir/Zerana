@@ -39,6 +39,7 @@ export interface BridgeProfile {
   readonly rampEndParentKey?: string;
   readonly rampGroundStart?: boolean;
   readonly rampGroundEnd?: boolean;
+  readonly surveyedCutMeters?: number;
   readonly rampSourceKeys?: readonly string[];
   readonly rampOpenings?: readonly {readonly distanceMeters:number;readonly radiusMeters:number;readonly side:-1|1}[];
   readonly stations: readonly BridgeStation[];

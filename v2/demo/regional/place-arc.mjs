@@ -65,6 +65,9 @@ const rail={color:[.42,.44,.44],mode:0};
 const tactile={color:[.63,.60,.49],mode:ROAD_MATERIAL_MODE.curb};
 const enamel={color:[.76,.58,.20],mode:0};
 const fixture={color:[.91,.89,.76],mode:0};
+const underpassWidth=6.2;
+const underpassWallOffset=underpassWidth/2+.24;
+const underpassRoofClearance=4.37;
 
 function cellBounds({level,x,y}){
   const n=2**level;
@@ -233,6 +236,82 @@ function elevationProfile(stations,axis){
   return {at,limits:[limits[0]-1,...limits,limits.at(-1)+1]};
 }
 
+const coveredRoad=heightStations(survey.lower.coveredRoad);
+const coveredRoadAxis=line(coveredRoad[0].at,coveredRoad[1].at);
+const {at:coveredRoadHeight}=elevationProfile(coveredRoad,coveredRoadAxis);
+
+export function placeArcUnderpass(datum){
+  if(datum===undefined)return null;
+  const route=heightStations(survey.lower.roadUnderpass);
+  const axis=line(route[0].at,route.at(-1).at);
+  const {at:roadHeight}=elevationProfile(route,axis);
+  let distanceMeters=0;
+  const stations=[{...uv(route[0].at),heightMeters:route[0].height+datum,distanceMeters}];
+  for(let i=1;i<route.length;i++){
+    const a=route[i-1],b=route[i],segment=line(a.at,b.at),steps=Math.ceil(segment.distance/4);
+    for(let j=1;j<=steps;j++){
+      const progress=j/steps;
+      stations.push({...uv(segment.at(progress)),heightMeters:interpolate(a.height,b.height,progress)+datum,
+        distanceMeters:distanceMeters+segment.distance*progress});
+    }
+    distanceMeters+=segment.distance;
+  }
+  // Share the bridge ramp pavement, its terrain joins and its road contact
+  // triangles. The Place d’Arc deck already supplies the overhead structure.
+  const profile={key:'ramp-v1/orleans-place-arc-busway',ramp:true,rampGroundStart:true,rampGroundEnd:true,
+    widthMeters:underpassWidth,thicknessMeters:.15,surveyedCutMeters:12,stations,supports:[],
+    attributes:{category:'TERTIARY',sourceClass:'busway',sourceType:'busway',structure:'tunnel',layer:-1,
+      oneway:'both',surface:'paved',access:'restricted',widthMeters:null,widthProvenance:'unknown'}};
+  const walls=survey.lower.underpassWalls.map(({side,stations},i)=>({
+    key:`orleans-place-arc-underpass/${i}`,thicknessMeters:.38,
+    stations:heightStations(stations).map(({at,height})=>({
+      ...uv(offset(at,axis.normal,side*underpassWallOffset)),
+      bottomMeters:roadHeight(at)+datum-.12,topMeters:roadHeight(at)+datum+height,guardHeightMeters:0,
+    })),
+  }));
+  for(const side of [-1,1])walls.push({
+    key:`orleans-place-arc-underpass/covered-${side}`,thicknessMeters:.48,
+    stations:coveredRoad.map(({at,height})=>({
+      ...uv(offset(at,coveredRoadAxis.normal,side*underpassWallOffset)),
+      bottomMeters:height+datum-.17,topMeters:height+datum+underpassRoofClearance,guardHeightMeters:0,
+    })),
+  });
+  return {profile,walls};
+}
+
+function compileUnderpassCeiling(mesh){
+  const [start,end]=coveredRoad.map(({at})=>at);
+  const axis=coveredRoadAxis;
+  const roofTop=p=>coveredRoadHeight(p)+underpassRoofClearance;
+  const half=underpassWallOffset+.22;
+  const edge=(at,t)=>offset(at,axis.normal,t*half);
+  const underside=(at,t)=>[...edge(at,t),coveredRoadHeight(at)+3.8+.26*(1-t*t)];
+  const bays=[-1,-.72,-.36,0,.36,.72,1];
+  for(let i=1;i<bays.length;i++){
+    const left=bays[i-1],right=bays[i];
+    mesh.quad([underside(start,left),underside(end,left),underside(end,right),underside(start,right)],
+      ceiling,true,false,false);
+  }
+  mesh.plane([rectangle(start,end,half*2)],roofTop,shell);
+  for(const at of [start,end]){
+    const portalOnStart=at===start;
+    for(let i=1;i<bays.length;i++){
+      const left=bays[i-1],right=bays[i];
+      const first=portalOnStart?left:right,last=portalOnStart?right:left;
+      mesh.quad([underside(at,first),underside(at,last),[...edge(at,last),roofTop(at)],[...edge(at,first),roofTop(at)]],
+        shell,true);
+    }
+  }
+  for(const t of [.12,.29,.46,.63,.8,.94]){
+    const middle=axis.at(t);
+    for(const side of [-1,1]){
+      const base=offset(middle,axis.normal,side*half*.74);
+      const lamp=rectangle(offset(base,axis.normal,-.62),offset(base,axis.normal,.62),.13);
+      mesh.plane([lamp],p=>coveredRoadHeight(p)+3.88,fixture,false,false);
+    }
+  }
+}
+
 function compileBusStation(mesh,lower){
   const path=heightStations(lower.transitWalk);
   const first=path[0].at,last=path.at(-1).at;
@@ -280,8 +359,8 @@ function compileLowerStation(mesh){
   for(const part of polygonClipping.difference([closeRing(wing)],[passage]))
     walls(mesh,part.map(ring=>ring.slice(0,-1)),115.3,119.88,shell);
   compileBusStation(mesh,lower);
+  compileUnderpassCeiling(mesh);
   ribbon(mesh,lower.tramAccess,2.38,hallFloor);
-  ribbon(mesh,lower.coveredBusway,4.6,lane);
   ribbon(mesh,lower.tramFloors,7.36,stone);
   for(const track of lower.tramTracks){
     for(const side of [-.7175,.7175]){
@@ -507,7 +586,7 @@ export function preparePlaceArc(terrain,source,datum){
       if(size<1e-5)continue;
       const flip=up!==undefined&&(normal[1]>0)!==up;
       const points=flip?[a,c,b]:[a,b,c];
-      if(cuts)contacts.push({points,...(cuts==='surveyed'?{surveyedCut:true}:{})});
+      if(cuts)contacts.push({points,...(cuts==='surveyed'?{surveyedCutMeters:4.5}:{})});
       if(!material)continue;
       const order=flip?[0,i+1,i]:[0,i,i+1];
       const first=positions.length/3,scale=(flip?-1:1)/size;

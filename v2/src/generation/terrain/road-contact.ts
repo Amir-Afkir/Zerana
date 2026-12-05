@@ -34,8 +34,8 @@ interface GroundFace {
 export interface TerrainRoadFace {
   /** Travel surface of an open roadway. Bridges over lower terrain leave that terrain in place. */
   readonly points: Triangle;
-  /** Modelled underpasses may remove the terrain interpolation within their footprint. */
-  readonly surveyedCut?: true;
+  /** Maximum excavation depth within a surveyed road footprint. */
+  readonly surveyedCutMeters?: number;
 }
 
 const EDGE_TOLERANCE = .00002;
@@ -151,7 +151,9 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
   const roads = new Map<number, CutPlane[]>();
   for (const contact of contacts) {
     const plane = face(contact.points);
-    if (plane) index(roads, {...plane,maxCoverMeters:contact.surveyedCut ? 4.5 : MAX_GROUND_ABOVE_ROAD_METERS});
+    const depth=contact.surveyedCutMeters;
+    if (plane) index(roads, {...plane,maxCoverMeters:depth===undefined||!Number.isFinite(depth)
+      ? MAX_GROUND_ABOVE_ROAD_METERS : Math.max(MAX_GROUND_ABOVE_ROAD_METERS,Math.min(12,depth))});
   }
   if (!roads.size) return terrain;
   const wet = new Map<number, { polygon: ConvexPolygon }[]>();

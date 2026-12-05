@@ -6,7 +6,7 @@ import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
 import { buildRoadSurface,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
-import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, preparePlaceArc } from '../regional/place-arc.mjs';
+import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcDatum, placeArcUnderpass, preparePlaceArc } from '../regional/place-arc.mjs';
 import { buildRealEngineeringRegion, engineeringRegionAt, REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
@@ -536,9 +536,11 @@ export class HydroSource {
     const bridgeProfiles=job.bridgeOpen===true?r.bridgeProfiles.map(profile=>['lift','bascule'].includes(profile.structuralStyle)
       ? {...profile,openFraction:1} : profile):r.bridgeProfiles;
     const crossings=job.streetDetails||job.visuals ? collectRoadCrossings(r.graph,job.id,r.crossingPoints) : [];
-    const bridges=prepareBridgeMeshes(roadTerrain,bridgeProfiles,{cutGround:true,crossings});
     const arcDatum=job.visuals ? placeArcDatum(r.raw,job.id) : undefined;
     const placeArc=preparePlaceArc(roadTerrain,r.raw,arcDatum);
+    const underpass=placeArcUnderpass(arcDatum);
+    const bridges=prepareBridgeMeshes(roadTerrain,underpass?[...bridgeProfiles,underpass.profile]:bridgeProfiles,
+      {cutGround:true,crossings});
     const baseGround=shore?.packet??bed;
     const ground=cutTerrainForRoads(baseGround,[...bridges.terrainContacts,...(placeArc?.contacts??[])],water);
     const groundProof=ground!==baseGround&&water.triangleCount?certifyHydroTriangles({
@@ -547,7 +549,8 @@ export class HydroSource {
     if(groundProof&&!groundProof.passed)throw Error('HYDRO_ROAD_CONTACT_CONFLICT');
     const buildRoads=street=>{
       const roads=buildRoadSurface(r.drapedGraph,roadTerrain,shore?.dryPanels,street,bridges.contacts);
-      const structured=appendRetainingWalls(bridges.appendTo(roads),roadTerrain,r.retainingWalls);
+      const walls=underpass?[...r.retainingWalls,...underpass.walls]:r.retainingWalls;
+      const structured=appendRetainingWalls(bridges.appendTo(roads),roadTerrain,walls);
       return placeArc?.appendTo(structured)??structured;
     };
     let roadSurface;
@@ -565,7 +568,7 @@ export class HydroSource {
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
     const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
       landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[]),
-      ...(placeArc?[PLACE_ARC_REVISION]:[])]);abort(signal);
+      ...(placeArc||underpass?[PLACE_ARC_REVISION]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){

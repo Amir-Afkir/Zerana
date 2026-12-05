@@ -8,12 +8,16 @@ import {RegionalSource} from '../../demo/regional/regional-source.mjs';
 import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembly.mjs';
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {prepareRegionalData} from '../../scripts/regional-data.mjs';
-import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints} from '../../demo/regional/place-arc.mjs';
+import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcUnderpass} from '../../demo/regional/place-arc.mjs';
 import placeArc from '../../demo/regional/catalog/orleans-place-arc.json' with {type:'json'};
-import {geodeticDegrees} from '../../src/geo/geodetic.ts';
+import {geodeticDegrees, geodeticRadians} from '../../src/geo/geodetic.ts';
 import {geodeticToEcef} from '../../src/geo/ecef.ts';
 import {cellId, MercatorCellScheme} from '../../src/geo/mercator-cell-scheme.ts';
+import {unprojectMercator} from '../../src/geo/mercator.ts';
+import {meters} from '../../src/geo/units.ts';
 import {ecefToThreeLocal} from '../../src/geo/three-frame.ts';
+import {prepareBridgeMeshes} from '../../src/generation/bridges/mesh.ts';
+import {appendRetainingWalls} from '../../src/generation/bridges/retaining-wall-mesh.ts';
 import {buildRoadGraph} from '../../src/generation/roads/kernel.ts';
 import {buildRoadSurface} from '../../src/generation/roads/surface.ts';
 import {buildTerrainCell} from '../../src/generation/terrain/terrain-builder.ts';
@@ -63,12 +67,16 @@ test('Place d’Arc connects the hall, gallery, streets and transit levels acros
     {featureId:String(placeArc.sources.passageWing)},otherAnnex,
   ],elevation,datum),[otherAnnex]);
   const sampler=new TerrainSampler(elevation),graph=buildRoadGraph([]),packets=[],walkable=new Map();
+  const {profile,walls}=placeArcUnderpass(datum);
   for(let y=min('y');y<=max('y');y++)for(let x=min('x');x<=max('x');x++){
     const id=cellId(level,x,y),terrain=buildTerrainCell(id,sampler,16);
     const location=preparePlaceArc(terrain,elevation,placeArcDatum(elevation,id));
-    if(!location){packets.push(terrain);continue;}
-    const road=location.appendTo(buildRoadSurface(graph,terrain));
-    const cut=cutTerrainForRoads(terrain,location.contacts);
+    const bridge=prepareBridgeMeshes(terrain,[profile],{cutGround:true});
+    if(!location&&!bridge.contacts.length){packets.push(terrain);continue;}
+    const base=buildRoadSurface(graph,terrain,undefined,undefined,bridge.contacts);
+    const structure=appendRetainingWalls(bridge.appendTo(base),terrain,walls);
+    const road=location?.appendTo(structure)??structure;
+    const cut=cutTerrainForRoads(terrain,[...bridge.terrainContacts,...(location?.contacts??[])]);
     packets.push(cut);
     walkable.set(cut,new TriangleIndex(road.positions,road.walkableIndices));
   }
@@ -100,6 +108,47 @@ test('Place d’Arc connects the hall, gallery, streets and transit levels acros
   assert.ok(follow(tram,-1.86)<-1.6);
   assert.ok(follow([...lower].reverse(),-2.0)>.55);
   for(const quay of quays)assert.ok(follow(quay,.76)>.84);
+  physics.dispose();
+});
+
+test('the Place d’Arc busway keeps a continuous lower road below the pedestrian deck',()=>{
+  const scheme=new MercatorCellScheme(),level=19,datum=-116;
+  const {profile,walls}=placeArcUnderpass(datum);
+  const at=(station,height=station.heightMeters)=>{
+    const {longitudeRad,latitudeRad}=unprojectMercator(station);
+    return geodeticRadians(longitudeRad,latitudeRad,meters(height));
+  };
+  const sampler=new TerrainSampler({...syntheticElevation('flat'),
+    // The survey can interpolate the upper slab through the covered road.
+    heightAt:()=>meters(5.2),
+  });
+  const graph=buildRoadGraph([]),cells=new Map();
+  for(const station of profile.stations.slice(1,-1)){
+    const id=scheme.getCellAt(at(station),level);
+    const key=`${id.x}/${id.y}`;
+    if(cells.has(key))continue;
+    const terrain=buildTerrainCell(id,sampler,16);
+    const bridge=prepareBridgeMeshes(terrain,[profile],{cutGround:true});
+    const location=preparePlaceArc(terrain,sampler.source,datum);
+    const base=buildRoadSurface(graph,terrain,undefined,undefined,bridge.contacts);
+    const assembly=appendRetainingWalls(bridge.appendTo(base),terrain,walls);
+    const road=location?.appendTo(assembly)??assembly;
+    const cut=cutTerrainForRoads(terrain,[...bridge.terrainContacts,...(location?.contacts??[])]);
+    cells.set(key,{cut,road});
+  }
+  assert.ok(cells.size>=3);
+  const frame=cells.values().next().value.cut.anchor;
+  const walkable=new Map([...cells.values()].map(({cut,road})=>[cut,new TriangleIndex(road.positions,road.walkableIndices)]));
+  const physics=new TerrainPhysics([...walkable.keys()],frame,{maxCells:cells.size,walkable});
+  for(const station of profile.stations.filter(station=>station.distanceMeters>=5&&station.distanceMeters<=135)){
+    const origin=ecefToThreeLocal(geodeticToEcef(at(station,station.heightMeters+1.6)),frame);
+    const surface=physics.raycast(origin,[0,-1,0],3);
+    assert.ok(surface&&Math.abs(surface.distance-1.6)<.12,`road is continuous at ${station.distanceMeters.toFixed(1)} m`);
+  }
+  const covered=profile.stations.find(station=>station.distanceMeters>=94);
+  const upper=ecefToThreeLocal(geodeticToEcef(at(covered,6)),frame);
+  const surface=physics.raycast(upper,[0,-1,0],4);
+  assert.ok(surface&&surface.distance>2&&surface.distance<3.6,'the deck has its own surface above the road');
   physics.dispose();
 });
 

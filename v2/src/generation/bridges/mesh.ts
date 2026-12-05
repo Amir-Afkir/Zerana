@@ -666,7 +666,8 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
           const top = topTriangle(points, local);
           contacts.push(top);
           if (options.cutGround && collidable && profile.attributes.category !== 'RAILWAY')
-            terrainContacts.push({points:[local[0]!,local[1]!,local[2]!]});
+            terrainContacts.push({points:[local[0]!,local[1]!,local[2]!],
+              ...(profile.surveyedCutMeters===undefined?{}:{surveyedCutMeters:profile.surveyedCutMeters})});
           const painted = surface.asphalt ? paintCrossings?.(top) : undefined;
           if (painted) {
             const shade: Vec3 = surfaceNormal ?? [Math.fround(turn[0] / area),Math.fround(turn[1] / area),
