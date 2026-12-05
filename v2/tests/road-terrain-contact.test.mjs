@@ -125,6 +125,8 @@ test('a retained road replaces deep soil and gives its wall the exact unlowered 
   const index = new TriangleIndex(cut.positions, cut.indices);
   assert.equal(cast(index, [2,20,1], [0,-1,0], 24), Infinity, 'no terrain inside the excavation');
   assert.ok(Math.abs(cast(index, [2,20,2.38], [0,-1,0], 24) - (20 - (11 + .2 + 2.38*.2))) < .00001);
+  assert.ok(Math.abs(cast(index, [3.6101,20,1.52], [0,-1,0], 24) - 20) < .02,
+    'the unlined end tapers into the adjoining ground');
   assert.ok(cut.retainingStart < cut.indices.length);
   const vertices = Array.from(cut.indices.slice(cut.retainingStart), id => Array.from(cut.positions.slice(3*id,3*id+3)));
   assert.ok(vertices.some(([x,y,z]) => Math.abs(z - 2.37) < .00001 &&

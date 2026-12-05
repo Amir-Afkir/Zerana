@@ -78,7 +78,7 @@ test('Place d’Arc connects the hall, gallery, streets and transit levels acros
     const base=buildRoadSurface(graph,terrain,undefined,undefined,bridge.contacts);
     const structure=appendRetainingWalls(bridge.appendTo(base),terrain,walls);
     const road=location?.appendTo(structure)??structure;
-    const cut=cutTerrainForRoads(terrain,[...bridge.terrainContacts,...(location?.contacts??[])]);
+    const cut=cutTerrainForRoads(terrain,[...bridge.terrainContacts,...(location?.contacts??[])],undefined,location?.preserveGrade);
     packets.push(cut);
     walkable.set(cut,new TriangleIndex(road.positions,road.walkableIndices));
   }
@@ -135,7 +135,7 @@ test('the Place d’Arc busway keeps a continuous lower road below the pedestria
     const base=buildRoadSurface(graph,terrain,undefined,undefined,bridge.contacts);
     const assembly=appendRetainingWalls(bridge.appendTo(base),terrain,walls);
     const road=location?.appendTo(assembly)??assembly;
-    const cut=cutTerrainForRoads(terrain,[...bridge.terrainContacts,...(location?.contacts??[])]);
+    const cut=cutTerrainForRoads(terrain,[...bridge.terrainContacts,...(location?.contacts??[])],undefined,location?.preserveGrade);
     cells.set(key,{cut,road});
   }
   assert.ok(cells.size>=3);
@@ -150,7 +150,11 @@ test('the Place d’Arc busway keeps a continuous lower road below the pedestria
   const covered=profile.stations.find(station=>station.distanceMeters>=94);
   const upper=ecefToThreeLocal(geodeticToEcef(at(covered,6)),frame);
   const surface=physics.raycast(upper,[0,-1,0],4);
-  assert.ok(surface&&surface.distance>2&&surface.distance<3.6,'the deck has its own surface above the road');
+  assert.ok(surface&&Math.abs(surface.distance-.8)<.03,'the original upper ground is preserved over the bus tunnel');
+  const ceilingOrigin=ecefToThreeLocal(geodeticToEcef(at(covered,covered.heightMeters+1.6)),frame);
+  const soffit=physics.raycast(ceilingOrigin,[0,1,0],4);
+  assert.ok(soffit&&soffit.normal[1]<-.96&&soffit.distance>1.8,'the concrete roof has clear headroom below the original terrain');
+  assert.ok([...cells.values()].some(({cut})=>cut.retainingStart<cut.indices.length),'open bus ramps have concrete retaining edges');
   physics.dispose();
 });
 

@@ -334,13 +334,16 @@ export function cutTerrainForRoads(terrain: TerrainCellPacket, contacts: readonl
             return length>EDGE_TOLERANCE && Math.abs(cross2(a,b,p))<length*EDGE_TOLERANCE &&
               Math.abs(cross2(a,b,q))<length*EDGE_TOLERANCE;
           });
-          if (onSide && !preserveGrade?.(add(p, q, .5))) {
-            const topA = t.height(p), topB = t.height(q), toeA = road.height(p), toeB = road.height(q);
-            if (Math.max(topA - toeA, topB - toeB) > .05)
-              panels.push([[p[0],topA,p[1]], [q[0],topB,q[1]],
-                [q[0],Math.min(toeB,topB)-.035,q[1]], [p[0],Math.min(toeA,topA)-.035,p[1]]]);
+          if (onSide) {
+            if (!preserveGrade?.(add(p, q, .5))) {
+              const topA = t.height(p), topB = t.height(q), toeA = road.height(p), toeB = road.height(q);
+              if (Math.max(topA - toeA, topB - toeB) > .05)
+                panels.push([[p[0],topA,p[1]], [q[0],topB,q[1]],
+                  [q[0],Math.min(toeB,topB)-.035,q[1]], [p[0],Math.min(toeA,topA)-.035,p[1]]]);
+            }
+            continue;
           }
-          continue;
+          // Transverse joins lead onto other floors and paths and need the normal terrain shoulder.
         }
         for (const p0 of [p, q]) {
           if (preserveGrade?.(p0)) continue;
