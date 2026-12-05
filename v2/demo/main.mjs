@@ -40,7 +40,7 @@ import { canRenderGroundPlants } from './render/ground-plants.mjs';
 import { DistrictAtmosphere } from './render/district-atmosphere.mjs';
 import { RefugeProps } from './render/refuge-props.mjs';
 import { AddressSearch } from './address/search.mjs';
-import { spawnOrigins } from './game/spawn.mjs';
+import { placeArcStreetArrival, spawnOrigins } from './game/spawn.mjs';
 import { ShelterLayer } from './game/shelter-layer.mjs';
 import { CYCLE_SECONDS, DAY_SECONDS } from './game/shelter-state.mjs';
 import { BRIDGE_PRESETS, BRIDGE_PRESET_LEVEL, BRIDGE_PRESET_SUBDIVISIONS, bridgeTestPreset, frameBridgePreview } from './bridges/test-preset.mjs';
@@ -770,6 +770,7 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   if(!Number.isFinite(longitude)||Math.abs(longitude)>180||!Number.isFinite(latitude)||Math.abs(latitude)>85.0511287798066){
     throw new Error('Les coordonnées de départ sont invalides.');
   }
+  const streetArrival=source==='mapbox'&&!interior ? placeArcStreetArrival(longitude,latitude) : undefined;
   const savedHere=continuing&&gameWorldReady&&view.suspended ? gameCheckpoint() : null;
   const canReuse=!!savedHere&&savedHere.source===source&&savedHere.interior===interior&&
     shelterLayer?.mission.state.seed===shelter?.seed&&
@@ -804,11 +805,15 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
     shelterCycle=shelterLayer.time.cycle;
     applyShelterLight(shelterLayer.time,Boolean(interior));
   } else if(gameMode) atmosphere.setTimeOfDay('arrival');
-  gameSpawnLook=Number.isFinite(heading)&&Number.isFinite(pitch)?{heading,pitch}:undefined;
+  gameSpawnLook=Number.isFinite(heading)&&Number.isFinite(pitch)?{heading,pitch}:
+    !continuing&&streetArrival ? {heading:.24,pitch:0} : undefined;
   $('source-mode').value=source;
   $('place').value='custom';
-  $('longitude').value=longitude;
-  $('latitude').value=latitude;
+  function setDeparture([lon,lat]){
+    $('longitude').value=lon;
+    $('latitude').value=lat;
+  }
+  setDeparture(!continuing&&streetArrival ? streetArrival : [longitude,latitude]);
   $('allow-preview').checked=true;
   $('auto-explore').checked=true;
   sourceControls();
@@ -817,8 +822,15 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   const reusing=canReuse&&streamSession.active;
   if (reusing && shelterLayer) for (const detail of details.records.values()) shelterLayer.mount(detail);
   details.doors?.restore(doors,reusing?undefined:interior,onDoorPrompt,reusing?undefined:interiorHeight);
+  const mapReady=reusing ? true : build({quickStart:true}).then(playable=>{
+    if(playable||!continuing||!streetArrival)return playable;
+    launch.signal.throwIfAborted();
+    savedOutdoorOrigin=undefined;
+    setDeparture(streetArrival);
+    return build({quickStart:true});
+  });
   const [playable, encounter] = await Promise.all([
-    reusing ? true : build({quickStart:true}),
+    mapReady,
     import('./game/zombie.mjs').then(async module => ({ template: await module.loadZombie(), Zombie: module.ZombieEncounter })),
     view.scans.load(),
     view.scans.loadBiomes(),

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { forwardGeocode } from '../../demo/address/mapbox-geocoding.mjs';
 import { AddressSearch } from '../../demo/address/search.mjs';
+import { placeArcStreetArrival } from '../../demo/game/spawn.mjs';
 
 const token = 'pk.fixture_token';
 const result = (label,longitude,latitude,routable_points) => ({
@@ -9,6 +10,13 @@ const result = (label,longitude,latitude,routable_points) => ({
   properties:{name:label,full_address:label,coordinates:{longitude,latitude,routable_points}},
 });
 const payload = (...features) => new Response(JSON.stringify({type:'FeatureCollection',features}));
+
+test('the Place d’Arc street pin leads to the pedestrian entrance',()=>{
+  assert.deepEqual(placeArcStreetArrival(1.905494,47.907018),[1.905035,47.906345]);
+  assert.deepEqual(placeArcStreetArrival(1.90551,47.90702),[1.905035,47.906345]);
+  assert.equal(placeArcStreetArrival(1.905206,47.906832),undefined);
+  assert.equal(placeArcStreetArrival(1.90424,47.907888),undefined);
+});
 
 test('forward search sends the explicit text once and returns bounded places with nearby arrivals',async()=>{
   let calls = 0;
