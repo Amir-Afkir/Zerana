@@ -12,12 +12,14 @@ import { inferParkingSurfaces, inferStreetFrontages } from '../../src/generation
 import { inferParkingRows } from '../../src/generation/environment/parking-layout.ts';
 
 const MAX_PEDESTRIAN_AREAS=96, MAX_PEDESTRIAN_POINTS=4096;
+const PLAZA_APPROACH_COVERS=new Set(['ASPHALT','CONCRETE','PAVERS','GRAVEL','DIRT']);
+const RESTRICTED_PLAZA_ACCESS=new Set(['restricted','private','no','customers','permit']);
 function pedestrianSurfaces({z,x,y}){
   const areas=[],scale=2**z;
   let remaining=MAX_PEDESTRIAN_POINTS;
   return {areas,read(feature){
     if(areas.length>=MAX_PEDESTRIAN_AREAS||remaining<3)return;
-    const {class:kind,type,structure,layer,surface}=feature.properties;
+    const {class:kind,type,structure,layer,surface,access,foot}=feature.properties;
     const plaza=kind==='pedestrian'&&type==='pedestrian';
     const sidewalk=kind==='path'&&type==='sidewalk', footway=kind==='path'&&type==='footway';
     if((!plaza&&!sidewalk&&!footway)||structure!=='none'||(layer!==undefined&&layer!==0&&layer!=='0'))return;
@@ -34,6 +36,8 @@ function pedestrianSurfaces({z,x,y}){
         else if(area<0)polygons.at(-1)?.push(path);
       }
       const cover=material!=='UNKNOWN' ? material : plaza ? 'PAVERS' : 'CONCRETE';
+      const pedestrianPlaza=plaza&&PLAZA_APPROACH_COVERS.has(cover)&&
+        !RESTRICTED_PLAZA_ACCESS.has(access)&&!RESTRICTED_PLAZA_ACCESS.has(foot);
       const {extent}=feature;
       for(const [outer,...holes] of polygons){
         let west=Infinity,north=Infinity,east=-Infinity,south=-Infinity;
@@ -43,7 +47,8 @@ function pedestrianSurfaces({z,x,y}){
         if(west>=extent||east<=0||north>=extent||south<=0)continue;
         const rings=[outer,...holes].map(ring=>ring.map(([u,v])=>[(x+u/extent)/scale,(y+v/extent)/scale]));
         const bounds=[(x+west/extent)/scale,(y+north/extent)/scale,(x+east/extent)/scale,(y+south/extent)/scale];
-        areas.push({cover,rings,bounds,pavementAuthority:tagged ? 'surface-tag' : 'mapped-footprint'});
+        areas.push({cover,rings,bounds,pavementAuthority:tagged ? 'surface-tag' : 'mapped-footprint',
+          ...(pedestrianPlaza ? {pedestrianPlaza:true} : {})});
         if(areas.length===MAX_PEDESTRIAN_AREAS)break;
       }
     }catch(error){

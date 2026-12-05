@@ -3,6 +3,7 @@ import type { GroundFloorUse } from './model.js';
 export const FINISHED_FLOOR_OFFSET = .018;
 export const MIN_CEILING_HEIGHT = 2.40;
 export const SLAB_DEPTH = .12;
+export const ENTRY_RISER_METERS = .18; // Below the player's 22 cm step limit.
 const MIN_SLAB_DEPTH = .04;
 const MIN_UPPER_STOREY = 2.15;
 

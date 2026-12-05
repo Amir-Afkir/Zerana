@@ -1,9 +1,9 @@
 import { rayTriangle } from '../../src/physics/geometry.ts';
 import { sampleTerrainGrid } from '../../src/generation/terrain/surface-query.ts';
 import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
+import { ENTRY_RISER_METERS } from '../../src/generation/buildings/storeys.ts';
 import { districtMapPoint } from '../render/district-paving.mjs';
 
-const RISER = .18; // Leave clearance below the player's 22 cm step limit.
 const TREAD = .27;
 const MIN_TREAD = .22;
 const MAX_RISERS = BUILDING_LIMITS.maxEntryRisers;
@@ -73,7 +73,7 @@ export function planEntryApproach({at, width, floor, ground, setback, margin, ch
     depth=Math.min(setback,nominalLanding+(count-1)*TREAD);
     if (depth < minLanding+(count-1)*MIN_TREAD-1e-8) return null;
     if(count>1)groundY=grade(depth);
-    if(floor-groundY<=RISER*count)break;
+    if(floor-groundY<=ENTRY_RISER_METERS*count)break;
   }
   if(count>MAX_RISERS)return null;
 

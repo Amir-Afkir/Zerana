@@ -9,8 +9,10 @@ import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts
 import { meters } from '../../src/geo/units.ts';
 import { clipEnvironmentCell, environmentAt } from '../../src/generation/environment/kernel.ts';
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { mappedPedestrianPlazas } from '../../src/generation/environment/street-frontages.ts';
 import { surveyedStoneBankCover } from '../regional/assembly.mjs';
-import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
+import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, pedestrianAreaQuery, pedestrianFrontageScore,
+  plazaFrontageBuilding, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
 import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise, neighborhoodBaySpacing } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
@@ -461,11 +463,19 @@ function frontageSegments(frame,tile) {
 
 /** Project an exposed wall towards nearby street axes without adding windows
  * to every side of a distant footprint. Coordinates are sector-local metres. */
-function streetFacade(a,b,winding,roads,metric) {
-  const [mx,mz]=metric;
+function streetFacade(a,b,winding,roads,frame,plazas) {
+  const [mx,mz]=frame.metric;
   const dx=(b[0]-a[0])*mx,dz=(b[1]-a[1])*mz,length=Math.hypot(dx,dz);
   if(length<3)return false;
   const tx=dx/length,tz=dz/length;
+  if(plazas){
+    const sample=(fraction,depth)=>frame.geographic([
+      a[0]+(b[0]-a[0])*fraction+winding*tz*depth/mx,
+      a[1]+(b[1]-a[1])*fraction-winding*tx*depth/mz,
+    ]);
+    if(pedestrianFrontageScore(plazas,sample,true)!==undefined)return true;
+  }
+  if(!roads)return false;
   const x=(a[0]+b[0])*mx*.5,z=(a[1]+b[1])*mz*.5;
   // Extend the candidate wall by the same five percent as the exact test.
   // The index already accounts for the sideways reach of the road.
@@ -482,8 +492,8 @@ function streetFacade(a,b,winding,roads,metric) {
   });
 }
 
-function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null) {
-  const withFacades=district||!!streets||footprints.some(footprint=>
+function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null, plazas) {
+  const withFacades=district||!!streets||!!plazas||footprints.some(footprint=>
     (footprint.heightMeters??(footprint.levels??0)*3.3+.5)>=HIGH_RISE_MIN_HEIGHT_METERS);
   const buildings = layerBuilder('buildings',withFacades), seen = new Set();
   const gradeFor=buildingGradeSampler(frame.gradeAt);
@@ -520,11 +530,12 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     const windowed=['residential','commercial','mixed','office'].includes(style.use)
       || style.use==='unknown'&&style.kind==='residential'&&style.floors>=2;
     const streetWindows=!!streets&&windowed;
+    const plazaWindows=lift===undefined&&plazas&&plazaFrontageBuilding(style) ? plazas : undefined;
     const baySpacing=2.7*(levels.rows>1 ? neighborhoodBaySpacing(style.neighborhood) : 1);
     // The shader shares one quad for masonry windows, modern bays and shop fronts.
     const facadeType=district?1:lift===undefined&&style.groundFloorUse==='retail'?4:
       (style.kind==='residential'&&(style.floors<=3||(style.constructionYear??2000)<1948))?2:3;
-    const winding=streetWindows?Math.sign(rings[0].reduce((area,p,i)=>{
+    const winding=streetWindows||plazaWindows?Math.sign(rings[0].reduce((area,p,i)=>{
       const next=rings[0][(i+1)%rings[0].length];
       return area+p[0]*next[1]-next[0]*p[1];
     },0)):0;
@@ -534,7 +545,8 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       const middle = lift===undefined?frame.sample(interpolate(ring[i],ring[j],.5)):null;
       const base = lift===undefined?Math.min(a[1],b[1],middle?.[1]??a[1])-.3:baseY;
       const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/baySpacing));
-      const windows=!style.windowlessShaft&&(district||index===0&&(highRise||streetWindows&&streetFacade(ring[i],ring[j],winding,streets,frame.metric)));
+      const windows=!style.windowlessShaft&&(district||index===0&&(highRise||(streetWindows||plazaWindows)&&
+        streetFacade(ring[i],ring[j],winding,streetWindows?streets:null,frame,plazaWindows)));
       const bottom=(base-baseY)*levels.rows/style.height;
       buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],top,b[2]],[a[0],top,a[2]]],
         [owner,owner,owner,owner],wallColor,false,windows?sceneryWindowGrid(bays,bottom,facadeType,levels,style.height):undefined);
@@ -619,8 +631,9 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
       [],profile?.footprints,undefined,survey?.surfaces,tile.streetGround) : null,footprints.filter(b=>b.minHeightMeters===undefined));
     const ground = cover&&groundCover(frame,cover);
     const streets=footprints.length ? frontageSegments(frame,tile) : null;
+    const plazas=footprints.length ? pedestrianAreaQuery(mappedPedestrianPlazas(tile.streetGround),frame.geographic([.5,.5])[0]) : undefined;
     const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover,loireQuaysInCell(source,id)),waterLayer(frame,profile,ground?.map),
-      buildingLayer(frame,footprints,profile?.footprints,false,streets),treeLayer(frame,cover,survey,tile.dressingFeatures??[],environment)].filter(Boolean);
+      buildingLayer(frame,footprints,profile?.footprints,false,streets,plazas),treeLayer(frame,cover,survey,tile.dressingFeatures??[],environment)].filter(Boolean);
     if (layers.length) packets.push({ id, revision: tile.sceneryRevision??revision, anchor: frame.anchor, layers });
   }
   return packets;

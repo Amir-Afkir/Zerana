@@ -74,6 +74,9 @@ test('mapped pedestrian areas retain their material and cutouts without adding r
    {props:{...sidewalk,surface:'paving_stones'},geometry},
    {props:sidewalk,geometry},
    {props:{...sidewalk,type:'footway',surface:'fine_gravel'},geometry},
+   {props:{...plaza,surface:'paved',access:'restricted'},geometry},
+   {props:{...plaza,surface:'paved',foot:'no'},geometry},
+   {props:{...plaza,surface:'grass'},geometry},
    {props:{...sidewalk,type:'footway'},geometry},
    {props:{...plaza,surface:'unpaved'},geometry},
    {props:{...plaza,structure:'bridge',surface:'paved'},geometry},
@@ -81,8 +84,9 @@ test('mapped pedestrian areas retain their material and cutouts without adding r
    {props:{...plaza,type:'platform',surface:'paved'},geometry},
  ]});
  const enhanced=decodeVectorSnapshot(bytes,id,meta,true), plain=decodeVectorSnapshot(bytes,id,meta);
- assert.deepEqual(enhanced.streetGround.map(({cover,rings,pavementAuthority})=>[cover,rings.length,pavementAuthority]),[
-   ['PAVERS',2,'surface-tag'],['PAVERS',2,'surface-tag'],['CONCRETE',2,'mapped-footprint'],['GRAVEL',2,'surface-tag'],
+ assert.deepEqual(enhanced.streetGround.map(({cover,rings,pavementAuthority,pedestrianPlaza})=>[cover,rings.length,pavementAuthority,!!pedestrianPlaza]),[
+   ['PAVERS',2,'surface-tag',true],['PAVERS',2,'surface-tag',false],['CONCRETE',2,'mapped-footprint',false],['GRAVEL',2,'surface-tag',false],
+   ['PAVERS',2,'surface-tag',false],['PAVERS',2,'surface-tag',false],['GRASS',2,'surface-tag',false],
  ]);
  assert.deepEqual(enhanced.streetGround[0].rings.map(r=>r.map(([x,y])=>[(x*2**id.z-id.x)*4096,(y*2**id.z-id.y)*4096])),[ring,hole]);
  assert.equal(plain.streetGround,undefined);

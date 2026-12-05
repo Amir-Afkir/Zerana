@@ -33,6 +33,22 @@ const rectangle = (west,north,east,south) => [[west,north],[east,north],[east,so
 const ground = {category:'STREET',structure:'ground',sourceClass:'street',surface:'paved',layer:null};
 const roadTile = (features, buildings = []) => ({z,x,y,extent,features,buildings});
 const relief = buildReliefPreview(source,[{layer:'elevation',tile:`15/${Math.floor(x/2)}/${Math.floor(y/2)}`}]);
+test('a mapped plaza reveals the commercial facade in the horizon mesh without adding triangles',()=>{
+  const shell={id:'plaza-shop',sourceKey:'fixture',outer:rectangle(.27,.42,.31,.47).map(ll),holes:[],
+    heightMeters:9,levels:2,kind:'commercial',groundFloorUse:'retail'};
+  const plaza={cover:'PAVERS',pedestrianPlaza:true,bounds:[...ll([.26,.47]),...ll([.32,.54])],
+    rings:[rectangle(.26,.47,.32,.54).map(ll)]};
+  const layer=(streetGround)=>buildSceneryPreview({
+    tiles:[{...roadTile([],[shell]),streetGround}],relief,source,revision:'plaza',
+  })[0].layers.find(part=>part.kind==='buildings');
+  const plain=layer([]), withPlaza=layer([plaza]);
+  assert.deepEqual(withPlaza.positions,plain.positions);
+  assert.deepEqual(withPlaza.indices,plain.indices);
+  const windowTriangles=facades=>facades?.filter((value,i)=>i%3===2&&value!==0).length??0;
+  assert.equal(windowTriangles(withPlaza.facades),4);
+  const hole=rectangle(.28,.47,.30,.54).map(ll);
+  assert.equal(windowTriangles(layer([{...plaza,rings:[...plaza.rings,hole]}]).facades),0);
+});
 test('refined relief retains a bank crest and meets the adjacent coarse tile',()=>{
   const parent={z:15,x:Math.floor(x/2),y:Math.floor(y/2)};
   const scale=2**parent.z;

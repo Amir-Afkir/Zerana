@@ -7,6 +7,7 @@ import { buildRoadDebugPackets } from '../../src/generation/roads/debug-packet.t
 
 import { buildRoadSurface } from '../../src/generation/roads/surface.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { mappedPedestrianPlazas } from '../../src/generation/environment/street-frontages.ts';
 import { catalogLandCover } from '../regional/assembly.mjs';
 import { syntheticBuildingFootprints, syntheticDistrictCrossings } from '../../src/generation/buildings/synthetic.ts';
 import { colliderArrays, TriangleIndex } from '../../src/physics/geometry.ts';
@@ -57,8 +58,13 @@ self.onmessage=async({data})=>{
       let buildings=null;
       if(job.visuals)try{
         const footprints=job.profile==='district'?syntheticBuildingFootprints(terrain.id):result.tiles.flatMap(t=>t.buildings||[]);
+        const owner=job.source==='mapbox' ? result.tiles.find(tile=>{
+          const factor=2**(terrain.id.level-tile.z);
+          return Math.floor(terrain.id.x/factor)===tile.x&&Math.floor(terrain.id.y/factor)===tile.y;
+        }) : null;
         const pedestrianAreas=job.source==='mapbox' ? catalogLandCover(terrain.id).pedestrianAreas : [];
-        buildings=buildBuildingPacket(terrain,footprints,undefined,{roadGraph:graph,pedestrianAreas});
+        buildings=buildBuildingPacket(terrain,footprints,undefined,{roadGraph:graph,pedestrianAreas,
+          mappedPlazas:mappedPedestrianPlazas(owner?.streetGround)});
       }catch(e){if(job.profile==='district')throw e;}
       if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
       self.postMessage({kind:'result',ticket,surface,streetCollider,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,

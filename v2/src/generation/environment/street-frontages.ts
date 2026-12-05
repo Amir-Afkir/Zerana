@@ -12,6 +12,10 @@ type Bounds = readonly [west:number,north:number,east:number,south:number];
 export interface StreetGroundArea extends LandCoverArea {
   readonly bounds: Bounds;
   readonly pavementAuthority?: 'surface-tag' | 'mapped-footprint';
+  readonly pedestrianPlaza?: true;
+}
+export function mappedPedestrianPlazas(areas: readonly StreetGroundArea[] = []) {
+  return areas.filter(area=>area.pedestrianPlaza).map(area=>area.rings);
 }
 interface Building {
   readonly source: BuildingFootprint;

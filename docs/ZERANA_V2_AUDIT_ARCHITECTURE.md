@@ -126,6 +126,14 @@ Le terrain peint ces surfaces dans sa texture de matériaux existante. Les déco
 
 Les reprises appariées à hauteur de joueur montrent le nouveau pavage à Paris et New York et un changement de matériau dans les tuiles voisines à Orléans, Semoy et Chamonix. Les cinq reprises conservent 25 cellules visibles et les mêmes effectifs de bâtiments et d'entrées. Chacune garde le même nombre de réponses vectorielles. Les vues de Paris, Semoy et Chamonix où le compteur de rendu est disponible des deux côtés gardent respectivement 107, 172 et 118 appels.
 
+## Façades sur les places piétonnes
+
+Les places de plain-pied portées par la couche de voirie peuvent orienter l'entrée d'un commerce, d'un hall, d'un bureau ou d'un équipement public. Les chemins étroits, les espaces à accès restreint et les sols végétalisés restent des indications de revêtement. Pour retenir une façade, le générateur vérifie plusieurs points au droit des travées, y compris devant le centre. Il respecte les découpes du contour, écarte les murs mitoyens et contrôle le dégagement et le dénivelé du seuil. Une entrée explicite, une allée qui débouche sur la porte et un parvis issu d'un relevé précis restent prioritaires. Les maisons et les immeubles pouvant servir de refuge conservent le repère utilisé par leurs aménagements sauvegardés.
+
+Le décor distant réutilise le test géométrique de la façade. Les fenêtres sont encodées sur les mêmes murs et le décodeur conserve les anneaux du sol déjà disponibles. Le test de proximité vérifie l'enveloppe des contours avant de vérifier l'intérieur du polygone. Les contours utilisés proviennent de la tuile vectorielle qui porte le bâtiment.
+
+Parmi les bâtiments présents dans les mêmes cellules lors des cinq reprises appariées, douze entrées principales changent de façade, une à Paris, neuf à New York et deux à Chamonix. Semoy et Orléans servent de témoins. Le nombre de bâtiments chargés et les compteurs de requêtes restent identiques. Les vues appariées où le compteur de rendu est lisible indiquent 140 appels à New York et 172 à Semoy sur les deux versions. À Paris, le compteur passe de 107 à 110 et une porte supplémentaire est disponible dans la fenêtre visible.
+
 ## Marquage des parkings
 
 Les couches examinées donnent des emprises de parking et des voies de circulation internes. Les tuiles étudiées ne contiennent aucun emplacement individuel exploitable. Le moteur déduit des rangées de places de 2,5 × 4,8 m lorsqu’une voie au sol passe dans un parking de surface et laisse le dégagement nécessaire. Les croisements, cheminements, empreintes de bâtiments, îlots et ouvertures d’accès interrompent les rangées. Un parking souterrain ou en gravier reste sans marquage déduit. La déduction s’appuie sur la tuile source, puis les cellules de rendu adjacentes reprennent les mêmes coordonnées métriques.
