@@ -4,11 +4,54 @@ import Pbf from 'pbf';
 import { decodeRoadLayer, MAX_MVT_BYTES } from '../roads/mvt-roads.mjs';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
 import { ENV_LAYERS, ENV_LIMITS as L } from '../../src/generation/environment/model.ts';
-import { normalizeMapboxEnvironment } from '../../src/providers/vectors/mapbox-environment.ts';
+import { normalizeMapboxEnvironment, normalizeMapboxSurface } from '../../src/providers/vectors/mapbox-environment.ts';
+import { signedArea } from '../../src/generation/roads/convex.ts';
 import { decodeBuildingLayer } from '../buildings/mapbox-buildings.mjs';
 import { withBuildingNeighborhoods } from '../buildings/neighborhood.mjs';
 import { inferParkingSurfaces, inferStreetFrontages } from '../../src/generation/environment/street-frontages.ts';
 import { inferParkingRows } from '../../src/generation/environment/parking-layout.ts';
+
+const MAX_PEDESTRIAN_AREAS=96, MAX_PEDESTRIAN_POINTS=4096;
+function pedestrianSurfaces({z,x,y}){
+  const areas=[],scale=2**z;
+  let remaining=MAX_PEDESTRIAN_POINTS;
+  return {areas,read(feature){
+    if(areas.length>=MAX_PEDESTRIAN_AREAS||remaining<3)return;
+    const {class:kind,type,structure,layer,surface}=feature.properties;
+    const plaza=kind==='pedestrian'&&type==='pedestrian';
+    const sidewalk=kind==='path'&&type==='sidewalk', footway=kind==='path'&&type==='footway';
+    if((!plaza&&!sidewalk&&!footway)||structure!=='none'||(layer!==undefined&&layer!==0&&layer!=='0'))return;
+    const material=normalizeMapboxSurface(surface);
+    const tagged=surface==='paved'||material!=='UNKNOWN';
+    if(!tagged&&(surface||footway))return;
+    try{
+      const {paths,points}=environmentPaths(feature,remaining);
+      remaining-=points;
+      const polygons=[];
+      for(const path of paths){
+        const area=signedArea(path);
+        if(area>0)polygons.push([path]);
+        else if(area<0)polygons.at(-1)?.push(path);
+      }
+      const cover=material!=='UNKNOWN' ? material : plaza ? 'PAVERS' : 'CONCRETE';
+      const {extent}=feature;
+      for(const [outer,...holes] of polygons){
+        let west=Infinity,north=Infinity,east=-Infinity,south=-Infinity;
+        for(const [u,v] of outer){
+          west=Math.min(west,u);north=Math.min(north,v);east=Math.max(east,u);south=Math.max(south,v);
+        }
+        if(west>=extent||east<=0||north>=extent||south<=0)continue;
+        const rings=[outer,...holes].map(ring=>ring.map(([u,v])=>[(x+u/extent)/scale,(y+v/extent)/scale]));
+        const bounds=[(x+west/extent)/scale,(y+north/extent)/scale,(x+east/extent)/scale,(y+south/extent)/scale];
+        areas.push({cover,rings,bounds,pavementAuthority:tagged ? 'surface-tag' : 'mapped-footprint'});
+        if(areas.length===MAX_PEDESTRIAN_AREAS)break;
+      }
+    }catch(error){
+      if(error.message==='ENV_POINT_BUDGET')remaining=0;
+      // The land cover is optional. The road graph still uses its linework.
+    }
+  }};
+}
 
 // Buffered point labels can represent a neighbouring cell. Use global coordinates for identity.
 function mappedSigns(tile, id) {
@@ -129,7 +172,9 @@ export function environmentPaths(feature,remaining){
  * Environmental corruption is isolated: a valid road tile remains usable. */
 export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
   if(!(bytes instanceof Uint8Array)||bytes.byteLength>MAX_MVT_BYTES)throw new Error('ROAD_RESPONSE_BUDGET');
-  const tile=new VectorTile(new Pbf(bytes)),road=decodeRoadLayer(tile,id,metadata,includeBuildings);
+  const tile=new VectorTile(new Pbf(bytes));
+  const pedestrian=includeBuildings&&id.z>=15 ? pedestrianSurfaces(id) : null;
+  const road=decodeRoadLayer(tile,id,metadata,includeBuildings,pedestrian?.read);
   const buildings=includeBuildings?decodeBuildingLayer(tile,id,metadata,environmentPaths):null;
   const structure=includeBuildings?decodeStreetStructure(tile,id):null;
   try{
@@ -154,9 +199,10 @@ export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
     if(buildings?.buildings?.length)try{
       neighborhoodBuildings={...buildings,buildings:withBuildingNeighborhoods(buildings.buildings,road,layers)};
     }catch{ /* Optional architecture cannot invalidate the shared environment. */ }
-    let streetGround=[], parkingRows=[];
+    const streetGround=pedestrian?.areas??[];
+    let parkingRows=[];
     if(includeBuildings)try{
-      streetGround=[...inferStreetFrontages(neighborhoodBuildings?.buildings??[],road),...inferParkingSurfaces(road,layers)];
+      streetGround.push(...inferStreetFrontages(neighborhoodBuildings?.buildings??[],road),...inferParkingSurfaces(road,layers));
     }catch{ /* The cartographic surfaces still render when inference is unavailable. */ }
     if(includeBuildings)try{
       parkingRows=inferParkingRows(road,layers,neighborhoodBuildings?.buildings??[]);

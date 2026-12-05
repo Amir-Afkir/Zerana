@@ -13,7 +13,7 @@ import { parkingRowsForCell } from './parking-layout.js';
 import type { ParkingRow } from './parking-layout.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v13';
+export const LAND_COVER_VERSION = 'land-cover-materials-v14';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,
@@ -160,7 +160,7 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   let intersectionCount=0, frontageIntersections=0, painted=false;
 
   const raster=(rings:Polygon, color:number, priority:number, mask:readonly [number,number,number,number],
-    output=classes, ranks=priorities, excluded?:Uint8Array):boolean=>{
+    output=classes, ranks=priorities, excluded?:Uint8Array, exclusionLevel=1):boolean=>{
     const [west,north,east,south]=mask;
     if (north>=south||west>=east) return true;
     const rows:number[][]=Array.from({length:south-north},()=>[]);
@@ -183,7 +183,7 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
         for(let col=start;col<end;col++){
           // DataTexture UV row zero is south, Mercator row zero is north.
           const at=(size-1-row)*size+col;
-          if(excluded?.[at]||ranks[at]!>=priority)continue;
+          if(ranks[at]!>=priority||(excluded&&excluded[at]!>=exclusionLevel))continue;
           ranks[at]=priority;
           output[at]=color;
           painted ||= output===classes&&color!==LAND_SURFACE_IDS.UNKNOWN;
@@ -273,17 +273,25 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
       // Respect the mapped reserve and keep one raster sample clear along the
       // certified bank. Existing surveyed quays keep their higher authority.
       for(let i=0;i<ranks.length;i++){
-        if(moisture?.[i])exclusion[i]=1;
+        if(moisture?.[i])exclusion[i]=2;
         if(ranks[i]!==2)continue;
-        if(i%size>0)exclusion[i-1]=1;
-        if(i%size+1<size)exclusion[i+1]=1;
-        if(i>=size)exclusion[i-size]=1;
-        if(i+size<ranks.length)exclusion[i+size]=1;
+        if(i%size>0)exclusion[i-1]=2;
+        if(i%size+1<size)exclusion[i+1]=2;
+        if(i>=size)exclusion[i-size]=2;
+        if(i+size<ranks.length)exclusion[i+size]=2;
       }
       for(const area of localFrontages){
         const rings=area.rings.map(ring=>ring.map(([u,v])=>[x(u+Math.round(center-u)),y(v)] as const));
         const color=LAND_SURFACE_IDS[area.cover];
-        if(!raster(rings,color,area.cover==='ASPHALT'?1:2,full,classes,priorities,exclusion))break;
+        // A mapped cutout blocks estimates, but a separate mapped path can cross it.
+        const tagged=area.pavementAuthority==='surface-tag';
+        const exclusionLevel=tagged?2:1;
+        if(area.pavementAuthority){
+          const holes=rings.slice(1);
+          if(!holes.every(hole=>raster([hole],LAND_SURFACE_IDS.UNKNOWN,21,full,classes,priorities,exclusion,exclusionLevel)))break;
+        }
+        const priority=tagged?23:area.pavementAuthority?22:area.cover==='ASPHALT'?1:2;
+        if(!raster(rings,color,priority,full,classes,priorities,exclusion,exclusionLevel))break;
       }
     }
   }

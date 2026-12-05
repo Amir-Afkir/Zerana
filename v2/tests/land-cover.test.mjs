@@ -113,6 +113,34 @@ test('street frontages spare untextured reserves, mapped grass and the certified
   assert.equal(material(texture,42,32),S.PAVERS);
 });
 
+test('mapped pavement respects mapped greens, cutouts and the waterline across adjacent cells',()=>{
+  const n=2**id.level;
+  const environment=cell([layer('landuse',[
+    feature('landuse','park',[ring(1024,0,1024,4096)]),
+    feature('landuse','grass',[ring(0,0,512,4096)],1),
+  ])]);
+  const pavement={cover:'PAVERS',pavementAuthority:'surface-tag',
+    rings:[worldRing(id,0,0,4608,2048),worldRing(id,512,384,512,1024).reverse()],
+    bounds:[id.x/n,id.y/n,(id.x+4608/4096)/n,(id.y+.5)/n]};
+  const fallback={cover:'CONCRETE',pavementAuthority:'mapped-footprint',
+    rings:[worldRing(id,0,2048,4096,2048)],bounds:[id.x/n,(id.y+.5)/n,(id.x+1)/n,(id.y+1)/n]};
+  const estimate={cover:'ASPHALT',rings:[worldRing(id,0,0,4096,2048)]};
+  const polygon=worldRing(id,2048,0,512,4096).map(([u,v])=>({u:fraction(Math.round(u*n*4096),n*4096),v:fraction(Math.round(v*n*4096),n*4096)}));
+  const texture=buildLandCover(environment,id,[],[estimate],[],[{polygon,bounds:bounds(polygon)}],undefined,[pavement,fallback]);
+  assert.equal(material(texture,4,50),S.GRASS);
+  assert.equal(material(texture,12,50),S.UNKNOWN);
+  assert.equal(material(texture,20,50),S.PAVERS);
+  assert.equal(material(texture,28,12),S.UNKNOWN);
+  assert.equal(material(texture,40,50),S.ASPHALT);
+  assert.equal(material(texture,36,50),S.WATER);
+  assert.equal(material(texture,50,12),S.CONCRETE);
+  assert.equal(material(texture,63,50),S.PAVERS);
+  const east=cellId(id.level,id.x+1,id.y);
+  const next=buildLandCover({cellKey:'east',fragments:[]},east,[],[],[],undefined,undefined,[pavement]);
+  assert.equal(material(next,0,50),S.PAVERS);
+  assert.equal(material(next,9,50),S.UNKNOWN);
+});
+
 test('sand near a mapped bank gets a damp finish across a cell boundary',()=>{
   const west=cellId(21,2**20,2**20),n=2**west.level;
   const shore=worldRing(west,4200,0,2000,4096);

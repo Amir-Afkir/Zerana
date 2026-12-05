@@ -10,7 +10,7 @@ import {COVER_EDGE_BIT,COVER_ID_MASK,groundCoverTexture,stitchGroundCover} from 
 const id={z:16,x:32768,y:32768},meta={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
 const cell={scheme:'web-mercator',level:19,x:262147,y:262147};
 const ring=[[100,100],[3900,100],[3900,3900],[100,3900]],hole=[[1000,1000],[1000,2000],[2000,2000],[2000,1000]];
-function encode({bad=null,noEnvironment=false,extra=false,controls=[]}={}){
+function encode({bad=null,noEnvironment=false,extra=false,controls=[],areas=[]}={}){
  const pbf=new Pbf();
  const layers=[['road',2,[[[0,1024],[4096,1024]]],{class:'street',type:'residential',structure:'none',layer:0,oneway:'false'}]];
  if(!noEnvironment)layers.push(['water',3,[ring,hole],{}],['waterway',2,[[[0,2048],[4096,2048]]],{class:'stream'}],['landuse',3,[ring],{class:'wood'}],['landuse_overlay',3,[ring],{class:'wetland'}]);
@@ -18,18 +18,19 @@ function encode({bad=null,noEnvironment=false,extra=false,controls=[]}={}){
  for(const [name,type,paths,props] of layers)pbf.writeMessage(3,(_,p)=>{
   p.writeStringField(1,name);p.writeVarintField(15,2);p.writeVarintField(5,4096);
   const entries=Object.entries(props);
-  const controlTags=controls.map(entry=>Object.entries(entry.props));
+  const roadExtras=[...controls.map(entry=>({...entry,type:1})),...areas.map(entry=>({...entry,type:3}))];
+  const extraTags=roadExtras.map(entry=>Object.entries(entry.props));
   let tagIndex=0;
-  for(const [k,v] of [...entries,...(name==='road'?controlTags.flat():[])]){
+  for(const [k,v] of [...entries,...(name==='road'?extraTags.flat():[])]){
     p.writeStringField(3,k);p.writeMessage(4,(_,q)=>typeof v==='number'?q.writeVarintField(5,v):q.writeStringField(1,v),null);
   }
   const geom=[];let x=0,y=0;
   for(const path of paths){geom.push(9);for(let i=0;i<path.length;i++){if(i===1)geom.push((path.length-1)*8+2);const [xx,yy]=path[i],dx=xx-x,dy=yy-y;geom.push(dx<0?-2*dx-1:2*dx,dy<0?-2*dy-1:2*dy);x=xx;y=yy;}if(type===3)geom.push(15);}
   p.writeMessage(2,(_,q)=>{q.writeVarintField(1,0);q.writePackedVarint(2,entries.flatMap((_,i)=>[i,i]));q.writeVarintField(3,type);q.writePackedVarint(4,name==='water'&&bad?bad:geom);},null);
   tagIndex=entries.length;
-  if(name==='road')for(const [i,entry] of controls.entries()){
-    const tags=controlTags[i].flatMap(()=>{const index=tagIndex++;return [index,index];});
-    p.writeMessage(2,(_,q)=>{q.writePackedVarint(2,tags);q.writeVarintField(3,1);q.writePackedVarint(4,entry.geometry);},null);
+  if(name==='road')for(const [i,entry] of roadExtras.entries()){
+    const tags=extraTags[i].flatMap(()=>{const index=tagIndex++;return [index,index];});
+    p.writeMessage(2,(_,q)=>{q.writePackedVarint(2,tags);q.writeVarintField(3,entry.type);q.writePackedVarint(4,entry.geometry);},null);
   }
  },null);return pbf.finish();
 }
@@ -62,6 +63,29 @@ test('road control points keep mapped type and country without changing the rout
  assert.deepEqual(enhanced.controls.map(({kind,country})=>[kind,country]),[['signal','JP'],['stop','FR']]);
  assert.ok(enhanced.controls[1].point[0]<(id.x+1)/2**id.z);
  assert.equal(plain.controls,undefined);
+ assert.deepEqual(buildRoadGraph([enhanced]),buildRoadGraph([plain]));
+});
+test('mapped pedestrian areas retain their material and cutouts without adding road edges',()=>{
+ const geometry=[9,200,200,26,7600,0,0,7600,7599,0,15,9,1800,5799,26,0,2000,2000,0,0,1999,15];
+ const plaza={class:'pedestrian',type:'pedestrian',structure:'none'};
+ const sidewalk={class:'path',type:'sidewalk',structure:'none'};
+ const bytes=encode({noEnvironment:true,areas:[
+   {props:{...plaza,surface:'paved'},geometry},
+   {props:{...sidewalk,surface:'paving_stones'},geometry},
+   {props:sidewalk,geometry},
+   {props:{...sidewalk,type:'footway',surface:'fine_gravel'},geometry},
+   {props:{...sidewalk,type:'footway'},geometry},
+   {props:{...plaza,surface:'unpaved'},geometry},
+   {props:{...plaza,structure:'bridge',surface:'paved'},geometry},
+   {props:{...plaza,layer:-1,surface:'paved'},geometry},
+   {props:{...plaza,type:'platform',surface:'paved'},geometry},
+ ]});
+ const enhanced=decodeVectorSnapshot(bytes,id,meta,true), plain=decodeVectorSnapshot(bytes,id,meta);
+ assert.deepEqual(enhanced.streetGround.map(({cover,rings,pavementAuthority})=>[cover,rings.length,pavementAuthority]),[
+   ['PAVERS',2,'surface-tag'],['PAVERS',2,'surface-tag'],['CONCRETE',2,'mapped-footprint'],['GRAVEL',2,'surface-tag'],
+ ]);
+ assert.deepEqual(enhanced.streetGround[0].rings.map(r=>r.map(([x,y])=>[(x*2**id.z-id.x)*4096,(y*2**id.z-id.y)*4096])),[ring,hole]);
+ assert.equal(plain.streetGround,undefined);
  assert.deepEqual(buildRoadGraph([enhanced]),buildRoadGraph([plain]));
 });
 test('environment shared source: nine tiles are requested and decoded once for both road and environment',async()=>{

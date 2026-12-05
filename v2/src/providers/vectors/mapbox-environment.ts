@@ -12,10 +12,11 @@ const uses:Readonly<Record<string,ZoneUse>>=Object.freeze({agriculture:'AGRICULT
 const waters:Readonly<Record<string,WaterKind>>=Object.freeze({river:'RIVER',canal:'CANAL',stream:'STREAM',stream_intermittent:'STREAM',drain:'DRAIN',ditch:'DITCH'});
 const text=(v:unknown):string=>typeof v==='string'?v.slice(0,128):'';
 const own=<T>(map:Readonly<Record<string,T>>,k:string,fallback:T):T=>Object.prototype.hasOwnProperty.call(map,k)?map[k]!:fallback;
+export const normalizeMapboxSurface=(surface:unknown):SurfaceCover=>own(surfaces,text(surface).trim().toLowerCase(),'UNKNOWN');
 export function normalizeMapboxEnvironment(layer:EnvironmentLayer,p:Readonly<Record<string,unknown>>):EnvironmentAttributes {
   const sourceClass=text(p.class),land=layer==='landuse'||layer==='landuse_overlay';
   const sourceType=land&&sourceClass==='pitch'?text(p.sport).trim()||text(p.type):text(p.type);
-  const surface=land?own(surfaces,text(p.surface).trim().toLowerCase(),'UNKNOWN'):'UNKNOWN';
+  const surface=land?normalizeMapboxSurface(p.surface):'UNKNOWN';
   const leaf=text(p.leaf_type);
   return Object.freeze({layer,sourceClass,sourceType,
     ...(land && (leaf==='needleleaved'||leaf==='broadleaved'||leaf==='mixed')?{leafType:leaf}:{}),

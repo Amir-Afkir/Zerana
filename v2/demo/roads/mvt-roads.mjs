@@ -35,7 +35,7 @@ export function decodeRoadMvt(bytes,id,metadata){
   if(!(bytes instanceof Uint8Array)||bytes.byteLength>MAX_MVT_BYTES)throw new Error('ROAD_RESPONSE_BUDGET');
   return decodeRoadLayer(new VectorTile(new Pbf(bytes)),id,metadata);
 }
-export function decodeRoadLayer(tile,id,metadata,includeTraffic=false){
+export function decodeRoadLayer(tile,id,metadata,includeTraffic=false,readArea){
   const layer=tile.layers.road;
   // Missing road layer is a valid empty tile, but metadata must advertise roads.
   if(!layer)return {...metadata,...id,extent:4096,features:[],ignoredGeometries:0,decodedBytes:128};
@@ -44,6 +44,7 @@ export function decodeRoadLayer(tile,id,metadata,includeTraffic=false){
   let count=0,ignoredGeometries=0;
   for(let i=0;i<layer.length;i++){
     const feature=layer.feature(i);
+    if(feature.type===3)readArea?.(feature);
     if(feature.type===1&&includeTraffic&&controls.length<TRAFFIC_FIXTURES.maxPerTile) {
       try{
         const {class:kind,type,structure,layer:level,iso_3166_1:country}=feature.properties;

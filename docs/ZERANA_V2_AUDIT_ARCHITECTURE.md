@@ -118,6 +118,14 @@ Au décodage, le calcul des bandes a pris 1,80 ms par tuile en médiane et 14,72
 
 Les deux mesures appariées en marche sur le parking parisien gardent 25 cellules visibles et donnent un p95 de 66,7 et 66,6 ms. Les résultats à l’arrêt varient entre les prises. Les budgets de surface et de cache de tuiles restent bornés, et les inférences urbaines passent après la couverture cartographiée et l’eau.
 
+## Places et cheminements cartographiés
+
+Dans les 58 tuiles vectorielles des vues appariées de Paris, New York, Orléans, Semoy et Chamonix, la couche de voirie contient des polygones de places piétonnes, de trottoirs et de cheminements. Le décodeur utilise les contours, leurs découpes intérieures et le matériau renseigné. Une place simplement déclarée pavée reçoit des pavés et un trottoir reçoit du béton. Une emprise sans matériau ne peut habiller que le sol peu renseigné. Les cheminements sans matériau, les surfaces déclarées non revêtues et les plateformes, ponts et niveaux souterrains sont écartés. Les 37 tuiles témoins de Tétouan, Tokyo et d'une zone rurale n'ont fourni aucun contour admissible.
+
+Le terrain peint ces surfaces dans sa texture de matériaux existante. Les découpes cartographiées écartent les revêtements estimés. Les jardins et pelouses identifiés, les relevés précis, les berges et l'eau gardent leur priorité. Un cheminement au matériau renseigné peut traverser l'emprise générale d'un parc. Les mêmes contours servent au terrain proche et distant. La lecture réutilise le passage sur la couche de voirie et se limite à 96 contours et 4 096 points par tuile source, dans le budget de mémoire du décor.
+
+Les reprises appariées à hauteur de joueur montrent le nouveau pavage à Paris et New York et un changement de matériau dans les tuiles voisines à Orléans, Semoy et Chamonix. Les cinq reprises conservent 25 cellules visibles et les mêmes effectifs de bâtiments et d'entrées. Chacune garde le même nombre de réponses vectorielles. Les vues de Paris, Semoy et Chamonix où le compteur de rendu est disponible des deux côtés gardent respectivement 107, 172 et 118 appels.
+
 ## Marquage des parkings
 
 Les couches examinées donnent des emprises de parking et des voies de circulation internes. Les tuiles étudiées ne contiennent aucun emplacement individuel exploitable. Le moteur déduit des rangées de places de 2,5 × 4,8 m lorsqu’une voie au sol passe dans un parking de surface et laisse le dégagement nécessaire. Les croisements, cheminements, empreintes de bâtiments, îlots et ouvertures d’accès interrompent les rangées. Un parking souterrain ou en gravier reste sans marquage déduit. La déduction s’appuie sur la tuile source, puis les cellules de rendu adjacentes reprennent les mêmes coordonnées métriques.

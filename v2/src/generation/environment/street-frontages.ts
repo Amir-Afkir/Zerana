@@ -11,6 +11,7 @@ import type { EnvironmentTile } from './model.js';
 type Bounds = readonly [west:number,north:number,east:number,south:number];
 export interface StreetGroundArea extends LandCoverArea {
   readonly bounds: Bounds;
+  readonly pavementAuthority?: 'surface-tag' | 'mapped-footprint';
 }
 interface Building {
   readonly source: BuildingFootprint;
