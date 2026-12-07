@@ -164,6 +164,24 @@ GPU WebGL, le rapport donne séparément le coût de la scène sur le CPU et le 
 avec et sans rafraîchissement des ombres. Le temps GPU de la scène exclut la
 passe de réflexion de l’eau, qui la précède.
 
+### Conduire dans les secteurs réels
+
+Construire la variante de test avec le fournisseur réel configuré. Elle place
+une voiture de benchmark au début des deux trajets de référence. Le joueur
+monte à bord par l’interaction habituelle. Le test utilise ensuite les touches
+et la souris sur les routes et les collisions du secteur chargé. La voiture de
+benchmark est propre à ce build.
+
+```sh
+npm --prefix v2 run demo:build -- --mode driving-benchmark --outDir /tmp/zerana-drive
+uv run --with playwright python v2/tests/browser/driving_benchmark.py --sector semoy --build /tmp/zerana-drive
+uv run --with playwright python v2/tests/browser/driving_benchmark.py --sector orleans --build /tmp/zerana-drive
+```
+
+Le rapport mesure le déplacement, les changements de fenêtre, l’attente de
+terrain et le mouvement de caméra pendant la conduite. Les variations du
+réseau et de la charge GPU restent visibles dans les temps d’image.
+
 ### Mesurer un démarrage sur les secteurs réels
 
 Compiler avec la configuration du fournisseur déjà décrite ci-dessus. Le

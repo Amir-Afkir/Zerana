@@ -670,6 +670,10 @@ try{
   });
   details=new DistrictDetails(view, streamSession, roadSession.surfaceLayer, gameMode);
   if (gameMode) playerSession.driving=details.driving=new DrivingSession(playerSession,details);
+  if(import.meta.env.MODE==='driving-benchmark'&&gameMode){
+    import('../tests/browser/fixtures/real-driving.mjs').then(({installDrivingFixture})=>
+      installDrivingFixture(playerSession,details));
+  }
   window.__ZERANA_FACADE_DEBUG__=id=>details.facadeDiagnostics(id);
   window.__ZERANA_ROOF_DEBUG__=id=>details.roofDiagnostics(id);
   if(gameMode)streamSession.visualReadiness=gameCellReadiness;
