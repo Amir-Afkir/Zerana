@@ -26,6 +26,10 @@ import { TerrainPhysics } from '../../src/physics/terrain-physics.ts';
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { surveyedStoneBankGrade } from '../../demo/hydro/stone-bank-grade.mjs';
 import { applyBionneStreams, BIONNE_STREAM_REVISION } from '../../demo/hydro/bionne-stream-survey.mjs';
+import { appendLargeBuildingShells, prepareLargeBuildingShells } from '../../demo/buildings/large-building-shells.mjs';
+import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
+import { buildRoadSurface } from '../../src/generation/roads/surface.ts';
+import { fraction } from '../../src/generation/roads/exact.ts';
 const token='pk.hydro-fixture',z=16,x=32768,y=32768;
 const signal=()=>new AbortController().signal;
 const sourceHeight={id:'mapbox.terrain-rgb/fixture',verticalReference:'UNRESOLVED_DATUM_PREVIEW',provenance:'estimated',heightAt:()=>10,heightBounds:()=>({minimumMeters:10,maximumMeters:10})};
@@ -44,6 +48,45 @@ function fixture(options={}){
 }
 const job=(dx=3)=>({source:'mapbox',profile:'flat',allowPreview:true,token,hydro:true,engineering:false,id:cellId(19,x*8+dx,y*8+3),subdivisions:32});
 async function build(f,dx=3,sig=signal(),consume=()=>{}){const b=await f.source.build(job(dx),sig,consume);b.collider=new TriangleIndex(b.packet.positions,b.packet.indices).snapshot();return b;}
+
+test('a large mapped building shares its roof across cells and preserves a mapped tunnel mouth',()=>{
+ const level=19,scale=2**level;
+ const point=(u,v)=>[(x*8+u)/scale,(y*8+v)/scale];
+ const region=cellId(z,x,y);
+ const outer=[[.5,1.3],[5.3,1.3],[5.3,4.7],[.5,4.7]].map(p=>point(...p));
+ const building={id:'large-retail',sourceKey:'fixture',kind:'commercial',heightMeters:12,outer,holes:[]};
+ const tile={z,x,y,buildings:[building]};
+ const exact=([u,v])=>({u:fraction(Math.round(u*scale*100),scale*100),v:fraction(Math.round(v*scale*100),scale*100)});
+ const through=structure=>({edges:[{a:exact(point(.1,2.6)),b:exact(point(5.8,2.6)),
+   attributes:{structure,category:'STREET',sourceClass:'street',sourceType:'residential',layer:structure==='tunnel'?-1:null}}]});
+ const cut=prepareLargeBuildingShells([tile],region,through('ground'),sourceHeight,[]);
+ assert.equal(cut[0].roof.length,2);
+ const shells=prepareLargeBuildingShells([tile],region,through('tunnel'),sourceHeight,[]);
+ assert.equal(shells.length,1);
+ const cell=(dx,volume=shells)=>{
+   const terrain=buildTerrainCell(cellId(level,x*8+dx,y*8+2),new TerrainSampler(sourceHeight,undefined,{allowUnresolvedDatumPreview:true}),32);
+   const road=appendLargeBuildingShells(buildRoadSurface(buildRoadGraph([]),terrain),terrain,volume);
+   assert.ok(road.buildingShellTriangles>0);
+   assert.deepEqual(road.walkableIndices,road.indices);
+   const pack=(u,v,h)=>{
+     const [a,b]=point(u,v),{longitudeRad,latitudeRad}=unprojectMercator({u:a,v:b});
+     return ecefToThreeLocal(geodeticToEcef(geodeticRadians(longitudeRad,latitudeRad,meters(h))),terrain.anchor);
+   };
+   return {index:new TriangleIndex(road.positions,road.walkableIndices),pack};
+ };
+ const west=cell(0),east=cell(1);
+ assert.equal(west.index.raycast(west.pack(.3,2.6,12),[1,0,0],25),null);
+ assert.ok(west.index.raycast(west.pack(.3,2.6,16),[1,0,0],25));
+ assert.ok(west.index.raycast(west.pack(.3,2.3,12),[1,0,0],25));
+ assert.equal(east.index.raycast(east.pack(1.001,2.6,16),[1,0,0],50),null);
+ const hWest=west.index.raycast(west.pack(.999,2.6,30),[0,-1,0],20).distance;
+ const hEast=east.index.raycast(east.pack(1.001,2.6,30),[0,-1,0],20).distance;
+ assert.ok(Math.abs(hWest-8)<.001&&Math.abs(hEast-8)<.001);
+ const open=cell(0,cut);
+ assert.equal(open.index.raycast(open.pack(.3,2.6,16),[1,0,0],25),null);
+ assert.equal(open.index.raycast(open.pack(.8,2.6,30),[0,-1,0],20),null);
+ assert.ok(open.index.raycast(open.pack(.8,2.3,30),[0,-1,0],20));
+});
 
 test('the surveyed perré restores the dry towpath across cells and keeps the channel open',()=>{
  const site=(lon,lat)=>{

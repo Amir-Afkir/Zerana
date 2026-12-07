@@ -34,6 +34,7 @@ import { collectRoadCrossings, metricAt } from '../../src/generation/roads/footp
 import { placeTrafficControls } from '../../src/generation/roads/traffic-layout.ts';
 import { DEFAULT_ROAD_WIDTHS, MAX_ROAD_WIDTH_METERS, resolveRoadSurfaceStyle } from '../../src/generation/roads/surface-style.ts';
 import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { appendLargeBuildingShells, LARGE_BUILDING_REVISION, prepareLargeBuildingShells } from '../buildings/large-building-shells.mjs';
 import { mappedPedestrianPlazas, plazaNeighbourFootprints, residentialApproachNeighbours } from '../../src/generation/environment/street-frontages.ts';
 import { cutShore, mappedBanks, restoredShoreNormals, shoreFace } from './shore-mesh.mjs';
 import { surveyedQuayShoulder } from './quay-shoulder.mjs';
@@ -339,11 +340,19 @@ export class HydroSource {
         underpasses.push(passage);
       }
     }
+    const largeBuildings=[];
+    if(includeBuildings&&arcDatum===undefined&&WATER_LIMITS.regionBytes-estimatedBytes>=4096){
+      for(const shell of prepareLargeBuildingShells(data.tiles,regionId,graphContext,raw.source,profile.footprints)){
+        if(estimatedBytes+shell.bytes>WATER_LIMITS.regionBytes)continue;
+        largeBuildings.push(shell);
+        estimatedBytes+=shell.bytes;
+      }
+    }
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
     const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,orleansArc,
       bridgeProfiles:underpasses.length?[...bridgeProfiles,...underpasses]:bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
-      buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
+      buildingFootprints,largeBuildings,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
       accessRoadGraph:keepAccess?expandedAccess:undefined, accessBarriers:keepAccess?barrierPaths:[], cadastre,
       streetGround:keepStreetGround?footprintTile.streetGround:[],
       mappedPlazas:plazaNeighbours?plazas:[],plazaNeighbours:plazaNeighbours?.footprints??[],
@@ -604,7 +613,7 @@ export class HydroSource {
       const roads=buildRoadSurface(r.drapedGraph,roadTerrain,shore?.dryPanels,street,bridges.contacts);
       const walls=arcRoads?[...r.retainingWalls,...arcRoads.walls]:r.retainingWalls;
       const structured=appendRetainingWalls(bridges.appendTo(roads),roadTerrain,walls);
-      return placeArc?.appendTo(structured)??structured;
+      return placeArc ? placeArc.appendTo(structured) : appendLargeBuildingShells(structured,roadTerrain,r.largeBuildings);
     };
     let roadSurface;
     if(job.streetDetails)try{
@@ -622,7 +631,8 @@ export class HydroSource {
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
     const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
       landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[]),...(r.cadastre?.revisions??[]),
-      ...(placeArc||arcRoads?[orleansArc.PLACE_ARC_REVISION]:[])]);abort(signal);
+      ...(placeArc||arcRoads?[orleansArc.PLACE_ARC_REVISION]:[]),
+      ...(r.largeBuildings.length?[LARGE_BUILDING_REVISION]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){

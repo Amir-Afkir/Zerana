@@ -1110,6 +1110,11 @@ test('a large source envelope replaces its buffered fragments only with a comple
   const scale=2**id.z;
   assert.deepEqual(building.outer.map(([u,v])=>[(u*scale-id.x)*4096,(v*scale-id.y)*4096]).sort(),
     rect(3200,3100,5000,5100).sort());
+  const boundaryContext=new Map([[`${dropped.x}/${dropped.y}`,tiles[3]]]);
+  const fromBudgetedTiles=stitchBuildingTiles(incomplete,boundaryContext).flatMap(tile=>tile.buildings);
+  assert.equal(fromBudgetedTiles.length,1);
+  assert.deepEqual(fromBudgetedTiles[0].outer,building.outer);
+  assert.equal(fromBudgetedTiles[0].id,building.id);
 });
 
 test('bad building geometry fails independently and optional readers leave roads available',()=>{

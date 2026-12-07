@@ -327,7 +327,17 @@ Les cadrages fixes de Semoy, Orléans, Converse Street et Tétouan conservent le
 
 Les 247 m étaient la dimension d’un fragment. Les quatre tuiles sources adjacentes réunissent une emprise de 199 × 298 m, avec 61 sommets après simplification. Quatre chargements centrés chacun sur une tuile différente retrouvent la même emprise, le même identifiant et la même tuile propriétaire. La fusion d’une grande emprise attend que toutes les tuiles qui la couvrent aient une couche bâtie disponible pour la même version de la source.
 
-L’assemblage rétablit l’enveloppe dans les données géographiques. La construction du volume principal dans le générateur courant demande encore une géométrie répartie entre les cellules et des ouvertures qui respectent les passages cartographiés en tunnel. Dans le rejeu de douze tuiles d’Orléans, la médiane de l’assemblage est d’environ 148 ms pour chaque version. [Assemblage des tuiles de bâtiments](../v2/demo/buildings/building-seams.mjs)
+L’assemblage rétablit l’enveloppe dans les données géographiques. Dans le rejeu de douze tuiles d’Orléans, la médiane de l’assemblage était d’environ 148 ms pour chaque version. [Assemblage des tuiles de bâtiments](../v2/demo/buildings/building-seams.mjs)
+
+## Grandes emprises et passages publics
+
+Le générateur peut construire une grande emprise complète avec une hauteur cartographique et un volume de toiture simple. Il estime une cote de toit commune à partir des points bas du périmètre, puis découpe les faces aux limites des cellules. Seuls les bords réels de l’enveloppe et les bords des passages créent des murs. Les surfaces visibles et les collisions utilisent les mêmes triangles. Une voie de surface qui traverse l’emprise conserve un couloir ouvert. Les voies de tunnel peuvent ouvrir un passage dans la façade sous la couverture. La largeur et la hauteur des ouvertures restent estimées d’après le type de voie. La géométrie existante des tunnels continue à déterminer leur sol et les raccords aux approches. [Générateur des grandes emprises](../v2/demo/buildings/large-building-shells.mjs)
+
+Sur un toit partagé entre deux cellules, les mesures synthétiques concordent à moins d’un millimètre. Un rayon au niveau d’un véhicule traverse l’ouverture du tunnel et rencontre le mur au-dessus. Le même test vérifie l’ouverture à ciel ouvert d’une voie de surface, la collision des façades latérales et l’absence de mur à la jonction des cellules. Les quatre cadrages géographiques gardent leurs signatures de toiture de proximité et leurs 40 raccords de terrain concordent.
+
+Le budget des tuiles peut supprimer les bâtiments détaillés de tuiles périphériques. Les fragments de bord nécessaires aux grandes emprises sont conservés dans un budget temporaire de 256 Kio. Dans la vue aérienne de Place d’Arc, l’enveloppe se répartit sur 17 cellules et ajoute 586 triangles en collision. Trois tronçons de tunnel restent présents dans la même fenêtre. Les trajectoires souterraines et les finitions du centre commercial demandent encore une validation dédiée.
+
+Les parcours de conduite de 125 m à Semoy et 202 m à Orléans ont un 99e centile de 16,8 ms et zéro attente de terrain. Une image dépasse 50 ms à Orléans. Les quatre cadrages fixes conservent les mêmes toitures du générateur de proximité et les 40 raccords de relief concordent sur chaque site.
 
 ## Géométrie lointaine pendant le passage au décor détaillé
 

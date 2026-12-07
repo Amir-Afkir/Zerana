@@ -29,7 +29,7 @@ export class RoadSurfaceView {
       geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
       geometry.computeBoundingBox();geometry.computeBoundingSphere();
       const mesh = new THREE.Mesh(geometry,material);mesh.visible=false;mesh.renderOrder=2;
-      mesh.receiveShadow=true;mesh.castShadow=!!packet.bridges;
+      mesh.receiveShadow=true;mesh.castShadow=Boolean(packet.bridges||packet.buildingShellTriangles);
       cell.root.add(mesh);
       for(const resource of [geometry,material]){this.view.own(resource);cell.resources.add(resource);}
       return {cell,packet,mesh,geometry,material,disposed:false};

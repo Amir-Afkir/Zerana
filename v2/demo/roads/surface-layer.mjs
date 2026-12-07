@@ -191,6 +191,7 @@ export class RoadSurfaceLayer {
   report() {
     const cells=[...this.records].map(([key,r])=>({key,triangles:r.packet.triangleCount,walkableTriangles:(r.streetIndex??r.bundle.streetIndex)?.triangleCount||0,bytes:r.bytes,
       bridgeKeys:r.packet.bridges?.keys??[],bridgeTriangles:r.packet.bridges?.triangleCount??0,
+      buildingShellTriangles:r.packet.buildingShellTriangles??0,
       geometryId:r.handle.geometry.uuid,bundled:r.bundled===true,terrainSourceId:r.bundle.packet.sourceId,visible:r.cell.root.visible&&r.handle.mesh.visible}));
     const collidersAdded=cells.filter(c=>c.walkableTriangles>0).length;
     window.__ZERANA_ROAD_SURFACE_DEBUG__={enabled:this.enabled,cells,completed:this.completed,reused:this.reused,

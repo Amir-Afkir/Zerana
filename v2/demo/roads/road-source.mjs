@@ -16,6 +16,7 @@ import { applyLoireTrailSurvey, LOIRE_TRAIL_CREDIT } from '../regional/trail-sur
 export const ROAD_HTTP_LIMIT=32;
 const TILESET='mapbox.mapbox-streets-v8';
 const MAX_BUILDING_BATCH_BYTES=2*1048576;
+const MAX_BUILDING_BOUNDARY_BYTES=256*1024;
 const MAX_VECTOR_BATCH_BYTES=32*1048576;
 const tileKey=({z,x,y})=>`${z}/${x}/${y}`;
 const withoutParkingPaint=t=>({...t,parkingRows:[],parkingRowsBytes:0,decodedBytes:t.decodedBytes-(t.parkingRowsBytes||0)});
@@ -112,6 +113,20 @@ export class RoadSource {
         if(survey)roofs.set(key,survey);
       }
       let payload=0,environmentDropped=false,buildingBytes=0;
+      let boundaryBytes=0;
+      const boundaryContext=new Map();
+      const dropBuildings=tile=>{
+        if(tile.buildingBytes&&tile.buildingFragments?.length){
+          const bytes=tile.buildingFragments.reduce((sum,{building})=>sum+640+48*(building.outer.length+
+            building.holes.reduce((total,hole)=>total+hole.length,0)),0);
+          if(boundaryBytes+bytes<=MAX_BUILDING_BOUNDARY_BYTES){
+            boundaryContext.set(`${tile.x}/${tile.y}`,{providerId:tile.providerId,version:tile.version,
+              buildingBytes:tile.buildingBytes,buildingError:tile.buildingError,buildingFragments:tile.buildingFragments});
+            boundaryBytes+=bytes;
+          }
+        }
+        return withoutBuildings(tile);
+      };
       const prefetch=index=>{
         const key=tileKey(ordered[index]);
         if(warm.has(`${key}:${Number(includeBuildings)}`)||this.encoded.peek(key))return;
@@ -142,7 +157,7 @@ export class RoadSource {
           this.decodedSnapshots++;this.cache.set(cacheKey,tile,tile.decodedBytes);
         }
         if(environmentDropped)tile=withoutEnvironment(tile);
-        if(buildingBytes+buildingCost(tile)>MAX_BUILDING_BATCH_BYTES)tile=withoutBuildings(tile);
+        if(buildingBytes+buildingCost(tile)>MAX_BUILDING_BATCH_BYTES)tile=dropBuildings(tile);
         buildingBytes+=buildingCost(tile);
         tiles.push(tile);payload+=tile.decodedBytes;
         for(let i=tiles.length-1;i>=0&&payload>MAX_VECTOR_BATCH_BYTES;i--){
@@ -164,7 +179,7 @@ export class RoadSource {
           const bytes=buildingCost(tiles[i]);
           if(!bytes)continue;
           payload-=bytes+(tiles[i].streetGroundBytes||0);buildingBytes-=bytes;
-          tiles[i]=withoutBuildings(tiles[i]);
+          tiles[i]=dropBuildings(tiles[i]);
         }
         if(payload>MAX_VECTOR_BATCH_BYTES){
           // Do not turn environmental complexity into a regression for roads.
@@ -178,7 +193,9 @@ export class RoadSource {
       const attribution=[this.metadata.attribution,...(tiles.some(tile=>tile.roofSurveyRevision)?[ROOF_SURVEY_CREDIT]:[]),
         ...(tiles.some(tile=>tile.stationMatches)?[STATION_OSM_CREDIT]:[]),
         ...(tiles.some(tile=>tile.trailSurveyRevision)?[LOIRE_TRAIL_CREDIT]:[])].join(' · ');
-      return {tiles:includeBuildings?stitchBuildingTiles(tiles):tiles,attribution,attempts,sourceZoom:z,
+      const assembled=includeBuildings ? stitchBuildingTiles(tiles,boundaryContext) : tiles;
+      return {tiles:assembled.reduce((sum,tile)=>sum+tile.decodedBytes,0)<=MAX_VECTOR_BATCH_BYTES?assembled:tiles,
+        attribution,attempts,sourceZoom:z,
         cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){
       batch.abort();

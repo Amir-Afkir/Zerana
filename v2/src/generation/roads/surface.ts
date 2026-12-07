@@ -41,6 +41,7 @@ export interface RoadSurfacePacket {
   readonly walkableIndices: Uint16Array;
   readonly bridges?: { readonly keys: readonly string[]; readonly triangleCount: number;
     readonly structures?: readonly RoadSurfaceBridge[] };
+  readonly buildingShellTriangles?: number;
   readonly triangleCount: number; readonly primitiveCount: number;
   readonly junctionCount: number; readonly estimatedWidthCount: number;
   readonly sourceTiles: readonly string[];
@@ -335,6 +336,8 @@ export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket):
       p.indices.some(i => i >= p.positions.length / 3) || p.triangleCount !== p.indices.length / 3 ||
       !(p.walkableIndices instanceof Uint16Array) || p.walkableIndices.length % 3 !== 0 ||
       p.walkableIndices.length > p.indices.length || p.walkableIndices.some(i => i >= p.positions.length / 3) ||
+      (p.buildingShellTriangles!==undefined&&(!Number.isSafeInteger(p.buildingShellTriangles)||
+        p.buildingShellTriangles<1||p.buildingShellTriangles*3>p.walkableIndices.length))||
       (p.bridges!==undefined&&(!p.bridges||!Array.isArray(p.bridges.keys)||!p.bridges.keys.length||p.bridges.keys.length>64||
         p.bridges.keys.some(key=>typeof key!=='string'||!key||key.length>256)||
         new Set(p.bridges.keys).size!==p.bridges.keys.length||!Number.isSafeInteger(p.bridges.triangleCount)||
