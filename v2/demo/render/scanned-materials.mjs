@@ -1,38 +1,71 @@
 import * as THREE from 'three';
+import { extractScanRows, SCAN_SIZE } from './scan-atlas.mjs';
 
 // Each column is one seamless physical surface. Both rows are linear data:
 // a colour multiplier for the authored palette, then tangent XY and roughness.
 const LAYERS = 12;
-const SIZE = 256;
+const SIZE = SCAN_SIZE;
+const SCAN_URL=new URL('../assets/streets/street-materials.webp',import.meta.url);
+const BIOME_URL=new URL('../assets/streets/biome-materials.webp',import.meta.url);
 export const SCAN = Object.freeze({ plaster:0, stone:1, tile:2, gravel:3, brick:4,
   slate:5, concrete:6, asphalt:7, grass:8, pavers:9, sand:10, forestFloor:11, snow:12, beach:13, rock:14 });
 
 export function createScannedMaterials(anisotropy) {
   const uniforms = { streetColor:{value:null}, streetNormalRough:{value:null}, streetScansReady:{value:0}, biomeScansReady:{value:0} };
-  let loading, extraLoading, disposed=false, extraImage;
+  let loading, extraLoading, disposed=false, extraRows, worker, serial=0, workerDecodes=0;
   const total=LAYERS+3;
-  function load() {
-    if (loading || disposed) return loading;
+  const layerBytes=SIZE*SIZE*4;
+  const requests=new Map(), readyTextures=new WeakSet();
+  const closeWorker=()=>{
+    worker?.terminate();
+    worker=null;
+    for(const {reject} of requests.values())reject(new Error('STREET_ATLAS_WORKER'));
+    requests.clear();
+  };
+  async function decode(url,columns) {
+    if(typeof Worker==='function'&&typeof OffscreenCanvas==='function')try {
+      if(!worker){
+        worker=new Worker(new URL('./scan-atlas.worker.mjs',import.meta.url),{type:'module'});
+        worker.onmessage=({data:{id,rows,failed}})=>{
+          const request=requests.get(id);
+          if(!request)return;
+          requests.delete(id);
+          if(failed)request.reject(new Error('STREET_ATLAS_DECODE'));
+          else request.resolve(rows);
+          if(!requests.size)closeWorker();
+        };
+        worker.onerror=closeWorker;
+        worker.onmessageerror=closeWorker;
+      }
+      const rows=await new Promise((resolve,reject)=>{
+        const id=++serial;
+        requests.set(id,{resolve,reject});
+        try{worker.postMessage({id,url:url.href,columns});}
+        catch(error){requests.delete(id);reject(error);}
+      });
+      workerDecodes++;
+      return rows;
+    } catch { if(disposed)return null; }
     const image=new Image();
     image.decoding='async';
-    image.src=new URL('../assets/streets/street-materials.webp',import.meta.url).href;
-    loading=image.decode().then(()=>{
-      if(disposed || image.width!==SIZE*LAYERS || image.height!==SIZE*2)return;
-      const canvas=document.createElement('canvas');
-      canvas.width=SIZE; canvas.height=SIZE*LAYERS;
-      const ctx=canvas.getContext('2d',{willReadFrequently:true});
-      if(!ctx)return;
+    image.src=url.href;
+    await image.decode();
+    return disposed?null:extractScanRows(image,columns,document.createElement('canvas'));
+  }
+  function load() {
+    if (loading || disposed) return loading;
+    loading=decode(SCAN_URL,LAYERS).then(rows=>{
+      if(disposed||!rows)return;
       for(const [row,target] of [uniforms.streetColor,uniforms.streetNormalRough].entries()){
-        for(let i=0;i<LAYERS;i++)ctx.drawImage(image,i*SIZE,row*SIZE,SIZE,SIZE,0,i*SIZE,SIZE,SIZE);
-        const bytes=ctx.getImageData(0,0,canvas.width,canvas.height).data;
-        const data=new Uint8Array(SIZE*SIZE*total*4);
-        data.set(bytes);
+        const data=new Uint8Array(layerBytes*total);
+        data.set(rows[row]);
         const texture=new THREE.DataArrayTexture(data,SIZE,SIZE,total);
         texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
         texture.minFilter=THREE.LinearMipmapLinearFilter;
         texture.magFilter=THREE.LinearFilter;
         texture.generateMipmaps=true;
         texture.anisotropy=Math.min(4,anisotropy);
+        texture.onUpdate=()=>readyTextures.add(texture);
         texture.needsUpdate=true;
         target.value=texture;
       }
@@ -42,35 +75,28 @@ export function createScannedMaterials(anisotropy) {
     return loading;
   }
   function applyExtra() {
-    if(disposed || !extraImage || !uniforms.streetScansReady.value)return;
-    const canvas=document.createElement('canvas');
-    canvas.width=SIZE; canvas.height=SIZE;
-    const ctx=canvas.getContext('2d',{willReadFrequently:true});
-    if(!ctx)return;
+    if(disposed||!extraRows||!uniforms.streetScansReady.value)return;
     for(const [row,target] of [uniforms.streetColor,uniforms.streetNormalRough].entries()){
       const texture=target.value;
-      for(let col=0;col<3;col++){
-        ctx.drawImage(extraImage,col*SIZE,row*SIZE,SIZE,SIZE,0,0,SIZE,SIZE);
-        texture.image.data.set(ctx.getImageData(0,0,SIZE,SIZE).data,(LAYERS+col)*SIZE*SIZE*4);
-      }
+      texture.image.data.set(extraRows[row],LAYERS*layerBytes);
+      if(readyTextures.has(texture))for(let layer=LAYERS;layer<total;layer++)texture.addLayerUpdate(layer);
       texture.needsUpdate=true;
     }
     uniforms.biomeScansReady.value=1;
-    extraImage=null;
+    extraRows=null;
   }
   function loadBiomes() {
     if(extraLoading || disposed)return extraLoading;
-    const image=new Image();
-    image.decoding='async';
-    image.src=new URL('../assets/streets/biome-materials.webp',import.meta.url).href;
-    extraLoading=image.decode().then(()=>{
-      if(disposed || image.width!==SIZE*3 || image.height!==SIZE*2)return;
-      extraImage=image; applyExtra();
+    extraLoading=decode(BIOME_URL,3).then(rows=>{
+      if(disposed||!rows)return;
+      extraRows=rows;
+      applyExtra();
     }).catch(()=>{});
     return extraLoading;
   }
-  return {uniforms,load,loadBiomes,dispose(){
+  return {uniforms,load,loadBiomes,get workerDecodes(){return workerDecodes;},dispose(){
     disposed=true;
+    closeWorker();
     uniforms.streetColor.value?.dispose();
     uniforms.streetNormalRough.value?.dispose();
   }};

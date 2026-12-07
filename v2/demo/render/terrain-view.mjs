@@ -507,6 +507,7 @@ export class TerrainView{
     const samples=this.frameIntervals.slice(0,Math.min(this.frameSamples,this.frameIntervals.length)).sort();
     return {roadCells:this.cellViews.filter(c=>c.roadDebug).map(c=>({key:`web-mercator/${c.packet.id.level}/${c.packet.id.x}/${c.packet.id.y}`,geometryId:c.roadDebug.geometry.uuid,visible:c.roadDebug.visible&&c.root.visible,segments:c.roadDebug.geometry.attributes.position.count/2})),geometries:this.renderer.info.memory.geometries,textures:this.renderer.info.memory.textures,
       frameP95Ms:samples.length>=30?samples[Math.ceil(.95*samples.length)-1]:null,
+      scanWorkerDecodes:this.scans.workerDecodes,
       drawCalls:this.renderer.info.render.calls,altitudeAuthority:this.cellViews[0]?.packet.altitudeAuthority,
       texturedCells:this.cellViews.filter(cell=>cell.photoMaterial).length,
       landCoverCells:this.cellViews.filter(cell=>cell.groundMaterial.map).length,photoReference:this.photoReference,markerHeightMeters:MARKER_HEIGHT_METERS,
