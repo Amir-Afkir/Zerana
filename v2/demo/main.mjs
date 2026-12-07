@@ -968,9 +968,10 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
           reason='checkpoint-reseated';
         }
         const districtPending=districtScenery&&!districtScenery.ready&&!districtScenery.failed.size;
-        // Consume packets already on the way while the initial window owns
-        // the worker and the loading screen still covers the first draws.
+        // The visible horizon can keep filling once its initial relief and
+        // scenery are on screen. The worker may still be extending the ring.
         const realSceneryPending=streamSession.config?.sceneryPreview&&!view.photoReference&&
+          (horizon?.scenery.size??0)<SCENERY_VISIBLE_SECTORS&&
           (pendingRelief.size||pendingScenery.size||streamSession.pool?.sceneryPending);
         if(!reason&&(districtPending||realSceneryPending)){
           sceneryDeadline??=performance.now()+1600;
