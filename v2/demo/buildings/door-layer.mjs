@@ -90,12 +90,29 @@ export class DoorLayer {
   }
 
   add(cell, plans, physics) {
+    return this.commit(this.stage(cell,plans,physics));
+  }
+
+  stage(cell, plans, physics) {
     if (!plans.length || !physics) return null;
+    const floors=indexFor(plans.flatMap(plan => plan.surfaces));
     const {meshes,visuals}=this.visuals.stage(plans);
-    const handle = { cell, doors:[], meshes, floors:indexFor(plans.flatMap(plan => plan.surfaces)), physics };
+    const handle = { cell, doors:[], meshes, floors, physics };
     const rooms = new Map(plans.filter(plan=>plan.room).map(plan=>[plan.building,plan]));
+    handle.doors = plans.map((plan,index)=>({plan,room:rooms.get(plan.building),visual:visuals[index],handle}));
+    try { this.prepareTargets(handle); }
+    catch(error) {
+      this.discard(handle);
+      throw error;
+    }
+    return handle;
+  }
+
+  prepareTargets(handle) {
     const savedAliases=new Map();
-    handle.doors = plans.map((plan,index) => {
+    let changed=false;
+    for (const door of handle.doors) {
+      const {plan}=door;
       let target = this.open.has(plan.id);
       if(plan.building.savedDoorAliases?.length){
         const base=doorKey(plan.building), suffix=plan.id.slice(base.length);
@@ -106,17 +123,32 @@ export class DoorLayer {
           target=true;
         }
       }
-      return {plan,room:rooms.get(plan.building),visual:visuals[index],target,progress:Number(target),handle};
-    });
-    for (const door of handle.doors) this.render(door);
-    if (!this.collide(handle)) {
-      for (const mesh of handle.meshes) mesh.dispose();
+      if(door.target===target)continue;
+      door.target=target;
+      door.progress=Number(target);
+      this.render(door);
+      changed=true;
+    }
+    if(changed)handle.initialLeaves=indexFor(handle.doors.flatMap(leafTriangles));
+    return savedAliases;
+  }
+
+  commit(handle) {
+    if(!handle)return null;
+    const savedAliases=this.prepareTargets(handle);
+    if (!handle.physics.setBuildingPortals(handle.cell.packet,handle.floors,handle.initialLeaves)) {
+      this.discard(handle);
       return null;
     }
+    delete handle.initialLeaves;
     for(const [alias,id] of savedAliases){this.open.delete(alias);this.open.add(id);}
-    cell.root.add(...handle.meshes);
-    if(cell.root.visible)this.visuals.invalidateShadows();
+    handle.cell.root.add(...handle.meshes);
+    if(handle.cell.root.visible)this.visuals.invalidateShadows();
     return handle;
+  }
+
+  discard(handle) {
+    for (const mesh of handle?.meshes??[]) { mesh.removeFromParent(); mesh.dispose(); }
   }
 
   render(door) {
@@ -133,7 +165,7 @@ export class DoorLayer {
     if (this.approaching?.handle===handle) this.approaching=null;
     for (const door of handle.doors) this.animating.delete(door);
     handle.physics.setBuildingPortals(handle.cell.packet,null,null);
-    for (const mesh of handle.meshes) { mesh.removeFromParent(); mesh.dispose(); }
+    this.discard(handle);
     if(handle.cell.root.visible)this.visuals.invalidateShadows();
   }
 

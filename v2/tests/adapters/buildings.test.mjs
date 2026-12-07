@@ -1505,12 +1505,23 @@ test('a quick opening keeps the leaf closed until the shared room is ready', () 
   const garage={...plan,id:'house/garage',hinge:[4,0,0],width:2.5,room:undefined,loading:true};
   const foot=[5.25,0,-1.2];
   const pose={foot,footEcef:threeLocalToEcef(foot,terrain.anchor),forward:[0,0,1],up:[0,1,0]};
-  const physics={setBuildingPortals:()=>true,move:({foot},delta)=>({position:foot.map((value,i)=>value+delta[i])})};
+  let published=0;
+  const physics={setBuildingPortals:()=>{published++;return true;},move:({foot},delta)=>({position:foot.map((value,i)=>value+delta[i])})};
   let ready=false;
   const doors=new DoorLayer(undefined,()=>ready);
-  const portals=doors.add(cell,[plan,garage],physics);
-  const [entrance,shutter]=portals.doors;
-  const records=new Map([['cell',{portals}]]);
+  const staged=doors.stage(cell,[plan,garage],physics);
+  assert.equal(published,0);
+  assert.equal(cell.root.children.length,0);
+  doors.open.add('house');
+  const portals=doors.commit(staged);
+  assert.equal(published,1);
+  assert.ok(cell.root.children.length>0);
+  assert.equal(portals.doors[0].progress,1);
+  doors.release(portals);
+  doors.open.delete('house');
+  const closed=doors.add(cell,[plan,garage],physics);
+  const [entrance,shutter]=closed.doors;
+  const records=new Map([['cell',{portals:closed}]]);
 
   const approach={...pose,foot:[5.25,0,-4.05]};
   approach.footEcef=threeLocalToEcef(approach.foot,terrain.anchor);
@@ -1530,7 +1541,7 @@ test('a quick opening keeps the leaf closed until the shared room is ready', () 
   doors.update(.08,records,pose,terrain.anchor);
   assert.ok(shutter.progress>0);
   assert.equal(entrance.progress,0);
-  doors.release(portals);
+  doors.release(closed);
   doors.dispose();
 });
 

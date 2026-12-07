@@ -98,7 +98,8 @@ async def verify_slow_resume_retains_world(browser, url):
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await asyncio.wait_for(requested.wait(), 20)
         await page.wait_for_timeout(33000)
-        assert await page.locator('#game').get_attribute('data-state') == 'loading'
+        state = await page.locator('#game').get_attribute('data-state')
+        assert state == 'loading', (state, await page.evaluate('window.__ZERANA_GAME_VIEW_DEBUG__'))
         assert await page.locator('#viewport').evaluate('el => getComputedStyle(el).visibility') == 'hidden'
         await page.locator('#game[data-state="error"]').wait_for(timeout=22000)
         expired = await page.evaluate('window.__ZERANA_GAME_VIEW_DEBUG__')

@@ -82,6 +82,8 @@ export class TerrainView{
     this.controls.minDistance=1;this.controls.maxDistance=15000;
     this.scene.add(new THREE.HemisphereLight(0xe8f4ff,0x273948,2));
     const light=new THREE.DirectionalLight(0xffffff,2.2);light.position.set(1000,1800,600);this.scene.add(light);
+    this.shadowLight=light;
+    this.shadowBounds=new THREE.Sphere();
     this.patchRoot=new THREE.Group();this.patchRoot.matrixAutoUpdate=false;this.scene.add(this.patchRoot);
     this.resources=new Set();this.cellViews=[];this.cellIndex=new Map();
     this.photoReference=false;this.aerialDepth=false;
@@ -189,6 +191,15 @@ export class TerrainView{
     }
   }
   findCell(id){return this.cellIndex.get(renderCellKey(id));}
+  touchesShadowVolume(mesh){
+    const {shadow}=this.shadowLight;
+    if(!shadow.map||this.renderer.shadowMap.needsUpdate||!mesh.boundingSphere)return true;
+    mesh.updateWorldMatrix(true,false);
+    this.shadowBounds.copy(mesh.boundingSphere).applyMatrix4(mesh.matrixWorld);
+    // Include the maximum displacement of wind-animated street foliage.
+    this.shadowBounds.radius+=2;
+    return shadow.getFrustum().intersectsSphere(this.shadowBounds);
+  }
   stitchGround({level,x,y}) {
     const n=2**level;
     const tileAt=(u,v)=>this.findCell({level,x:(u+n)%n,y:v})?.groundMaterial?.[groundCover];

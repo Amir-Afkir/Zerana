@@ -293,7 +293,7 @@ function treeBatches(trees, { min, max }) {
   return buckets.filter(bucket => bucket.length);
 }
 
-function updatePlantLod(lod, camera, force) {
+function updatePlantLod(lod, camera, force, touchesShadow) {
   const { entries, levels, bands, matrices, colors, range } = lod;
   let changed = force;
   for (const [i, { position: [x, y, z] }] of entries.entries()) {
@@ -305,6 +305,8 @@ function updatePlantLod(lod, camera, force) {
   }
   if (!changed) return false;
 
+  // Both bounds matter. An instance leaving a band can remove a shadow.
+  const previousShadow=levels.some(mesh=>mesh.visible&&mesh.castShadow&&touchesShadow(mesh));
   for (const mesh of levels) mesh.count = 0;
   for (const [i, band] of bands.entries()) {
     if (band === 2) continue;
@@ -320,7 +322,7 @@ function updatePlantLod(lod, camera, force) {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
   }
-  return levels.some(mesh => mesh.castShadow);
+  return previousShadow||levels.some(mesh=>mesh.visible&&mesh.castShadow&&touchesShadow(mesh));
 }
 
 /** The owning cell controls visibility and rebase for street scenery. */
@@ -589,8 +591,9 @@ export class StreetGreeneryView {
     const camera = this.view.camera.getWorldPosition(this.localCamera);
     handle.group.worldToLocal(camera);
     const visibleCell=handle.cell.root.visible;
-    for (const plant of handle.plants) if (updatePlantLod(plant, camera, force)) {
-      if(visibleCell)this.view.renderer.shadowMap.needsUpdate = true;
+    const touchesShadow=mesh=>visibleCell&&(this.view.touchesShadowVolume?.(mesh)??true);
+    for (const plant of handle.plants) if (updatePlantLod(plant, camera, force,touchesShadow)) {
+      this.view.renderer.shadowMap.needsUpdate = true;
     }
     for (const { near, distant, body } of handle.loadLevels) {
       const { center, radius } = near.boundingSphere;
@@ -599,7 +602,8 @@ export class StreetGreeneryView {
         ? (near.visible ? VEHICLE_LOD_OUT_METERS : VEHICLE_LOD_IN_METERS)
         : (near.visible ? CANOPY_LOD_OUT_METERS : CANOPY_LOD_IN_METERS);
       const visible = distance < threshold;
-      if (visibleCell && visible !== near.visible && near.castShadow) this.view.renderer.shadowMap.needsUpdate = true;
+      if (visible !== near.visible && near.castShadow && (touchesShadow(near)||distant&&touchesShadow(distant)))
+        this.view.renderer.shadowMap.needsUpdate = true;
       near.visible = visible;
       if (distant) distant.visible = !near.visible;
     }

@@ -92,6 +92,7 @@ export class DistrictDetails {
     if (this.pendingInterior?.detail===detail) this.cancelInterior();
     const terrain = detail.road.bundle.packet;
     detail.shelter?.owner.release(detail.shelter);
+    this.doors?.discard(detail.stagedPortals);
     this.doors?.release(detail.portals);
     if (detail.hasWalls) this.stream.player.physics?.setBuildingWalls(terrain, null);
     if (detail.hasVehicles) this.stream.player.physics?.setParkedVehicles(terrain, null);
@@ -289,7 +290,8 @@ export class DistrictDetails {
       const foot = ecefToThreeLocal(player.state.ecefPosition, terrain.anchor);
       const spawn = ecefToThreeLocal(this.stream.player.origin, terrain.anchor);
       const plans = detail.building?.doors??[];
-      if (plans.length) detail.portals = this.doors?.add(detail.building.cell,plans,this.stream.player.physics);
+      detail.portals=this.doors?.commit(detail.stagedPortals);
+      detail.stagedPortals=null;
       if(detail.portals)detail.portals.detail=detail;
       const entries = detail.portals ? this.wallEntries(plans) : undefined;
       const {gardenWalls=[],gardenSolids,soffits}=detail.building??{};
@@ -460,10 +462,17 @@ export class DistrictDetails {
       } else if (detail.stage === 'building-upload' && allowUpload) {
         this.didWarmDetails=!!detail.building;
         this.buildings.warm(detail.building);
-        detail.stage = detail.trees ? 'greenery-upload' : 'commit';
+        detail.stage = detail.trees ? 'greenery-upload' : detail.building?.doors.length&&this.doors ? 'portals' : 'commit';
       } else if (detail.stage === 'greenery-upload' && allowUpload) {
         this.didWarmDetails=true;
-        if(this.greenery.warmNext(detail.trees))detail.stage='commit';
+        if(this.greenery.warmNext(detail.trees))detail.stage=detail.building?.doors.length&&this.doors ? 'portals' : 'commit';
+      } else if (detail.stage === 'portals' && allowUpload) {
+        detail.stagedPortals=this.doors.stage(detail.building.cell,detail.building.doors,this.stream.player.physics);
+        detail.stage=detail.stagedPortals ? 'portal-upload' : 'commit';
+      } else if (detail.stage === 'portal-upload' && allowUpload) {
+        this.didWarmDetails=true;
+        this.buildings.view.warmMeshes(detail.stagedPortals.meshes);
+        detail.stage='commit';
       } else if (detail.stage === 'commit' && allowUpload) {
         if(this.districtPrepared(detail,deadline)){
           this.didWarmDetails=true;
