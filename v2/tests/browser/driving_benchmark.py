@@ -93,9 +93,12 @@ async def run(url):
                                                 'longitude': math.radians(PARKING['longitude']),
                                                 'latitude': math.radians(PARKING['latitude'])})
             profile = await page.evaluate('window.__ZERANA_RENDER_PROFILE__.snapshot()')
-            report.update(viewReady=initial, browser=browser.version, render=profile, errors=errors)
+            prepared_hits = await page.evaluate('window.__ZERANA_STREAM_DEBUG__.preparedHits')
+            report.update(viewReady=initial, browser=browser.version, render=profile, preparedHits=prepared_hits, errors=errors)
             print(json.dumps(report, indent=2))
             assert not errors and not report['runtimeError'] and report['switches'] >= 2, report
+            if os.getenv('ZERANA_TEST_PREPARED_DIR'):
+                assert prepared_hits >= 9, report
             await context.close()
         finally:
             await browser.close()
@@ -106,6 +109,9 @@ if __name__ == '__main__':
         base = Path(folder) / 'Zerana'
         base.mkdir()
         (base / 'v2').symlink_to(ROOT / 'demo-dist', target_is_directory=True)
+        if os.getenv('ZERANA_TEST_PREPARED_DIR'):
+            (Path(folder) / 'prepared').symlink_to(Path(os.environ['ZERANA_TEST_PREPARED_DIR']).resolve(),
+                                                  target_is_directory=True)
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(QuietHandler, directory=folder))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

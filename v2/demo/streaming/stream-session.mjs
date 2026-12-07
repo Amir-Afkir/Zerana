@@ -191,6 +191,7 @@ export class StreamSession {
     this.maxStageMs={};this.maxCellWorkMs=0;this.currentCellWorkMs=0;
     this.workerBuildMs=0;this.admissionWorkMs=0;
     this.diskHits=0;this.workerCompleted=0;this.evicted=0;
+    this.preparedHits=seed?.preparedHits??0;
     this.installed=0;this.peakCells=this.loaded.size;this.peakQueuedBytes=0;this.maxCommitMs=0;
     this.persistent=this.$('stream-cache').checked&&this.config.source==='synthetic';
     for(const [key,bundle] of this.loaded)this.scheduler.seed({key,id:bundle.packet.id,priority:0,distanceMeters:0,visible:true,physics:true});
@@ -348,6 +349,7 @@ export class StreamSession {
     }).then(result=>{
       account(result.attempts);if(epoch!==this.epoch||this.disposed)return;
       this.workerCompleted++;if(result.cacheHit)this.diskHits++;
+      if(result.preparedHit)this.preparedHits++;
       this.workerBuildMs+=result.generationMs??0;
       this.sourceCacheBytes=result.sourceCacheBytes;
       validatePacket(result.bundle,input);
@@ -594,7 +596,7 @@ export class StreamSession {
       renderedKeys:[...this.loaded.keys()],pinnedKeys:[...(this.pinned||[])],centerKey:this.plan?.centerKey,
       cells:this.loaded.size,peakCells:this.peakCells||this.loaded.size,maxCells:STREAM_LIMITS.maxCells,
       loadedBytes:[...this.loaded.values()].reduce((n,v)=>n+residentBytes(v),0),
-      cacheBytes:this.cache?.bytes||0,cacheEntries:this.cache?.size||0,cacheHits:this.cache?.hits||0,diskHits:this.diskHits||0,
+      cacheBytes:this.cache?.bytes||0,cacheEntries:this.cache?.size||0,cacheHits:this.cache?.hits||0,diskHits:this.diskHits||0,preparedHits:this.preparedHits||0,
       sourceCacheBytes:this.sourceCacheBytes||0,httpCharged:this.httpCharged||0,httpActual:this.httpActual||0,httpLimit:this.requestLimit,
       maxCommitMs:this.maxCommitMs||0,peakQueuedBytes:this.peakQueuedBytes||0,
       scheduler:this.scheduler?.snapshot()||null};

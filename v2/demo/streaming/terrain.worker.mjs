@@ -10,6 +10,7 @@ import { syntheticElevation } from '../../src/generation/terrain/synthetic-eleva
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { loadMapboxPatch } from '../providers/mapbox-raster.mjs';
 import { IndexedPacketCache } from './indexed-cache.mjs';
+import { PreparedTileSource } from './prepared-tile.mjs';
 import { packetBytes, validatePacket, transferBuffers } from './packet.mjs';
 import { STREAM_LIMITS } from '../../src/streaming/selection.ts';
 import { buildingPacketBytes, fitBuildingPacket } from '../../src/generation/buildings/model.ts';
@@ -17,6 +18,7 @@ import { buildingPacketBytes, fitBuildingPacket } from '../../src/generation/bui
 const byteCache = new WeightedLru(16 * 1024 * 1024,128);
 const imageryBytes = new WeightedLru(4 * 1024 * 1024,32);
 let current = null, disk = null, realRoads = null, hydroSource = null;
+let preparedSource;
 let imageryToken=null;
 let reliefToken=null;
 const publishedRelief=new Set();
@@ -143,13 +145,13 @@ self.onmessage = async ({data}) => {
   if(terrain){clearTimeout(sceneryTimer);sceneryTimer=null;}
   current={revision:ticket.revision,controller,terrain};let attempts=0,fallback='STREAM_JOB_ERROR';
   const started=performance.now();
-  const publishBundle=(bundle,cacheHit,sourceCacheBytes,sceneryPending=false)=>{
+  const publishBundle=(bundle,cacheHit,sourceCacheBytes,sceneryPending=false,preparedHit=false)=>{
     fallback='STREAM_PACKET_PREPARATION_ERROR';
     validatePacket(bundle,job);
     if(controller.signal.aborted)throw new DOMException('Cancelled','AbortError');
     if(!bundle.collider)throw new Error('INVALID_PREPARED_COLLIDER');
     fallback='STREAM_RESULT_TRANSFER_ERROR';
-    self.postMessage({kind:'result',ticket,bundle,attempts,cacheHit,...(sceneryPending?{sceneryPending:true}:{}),
+    self.postMessage({kind:'result',ticket,bundle,attempts,cacheHit,preparedHit,...(sceneryPending?{sceneryPending:true}:{}),
       generationMs:performance.now()-started,sourceCacheBytes:sourceCacheBytes+imageryBytes.bytes},transferBuffers(bundle));
   };
   try {
@@ -206,7 +208,15 @@ self.onmessage = async ({data}) => {
     }
     fallback='STREAM_TERRAIN_BUILD_ERROR';
     disk ||= new IndexedPacketCache(job.persistent===true);
-    let bundle=await disk.get(job),cacheHit=!!bundle;
+    let bundle=await disk.get(job),cacheHit=!!bundle,preparedHit=false;
+    if(!bundle&&job.source==='synthetic'){
+      if(!preparedSource)try{
+        preparedSource=new PreparedTileSource({base:import.meta.env?.ZERANA_DEMO_PREPARED_TILES_URL,
+          revision:import.meta.env?.ZERANA_DEMO_PREPARED_TILES_REVISION});
+      }catch{preparedSource=new PreparedTileSource();}
+      bundle=await preparedSource.load(job,controller.signal);
+      preparedHit=!!bundle;
+    }
     if(!bundle) {
       if(job.source==='mapbox')fallback='STREAM_RASTER_LOAD_ERROR';
       const result=job.source==='mapbox' ? await loadMapboxPatch({cells:[job.id],subdivisions:job.subdivisions,
@@ -225,7 +235,7 @@ self.onmessage = async ({data}) => {
       validatePacket(bundle,job);
       if(!controller.signal.aborted) await disk.put(job,bundle);
     }
-    publishBundle(bundle,cacheHit,byteCache.bytes);
+    publishBundle(bundle,cacheHit,byteCache.bytes,false,preparedHit);
   } catch(error) {
     self.postMessage({kind:'error',ticket,code:failureCode(error,fallback),attempts});
   } finally {current=null;scheduleScenery();}

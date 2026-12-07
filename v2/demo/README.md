@@ -164,6 +164,30 @@ GPU WebGL, le rapport donne séparément le coût de la scène sur le CPU et le 
 avec et sans rafraîchissement des ombres. Le temps GPU de la scène exclut la
 passe de réflexion de l’eau, qui la précède.
 
+## Publier du terrain précalculé
+
+Le terrain procédural hors ligne peut être compilé en tuiles statiques. Chaque
+tuile inclut les positions, les hauteurs et l’index de collision. Le lecteur
+vérifie la révision, le contenu et le schéma avant admission. Les cellules hors
+du manifeste ou indisponibles sont générées avec le chemin habituel.
+
+```sh
+node v2/scripts/prepare-terrain-tiles.mjs --out /tmp/zerana-tiles \
+  --revision district-v1 --longitude 1.94927 --latitude 47.93241 --radius 2
+```
+
+Servir le dossier produit sous une URL statique, puis définir
+`ZERANA_DEMO_PREPARED_TILES_URL` et `ZERANA_DEMO_PREPARED_TILES_REVISION` lors de la
+compilation de la démo. L’URL peut être relative à la racine du site. Une révision
+publiée est immuable. Utiliser une nouvelle révision après un changement du
+générateur ou des données. Le manifeste ne contient que les tuiles de l’archive.
+Le format est compressé avec gzip. La sélection des objets et les modèles du
+quartier restent produits par le pipeline normal.
+
+Pour contrôler le parcours complet avec l’archive dans le navigateur, compiler
+avec l’URL `/prepared/` et passer le dossier produit au benchmark via
+`ZERANA_TEST_PREPARED_DIR`.
+
 ## Limites
 
 Le monde réel reconstruit génère les ponts routiers, piétons et ferroviaires

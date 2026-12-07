@@ -520,6 +520,7 @@ test('a hydro clearance failure restarts the entire patch on the same worker and
   const hydro = dryHydroFixture(mapboxElevation(16));
   const raw = new TerrainSampler(mapboxElevation(24), undefined, {allowUnresolvedDatumPreview:true});
   const progress = [];
+  const jobsAtProgress=[];
   const workers = patchWorkers(t, async job => {
     if (job.hydro && !job.probe) return {kind:'error', code:'HYDRO_CLEARANCE_LIMIT', attempts:90};
     const bundle = job.hydro ? await hydro.build(job, signal, () => {}) : {
@@ -531,7 +532,10 @@ test('a hydro clearance failure restarts the entire patch on the same worker and
   });
 
   const patch = await prepareRealPatch([neighbor, spawn], scheme.getCenter(spawn), patchConfig, signal,
-    (...args) => progress.push(args), undefined, {recoverHydro:true, httpUsed:120});
+    (...args) => {
+      progress.push(args);
+      jobsAtProgress.push(workers[0].jobs.length);
+    }, undefined, {recoverHydro:true, httpUsed:120});
   try {
     assert.equal(workers.length, 1);
     assert.equal(workers[0].terminated, false);
@@ -543,6 +547,7 @@ test('a hydro clearance failure restarts the entire patch on the same worker and
       [streamCellKey(neighbor), -4, false, 12, false],
     ]);
     assert.deepEqual(progress, [[1, 2, true], [0, 2, false], [1, 2, false], [2, 2, false]]);
+    assert.deepEqual(jobsAtProgress,[2,2,4,4]);
     assert.equal(patch.httpActual, 251);
     assert.equal(patch.probeHeight, 24);
     assert.deepEqual(patch.config, {...patchConfig, hydro:false,

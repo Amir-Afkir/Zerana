@@ -1,5 +1,5 @@
 import { WaterSurfaceView } from './render/water-surface-view.mjs';
-import { prepareRealPatch } from './streaming/real-patch.mjs';
+import { preparePublishedTerrainPatch, prepareRealPatch } from './streaming/real-patch.mjs';
 import { RoadSurfaceView } from './render/road-surface-view.mjs';
 import './style.css';
 import { fixtureEngineeringDiagnostics, fixtureEngineeringSample } from '../src/generation/roads/engineering-fixture.ts';
@@ -344,7 +344,7 @@ function includeSpawnSupport(ids,position,level){
 }
 async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit}={}){
   const autoExplore = $('auto-explore').checked;
-  let completed=false,bootstrap=null,bootstrapAdopted=false,replacingWorld=false;
+  let completed=false,bootstrap=null,publishedPatch=null,bootstrapAdopted=false,replacingWorld=false;
   finishLoadingRelief();
   playerSession?.setLoading(true);streamSession?.stop();
   loadController?.abort();
@@ -427,11 +427,15 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     if(controller.signal.aborted||request!==requestRevision)return;
     if(result)onRawRelief?.(result);
     const source=bootstrap?{id:bootstrap.bundles[0].packet.sourceId,verticalReference:'UNRESOLVED_DATUM_PREVIEW'}:fixture?.source??result?.source??syntheticElevation(profile);
-    const sampler=bootstrap?null:new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:isMapbox});
+    if(district&&import.meta.env?.ZERANA_DEMO_PREPARED_TILES_URL&&import.meta.env?.ZERANA_DEMO_PREPARED_TILES_REVISION){
+      publishedPatch=await preparePublishedTerrainPatch(ids,config,controller.signal,streamSession.$('stream-cache').checked);
+    }
+    const seed=bootstrap??publishedPatch;
+    const sampler=seed?null:new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:isMapbox});
     // Bounded static diagnostic generation, not an interactive streaming implementation.
-    const next=bootstrap?bootstrap.bundles.map(b=>b.packet):ids.map(id=>buildTerrainCell(id,sampler,subdivisions));
+    const next=seed?seed.bundles.map(b=>b.packet):ids.map(id=>buildTerrainCell(id,sampler,subdivisions));
     const testBundles=fixture?next.map(packet=>fixture.makeBundle(packet)):null;
-    const preparedPatch=bootstrap??(testBundles?{bundles:testBundles,walkable:new Map(testBundles.filter(b=>b.streetIndex).map(b=>[b.packet,b.streetIndex]))}:null);
+    const preparedPatch=seed??(testBundles?{bundles:testBundles,walkable:new Map(testBundles.filter(b=>b.streetIndex).map(b=>[b.packet,b.streetIndex]))}:null);
     const markerPosition=geodeticRadians(position.longitudeRad,position.latitudeRad,bootstrap?meters(bootstrap.probeHeight):source.heightAt(position));
     const nextWorld=createGeoAnchor(markerPosition);
     if(controller.signal.aborted||request!==requestRevision)return;
@@ -463,13 +467,13 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     }
     const visibleKeys=new Set(visibleIds.map(streamCellKey));
     packets=next.filter(packet=>visibleKeys.has(streamCellKey(packet.id)));world=nextWorld;bridgeScene=fixture;
-    playerSession.install(next,nextWorld,geodeticToEcef(markerPosition),allowPreview,bootstrap?.prepared,{
+    playerSession.install(next,nextWorld,geodeticToEcef(markerPosition),allowPreview,seed?.prepared,{
       firstPerson:gameMode||district||!!site,lockWalkCamera:gameMode,
       spawnLook:gameSpawnLook??(site?landmarkSpawnView(site,nextWorld):undefined),
       walkable:preparedPatch?.walkable,
       origins:gameMode?spawnOrigins(nextWorld,preparedPatch?.bundles,details.doors.resumeInterior):undefined,
     });
-    streamSession.install(next,result?.textures,config,preparedPatch,visibleKeys);bootstrapAdopted=!!bootstrap;
+    streamSession.install(next,result?.textures,config,preparedPatch,visibleKeys);bootstrapAdopted=!!seed;
     window.__ZERANA_ENGINEERING_DEBUG__={active:!isMapbox&&profile==='engineering',
       source:source.id,...(!isMapbox&&profile.startsWith('engineering')?{...fixtureEngineeringDiagnostics(),
         spawn:fixtureEngineeringSample(position)}:{})};
@@ -508,7 +512,7 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     status(keepPreview?'Terrain Mapbox indisponible ('+error.message+').':
       error.name==='AbortError'&&!replacingWorld?'Chargement annulé ; scène précédente conservée.':error.message,true);
   }}
-  finally{if(bootstrap&&!bootstrapAdopted)bootstrap.pool.dispose();if(request===requestRevision){
+  finally{if(!bootstrapAdopted)(bootstrap??publishedPatch)?.pool.dispose();if(request===requestRevision){
     busy=false;$('build').disabled=false;$('cancel-load').hidden=true;playerSession?.setLoading(false);syncMapControls();
     if(completed&&playerSession.player)noteStartup('spawnReadyMs');
     if(completed&&packets.length===streamSession.windowSide**2)noteStartup('fullWindowMs');
