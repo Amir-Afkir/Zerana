@@ -4,7 +4,7 @@ import { createGeoAnchor } from '../dist/geo/enu.js';
 import { geodeticRadians } from '../dist/geo/geodetic.js';
 import { unprojectMercator } from '../dist/geo/mercator.js';
 import { cellId } from '../dist/geo/mercator-cell-scheme.js';
-import { threeLocalToEcef } from '../dist/geo/three-frame.js';
+import { ecefToThreeLocal, threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { meters } from '../dist/geo/units.js';
 import { appendBridgeMeshes, prepareBridgeMeshes } from '../dist/generation/bridges/mesh.js';
 import { metricAt } from '../dist/generation/roads/footprint.js';
@@ -74,6 +74,10 @@ test('a covered roadway carries both levels across the same world-cell seam',()=
     const terrain=buildTerrainCell(cellId(level,column,x),sampler,32);
     const prepared=prepareBridgeMeshes(terrain,[underpass],{cutGround:true});
     const road=prepared.appendTo(buildRoadSurface(buildRoadGraph([]),terrain,undefined,undefined,prepared.contacts));
+    const beyondSeam=column===x-1?1:-1;
+    const eastInFixture=p=>ecefToThreeLocal(threeLocalToEcef(p,terrain.anchor),geoAnchor)[0];
+    assert.ok(prepared.terrainContacts.some(face=>face.points.some(p=>eastInFixture(p)*beyondSeam>.18)));
+    assert.ok([...road.walkableIndices].every(i=>eastInFixture(road.positions.subarray(i*3,i*3+3))*beyondSeam<.001));
     const cut=cutTerrainForRoads(terrain,prepared.terrainContacts);
     walkable.set(cut,new TriangleIndex(road.positions,road.walkableIndices));
   }

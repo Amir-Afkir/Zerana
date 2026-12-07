@@ -341,7 +341,7 @@ Les tunnels cartographiés peuvent comporter une bifurcation interne. Si exactem
 
 À Place d’Arc, cette règle ajoute le passage Copernic sur environ 100 m entre ses deux portails. Les sondes du moteur physique sur le passage relèvent une baisse de 0,47 à 2,80 m par rapport à la surface précédente aux points comparés. La vérification des quatre cadrages retrouve les mêmes signatures de toiture et aucun écart sur les 160 raccords de terrain comparés. Sur les parcours distincts en surface de 125 m à Semoy et de 202 m à Orléans, le 99e centile est de 16,8 ms et le véhicule n’attend jamais le terrain sur ces deux essais.
 
-La traversée complète de Copernic reste à valider. Sur le trajet de 123 m qui inclut les approches, la voiture s’arrête après 102 m depuis le sud et 9 m depuis le nord. Les deux arrêts surviennent près du débouché nord, où le relief empiète visiblement sur la chaussée, sans attente de chargement du terrain.
+Le contact entre le terrain et la chaussée est calculé avec un débord de 22 cm aux bords des cellules pour les routes encaissées. Le calcul couvre ainsi la petite différence entre le bord géographique de la chaussée et le bord du maillage de terrain. Le maillage routier reste découpé à la limite exacte de la cellule. À Copernic, le véhicule traverse les deux portails dans les deux sens et parcourt environ 118 m avec les approches, sans attente du terrain. Avant ce changement, une mince paroi de terrain au débouché nord arrêtait la voiture. [Maillage des passages et des raccords](../v2/src/generation/bridges/mesh.ts)
 
 ## Géométrie lointaine pendant le passage au décor détaillé
 

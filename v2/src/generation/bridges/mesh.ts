@@ -700,6 +700,7 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
           Math.abs(points[a].across)>1-1e-6&&Math.abs(points[a].across-points[b].across)<1e-6)}:{}),
         ...(profile.surveyedCutMeters===undefined?{}:{surveyedCutMeters:profile.surveyedCutMeters})});
     };
+    const cutWithCollar = profile.retainedEarthwork || profile.embeddedRoadway;
     const contactBounds: Bounds = [bounds[0]-.22/mx,bounds[1]-.22/my,bounds[2]+.22/mx,bounds[3]+.22/my];
     const appendTriangle = (points: Face, local: readonly Vec3[], surface: Surface, collidable: boolean,
       topSurface: boolean | undefined, surfaceNormal?: Vec3): void => {
@@ -709,7 +710,7 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
         if (area >= 1e-10 && turn[1] > 0) {
           const top = topTriangle(points, local);
           contacts.push(top);
-          if (options.cutGround && collidable && profile.attributes.category !== 'RAILWAY' && !profile.retainedEarthwork)
+          if (options.cutGround && collidable && profile.attributes.category !== 'RAILWAY' && !cutWithCollar)
             terrainContact(points,local);
           const painted = surface.asphalt ? paintCrossings?.(top) : undefined;
           if (painted) {
@@ -742,7 +743,7 @@ export function prepareBridgeMeshes(terrain: TerrainCellPacket, profiles: readon
       const localAt = (p: BridgeVertex, sampleBounds?: Bounds): Vec3 => (p.groundCap&&profile.coveredClearanceMeters!==undefined
         ? groundSurfaceUnderpassCap(p,terrain,profile.coveredClearanceMeters)
         : localVertex(p, terrain, length, approach, groundStart, groundEnd, sampleBounds)).map(Math.fround) as unknown as Vec3;
-      if (options.cutGround && profile.retainedEarthwork && collidable && topSurface) {
+      if (options.cutGround && cutWithCollar && collidable && topSurface) {
         // The terrain's chord at a cell edge can sit just past the geographic clip of the deck.
         // Give the excavation a collar so a sliver of uncut ground cannot block the next cell.
         const contact = clip(source, contactBounds);
