@@ -5,6 +5,7 @@ import functools
 import hashlib
 import http.server
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,7 +23,11 @@ SECTORS = {
     'district': ('Quartier de test', 'district', STREET),
     'semoy': ('Semoy', 'mapbox', dict(longitude=1.94986988, latitude=47.9320312, heading=0)),
     'orleans': ('Orléans', 'mapbox', dict(longitude=1.905035, latitude=47.906345, heading=0)),
+    'converse': ('Converse Street', 'mapbox', dict(longitude=-122.4075973, latitude=37.7721662,
+                                                 heading=math.radians(296.58))),
+    'tetouan': ('Place Moulay El Mehdi', 'mapbox', dict(longitude=-5.37431, latitude=35.57018, heading=0)),
 }
+DEFAULT_SECTORS = ('district', 'semoy', 'orleans')
 VIEWPORT = {'width': 1200, 'height': 750}
 TIMEOUT = 85000
 ROOF_ASSET = re.compile(r'(?:semoy|loire|combleux)-roofs-.*\.json')
@@ -47,7 +52,17 @@ async def sample(page, source, full):
         window.benchmarkResume = performance.now();
         button.click();
     }""")
-    await page.locator('#game[data-state="playing"], #game[data-state="error"]').wait_for(timeout=TIMEOUT)
+    state = page.locator('#game[data-state="playing"], #game[data-state="error"]')
+    try:
+        await state.wait_for(timeout=TIMEOUT)
+    except BrowserTimeout as error:
+        diagnostics = await page.evaluate("""() => ({
+            state: document.querySelector('#game')?.dataset.state,
+            view: window.__ZERANA_GAME_VIEW_DEBUG__,
+            stream: window.__ZERANA_STREAM_DEBUG__?.error,
+            startup: window.__ZERANA_STARTUP_DEBUG__
+        })""")
+        raise AssertionError(diagnostics) from error
     report = await page.evaluate("""() => ({
         pressToPlayableMs: Math.round(performance.now() - window.benchmarkResume),
         game: document.querySelector('#game').dataset.state,
@@ -74,7 +89,7 @@ async def sample(page, source, full):
     return {**report, 'stream': stream}
 
 
-async def sector(browser, url, key, iteration, download_log):
+async def sector(browser, url, key, iteration, download_log, screenshots):
     name, source, location = SECTORS[key]
     context = await browser.new_context(viewport=VIEWPORT)
     save = dict(version=1, introComplete=True, name='Camille', homeQuery=name, health=100,
@@ -88,6 +103,8 @@ async def sector(browser, url, key, iteration, download_log):
         await page.goto(url, wait_until='domcontentloaded', timeout=TIMEOUT)
         await page.get_by_role('button', name='Continuer', exact=True).wait_for(timeout=TIMEOUT)
         cold = await sample(page, source, full=True)
+        if screenshots:
+            await page.screenshot(path=screenshots / f'{key}-{iteration}.png')
         fidelity = await page.evaluate("""() => {
             const cells = new Set(window.__ZERANA_STREAM_DEBUG__.shownKeys);
             const terrain = window.__ZERANA_TERRAIN_DEBUG__;
@@ -124,9 +141,9 @@ async def run(url, options, download_log):
         failures = []
         async with browser:
             for iteration in range(1, options.repeat + 1):
-                for key in options.sector or SECTORS:
+                for key in options.sector or DEFAULT_SECTORS:
                     try:
-                        await sector(browser, url, key, iteration, download_log)
+                        await sector(browser, url, key, iteration, download_log, options.screenshots)
                     except (AssertionError, BrowserTimeout) as error:
                         failures.append((key, iteration))
                         print(json.dumps({'sector': key, 'run': iteration, 'failure': str(error)}), flush=True)
@@ -139,10 +156,13 @@ if __name__ == '__main__':
     parser.add_argument('--sector', action='append', choices=SECTORS)
     parser.add_argument('--repeat', type=int, choices=range(1, 21), default=1, metavar='1–20')
     parser.add_argument('--build', type=Path, default=ROOT / 'demo-dist')
+    parser.add_argument('--screenshots', type=Path, help='save a view at each sector’s fixed checkpoint')
     options = parser.parse_args()
     build = options.build.resolve()
     if not (build / 'index.html').is_file():
         parser.error('compile the demo or pass a complete build directory')
+    if options.screenshots:
+        options.screenshots.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         base = Path(folder) / 'Zerana'
         base.mkdir()

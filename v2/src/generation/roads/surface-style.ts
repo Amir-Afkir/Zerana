@@ -1,7 +1,7 @@
 import type { RoadAttributes, RoadCategory } from './model.js';
 
 /** Versioned visual defaults, not observations and not lane-count inference. */
-export const ROAD_STYLE_VERSION = 'road-surface-style-v9';
+export const ROAD_STYLE_VERSION = 'road-surface-style-v10';
 export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13,
   compactedTrail: 14, wetQuay: 15, earthJoin: 16, compactedTrailJoin: 17, ballast: 18, steelRail: 19 } as const;
 /** Distant masonry packs metres above water beside the legacy 1–2 range. */

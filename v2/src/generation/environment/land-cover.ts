@@ -13,7 +13,7 @@ import { parkingRowsForCell } from './parking-layout.js';
 import type { ParkingRow } from './parking-layout.js';
 
 export const LAND_COVER_SIZE = 64;
-export const LAND_COVER_VERSION = 'land-cover-materials-v14';
+export const LAND_COVER_VERSION = 'land-cover-materials-v15';
 export const LAND_SURFACE_IDS = Object.freeze({
   UNKNOWN:0, GRASS:1, SCRUB:2, WOOD:3, CROPS:4, ROCK:5, SAND:6, ICE:7, WETLAND:8, WATER:9,
   ASPHALT:10, CONCRETE:11, PAVERS:12, GRAVEL:13, DIRT:14, WET_SAND:15,

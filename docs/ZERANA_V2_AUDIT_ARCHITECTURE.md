@@ -259,3 +259,13 @@ Le lettrage est dessiné dans un worker à la première cellule qui en a besoin.
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)
+
+## Continuité des pieds de façade
+
+Chaque mur exposé peut alimenter le côté du tronçon de rue qui lui fait face. Une bande déjà justifiée de part et d’autre d’un intervalle le referme si le vide au pied du mur mesure au plus 1,8 m et si aucun autre bâtiment ne l’occupe. Le calcul déduit les raccords à partir des fragments vectoriels disponibles autour de la tuile. Le résultat est découpé au contour de la tuile avant son utilisation par le terrain. Le masque du sol conserve la priorité des revêtements observés et des réserves cartographiées.
+
+Sur les voies sans trottoir résidentiel par défaut, un segment de bordure et de trottoir peut être monté lorsque la bande couvre la largeur requise entre la chaussée et le mur. Le trottoir cartographié garde la priorité. Les bordures, les abaissés de passages piétons et les surfaces de marche sont produits par le maillage routier existant.
+
+Le banc de démarrage accepte les points de vue fixes de Converse Street et de la place Moulay El Mehdi en plus des points existants. L’option `--screenshots` enregistre le cadrage après le chargement de la fenêtre complète. Les captures comparées à Semoy et Orléans ont conservé les signatures des 77 et 98 toits visibles. Les cadrages utilisés montrent peu de différence sur le sol et ne valident pas encore la cible visuelle de la refonte. Le lancement à Converse Street a dépassé le délai des deux versions dans les premiers essais. [Repère de la place Moulay El Mehdi](https://fr.maps.me/maps/country-maroc-lmgrb/city-tetouan-ttwn-421432226/)
+
+Le banc de conduite réel utilise une compilation en mode `driving-benchmark` pour embarquer son véhicule et son trajet instrumentés. Il accepte un départ à neuf ou vingt-cinq cellules selon la disponibilité du décor. [Banc de conduite](../v2/tests/browser/driving_benchmark.py)

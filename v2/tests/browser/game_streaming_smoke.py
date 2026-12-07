@@ -41,10 +41,10 @@ async def setup(browser, url, location, delay_material=None, *, extra_save=None,
     return context, page, errors
 
 
-async def playing(page):
+async def playing(page, cell_counts=(9,)):
     await page.locator('#game[data-state="playing"]').wait_for(timeout=40000)
     result = await page.evaluate('window.__ZERANA_GAME_VIEW_DEBUG__')
-    assert result['ready'] and result['cellCount'] == 9, result
+    assert result['ready'] and result['cellCount'] in cell_counts, result
     assert await page.evaluate('window.__ZERANA_PLAYER_DEBUG__.state.grounded')
     return result
 

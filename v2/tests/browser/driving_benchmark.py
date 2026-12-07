@@ -1,4 +1,4 @@
-"""Repeat a drive on the compiled district or a real sector and emit timings as JSON."""
+"""Emit drive timings as JSON. Real sectors require a build with --mode driving-benchmark."""
 import argparse
 import asyncio
 import functools
@@ -148,7 +148,7 @@ async def run(url, sector):
             context, page, errors = await setup(browser, url + '?render-profile=1', location, allow_provider=bool(route))
             await page.set_viewport_size({'width': 1200, 'height': 750})
             await page.get_by_role('button', name='Continuer', exact=True).click()
-            initial = await playing(page)
+            initial = await playing(page, cell_counts=(9, 25) if route else (9,))
             path = None
             if route:
                 await page.wait_for_function('window.__ZERANA_STARTUP_DEBUG__?.fullWindowMs != null',timeout=85000)

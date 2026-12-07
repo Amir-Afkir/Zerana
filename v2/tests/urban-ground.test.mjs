@@ -129,6 +129,41 @@ test('street bands join overlapping façade bays to the reachable road shoulder'
   assert.deepEqual(inferStreetFrontages([apartments],street([18,30],[36,30],{surface:'unpaved'})),[]);
 });
 
+test('street frontage continues around public walls and bridges only short gaps on the same road side',()=>{
+  const scale=2**16,tile={z:16,x:scale/2,y:scale/2,extent:4096};
+  const lane=(...positions)=>({lines:[positions.map(position=>point(position).map(p=>(p*scale-scale/2)*tile.extent))],
+    attributes:normalizeMapboxRoad({class:'street',type:'residential',structure:'none',surface:'paved'})});
+  const house=(id,west,east)=>({...building(id,rectangle(west,12,east,22),'residential',2),neighborhood:'compact'});
+  const corner=house('a',12,24), next=house('b',25,37), distant=house('c',41,53);
+  const blocked=building('shed',rectangle(24.2,24,24.8,27),'utility');
+  const road={...tile,features:[lane([8,30],[56,30]),lane([5,10],[5,30])]};
+  const areas=inferStreetFrontages([distant,corner,next],road);
+  assert.ok(includes(areas,[9,17]),'the side street serves the corner as well');
+  assert.ok(includes(areas,[24.5,26]),'a narrow gap in the built front is continuous');
+  assert.ok(!includes(areas,[39,26]),'a wider gap can remain an alley or garden');
+  assert.ok(!includes(areas,[24.5,30]),'the band stays outside the traffic lane');
+  assert.deepEqual(inferStreetFrontages([corner,next,distant],road),areas);
+  assert.ok(!includes(inferStreetFrontages([corner,next,blocked],road),[24.5,26]));
+});
+
+test('buffered street frontages on either side of a source seam are trimmed to their own core',()=>{
+  const scale=2**16, extent=4096, seam=east/scale;
+  const frontage={...building('frontage',rectangle(seam-8,12,seam+10,22),'mixed'),neighborhood:'compact'};
+  const tile=x=>({z:16,x,y:scale/2,extent,features:[{
+    lines:[[[seam-15,30],[seam+15,30]].map(metres=>{
+      const [u,v]=point(metres);
+      return [(u*scale-x)*extent,(v*scale-scale/2)*extent];
+    })],
+    attributes:normalizeMapboxRoad({class:'street',type:'residential',structure:'none',surface:'paved'}),
+  }]});
+  const west=inferStreetFrontages([frontage],tile(scale/2)), right=inferStreetFrontages([frontage],tile(scale/2+1));
+  assert.ok(includes(west,[seam-.25,25]));
+  assert.ok(includes(right,[seam+.25,25]));
+  assert.equal(west[0].bounds[2],right[0].bounds[0]);
+  assert.ok(!includes(west,[seam+.25,25]));
+  assert.ok(!includes(right,[seam-.25,25]));
+});
+
 test('a surface parking estimate needs a ground aisle inside the mapped lot',()=>{
   const tile={z:16,x:2**15,y:2**15,extent:4096,features:[]};
   const ring=[[100,100],[400,100],[400,300],[100,300]];

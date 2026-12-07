@@ -1,6 +1,6 @@
 import type { BuildingFootprint } from '../buildings/model.js';
 import { inRing } from '../hydro/conditioned-elevation.js';
-import { cross2, signedArea } from '../roads/convex.js';
+import { cross2, intersectConvex, signedArea } from '../roads/convex.js';
 import type { Point2 } from '../roads/convex.js';
 import { metricAt } from '../roads/footprint.js';
 import type { DecodedRoadTile } from '../roads/model.js';
@@ -13,6 +13,7 @@ export interface StreetGroundArea extends LandCoverArea {
   readonly bounds: Bounds;
   readonly pavementAuthority?: 'surface-tag' | 'mapped-footprint';
   readonly pedestrianPlaza?: true;
+  readonly streetFrontage?: true;
 }
 export function mappedPedestrianPlazas(areas: readonly StreetGroundArea[] = []) {
   return areas.filter(area=>area.pedestrianPlaza).map(area=>area.rings);
@@ -89,11 +90,16 @@ interface Wall {
 interface Band {
   readonly ring: readonly Point2[];
   readonly box: Bounds;
-  readonly score: number;
   readonly cover: 'PAVERS' | 'CONCRETE';
+}
+interface StreetBand extends Band {
+  readonly side: -1 | 1;
+  readonly from: number;
+  readonly to: number;
 }
 
 const MAX_FRONTAGES = 512;
+const MAX_FRONTAGE_GAP = 1.8;
 const MAX_PARKING_LOTS = 48;
 const MAX_AISLE_SAMPLES = 4096;
 const MAX_SPAN_METERS = 192;
@@ -137,7 +143,7 @@ function crosses(a: Point2,b: Point2,c: Point2,d: Point2): boolean {
   return cross2(a,b,c)*cross2(a,b,d)<0&&cross2(c,d,a)*cross2(c,d,b)<0;
 }
 
-function obstructed(band: Band, owner: Building, neighbours: ReadonlySet<Building>): boolean {
+function obstructed(band: Band, owner: Building | null, neighbours: ReadonlySet<Building>): boolean {
   for(const building of neighbours){
     if(building===owner||!overlaps(band.box,building.box))continue;
     const [outer,...holes]=building.rings;
@@ -151,23 +157,27 @@ function obstructed(band: Band, owner: Building, neighbours: ReadonlySet<Buildin
   return false;
 }
 
-function streetBand({a,tangent,outward,length}: Wall,street: Street,reach: number,cover: Band['cover']): Band|null {
+function streetBand({a,tangent,outward,length}: Wall,street: Street,reach: number,cover: Band['cover']): StreetBand|null {
   const {axis}=street;
   const roadSpan=dot(axis,tangent);
   if(Math.abs(roadSpan)<.84*street.length)return null;
   const projected=dot(sub(street.a,a),tangent);
   const from=max(.16,min(projected,projected+roadSpan)),to=min(length-.16,max(projected,projected+roadSpan));
-  if(to-from<min(3.2,length*.42))return null;
+  if(to-from<min(3.2,length*.42,Math.abs(roadSpan)*.75))return null;
   const distance=(alongWall: number)=>dot(sub(along(street.a,axis,(alongWall-projected)/roadSpan),a),outward);
   const left=distance(from)-street.width*.5,right=distance(to)-street.width*.5;
   if(min(left,right)<.55||max(left,right)>reach)return null;
   const start=along(a,tangent,from),end=along(a,tangent,to);
-  const ring=[along(start,outward,.04),along(end,outward,.04),along(end,outward,right+.24),along(start,outward,left+.24)];
-  return {ring,box:bounds(ring),cover,score:(left+right)*.5+street.penalty-min(20,to-from)*.10};
+  const nearStart=along(start,outward,.04),nearEnd=along(end,outward,.04);
+  const roadStart=along(start,outward,left+.24),roadEnd=along(end,outward,right+.24);
+  const ring=roadSpan>0?[nearStart,nearEnd,roadEnd,roadStart]:[nearEnd,nearStart,roadStart,roadEnd];
+  const station=(point: Point2)=>dot(sub(point,street.a),axis)/street.length;
+  return {ring,box:bounds(ring),cover,side:cross2(street.a,along(street.a,axis,1),start)>0?1:-1,
+    from:station(ring[3]!),to:station(ring[2]!)};
 }
 
-/** Observed surface streets and ground-level façades support a bounded strip.
- * The owner source tile supplies both ends in the detailed and distant views. */
+/** Match street-facing spans on both sides of each surface road. Adjacent
+ * façades on the same side close short gaps; the source core owns the result. */
 export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
   tile: Pick<DecodedRoadTile,'z'|'x'|'y'|'extent'|'features'>): StreetGroundArea[] {
   const {z,x,y,extent}=tile,n=2**z;
@@ -201,6 +211,17 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
   });
   const roadNear=spatialBins(streets,span),buildingNear=spatialBins(ground,span);
   const result:StreetGroundArea[]=[];
+  const core: readonly Point2[]=[[0,0],[span[0],0],span,[0,span[1]]];
+  const coreBounds:Bounds=[0,0,span[0],span[1]];
+  const accepted=new Map<Street,{left:StreetBand[];right:StreetBand[]}>();
+  const emit=(band:Band)=>{
+    if(result.length>=MAX_FRONTAGES||!overlaps(band.box,coreBounds))return;
+    const clipped=band.box[0]>=0&&band.box[1]>=0&&band.box[2]<=span[0]&&band.box[3]<=span[1]
+      ? band.ring : intersectConvex(band.ring,core);
+    if(clipped.length<3)return;
+    const ring=clipped.map(([u,v])=>world([min(span[0],max(0,u)),min(span[1],max(0,v))]));
+    result.push({cover:band.cover,rings:[ring],bounds:bounds(ring),streetFrontage:true});
+  };
   const forms=ground.sort((a,b)=>a.source.id.localeCompare(b.source.id));
   for(const building of forms){
     const {source,rings,area,box:[west,north,east,south]}=building;
@@ -212,26 +233,39 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
     const margin=reach+12,roads=roadNear([west-margin,north-margin,east+margin,south+margin]);
     const ring=rings[0]!,winding=Math.sign(signedArea(ring));
     if(!winding)continue;
-    let best:Band|null=null;
     for(let i=0;i<ring.length;i++){
-      if(source.entryEdge!==undefined&&source.entryEdge!==i)continue;
       const a=ring[i]!,b=ring[(i+1)%ring.length]!;
       const edge=sub(b,a),length=Math.hypot(...edge);
       if(length<3.6)continue;
       const tangent:Point2=[edge[0]/length,edge[1]/length];
       const wall:Wall={a,tangent,outward:[winding*tangent[1],-winding*tangent[0]],length};
       const query:Bounds=[min(a[0],b[0])-margin,min(a[1],b[1])-margin,max(a[0],b[0])+margin,max(a[1],b[1])+margin];
-      for(const road of roads){
-        if(!overlaps(query,road.box))continue;
+      const candidates=[...roads].filter(road=>overlaps(query,road.box)).sort((a,b)=>a.penalty-b.penalty);
+      for(const road of candidates){
         const band=streetBand(wall,road,reach,cover);
-        if(!band||best&&band.score>=best.score||band.box[0]<0||band.box[1]<0||band.box[2]>span[0]||band.box[3]>span[1])continue;
-        if(!obstructed(band,building,buildingNear(band.box)))best=band;
+        if(!band||!overlaps(band.box,[-MAX_FRONTAGE_GAP,-MAX_FRONTAGE_GAP,span[0]+MAX_FRONTAGE_GAP,span[1]+MAX_FRONTAGE_GAP])||
+          obstructed(band,building,buildingNear(band.box)))continue;
+        const sides=accepted.get(road)??{left:[],right:[]};
+        const side=band.side===1?sides.left:sides.right;
+        side.push(band);
+        accepted.set(road,sides);
+        emit(band);
+        if(result.length>=MAX_FRONTAGES)return result;
       }
     }
-    if(best){
-      const ring=best.ring.map(world);
-      result.push({cover:best.cover,rings:[ring],bounds:bounds(ring)});
-      if(result.length>=MAX_FRONTAGES)break;
+  }
+  for(const {left,right} of accepted.values())for(const side of [left,right]){
+    let previous:StreetBand|undefined;
+    for(const next of side.sort((a,b)=>a.from-b.from||b.to-a.to)){
+      if(previous&&next.from>previous.to&&next.from-previous.to<=MAX_FRONTAGE_GAP&&next.cover===previous.cover){
+        const [dx,dy]=sub(next.ring[0]!,previous.ring[1]!);
+        if(Math.hypot(dx,dy)<=MAX_FRONTAGE_GAP){
+          const ring=[previous.ring[1]!,next.ring[0]!,next.ring[3]!,previous.ring[2]!];
+          const join={ring,box:bounds(ring),cover:next.cover};
+          if(!obstructed(join,null,buildingNear(join.box)))emit(join);
+        }
+      }
+      if(!previous||next.to>previous.to)previous=next;
     }
   }
   return result;

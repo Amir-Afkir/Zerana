@@ -224,13 +224,16 @@ export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
     if(decodedBytes>16*1048576)throw new Error('ENV_SOURCE_CACHE_BUDGET');
     const environment=canonicalizeEnvironmentTile({...metadata,...id,layers});
     let neighborhoodBuildings=buildings;
-    if(buildings?.buildings?.length)try{
-      neighborhoodBuildings={...buildings,buildings:withBuildingNeighborhoods(buildings.buildings,road,layers)};
+    let frontageBuildings=buildings?.buildings??[];
+    if(buildings)try{
+      const buffered=buildings.buildingFragments?.filter(fragment=>!fragment.owned).map(fragment=>fragment.building)??[];
+      frontageBuildings=withBuildingNeighborhoods([...buildings.buildings,...buffered],road,layers);
+      neighborhoodBuildings={...buildings,buildings:frontageBuildings.slice(0,buildings.buildings.length)};
     }catch{ /* Optional architecture cannot invalidate the shared environment. */ }
     const streetGround=pedestrian?.areas??[];
     let parkingRows=[];
     if(includeBuildings)try{
-      streetGround.push(...inferStreetFrontages(neighborhoodBuildings?.buildings??[],road),...inferParkingSurfaces(road,layers));
+      streetGround.push(...inferStreetFrontages(frontageBuildings,road),...inferParkingSurfaces(road,layers));
     }catch{ /* The cartographic surfaces still render when inference is unavailable. */ }
     if(includeBuildings)try{
       parkingRows=inferParkingRows(road,layers,neighborhoodBuildings?.buildings??[]);

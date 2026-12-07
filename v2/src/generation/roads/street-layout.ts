@@ -19,6 +19,7 @@ export interface StreetDetailsOptions {
   /** Real residential streets use a fallback when no explicit path is nearby. */
   readonly inferSidewalks?: boolean;
   readonly inferPrimarySidewalks?: boolean;
+  readonly frontageAreas?: readonly ConvexPolygon[];
 }
 export interface StreetSegment {
   readonly edge: RoadEdge;
@@ -206,8 +207,45 @@ export function streetCrossingMarkings(segments: readonly StreetSegment[], cross
   }).sort((a, b) => a.key.localeCompare(b.key));
 }
 
-/** Mapped sidewalks win over the residential fallback on the same side of
- * a carriageway. Crossings lower the curb independently of paint clipping. */
+interface Span { readonly from: number; readonly to: number; }
+
+/** Project a convex frontage onto a line parallel to the street. */
+function frontageSpan(area: ConvexPolygon, axis: Axis, offset: number): Span | null {
+  const points=area.map(axis.measure);
+  let first=Infinity,last=-Infinity;
+  for(let i=0;i<points.length;i++){
+    const [a,c]=points[i]!,[b,d]=points[(i+1)%points.length]!;
+    if(c===d||offset<Math.min(c,d)||offset>Math.max(c,d))continue;
+    const station=a+(b-a)*(offset-c)/(d-c);
+    first=Math.min(first,station);
+    last=Math.max(last,station);
+  }
+  const from=Math.max(0,first),to=Math.min(axis.length,last);
+  return to>from+.2?{from,to}:null;
+}
+
+function emitUnmappedWalks(supported: readonly Span[], mapped: readonly Span[],
+  emit: (from: number, to: number) => void): void {
+  const merged: {from:number;to:number}[]=[];
+  for(const span of [...supported].sort((a,b)=>a.from-b.from)){
+    const previous=merged.at(-1);
+    if(previous&&span.from<=previous.to)previous.to=Math.max(previous.to,span.to);
+    else merged.push({...span});
+  }
+  for(const {from,to} of merged){
+    let start=from;
+    for(const span of mapped){
+      if(span.to<=start)continue;
+      if(span.from>=to)break;
+      if(span.from>start+.2)emit(start,span.from);
+      start=Math.max(start,span.to);
+    }
+    if(to>start+.2)emit(start,to);
+  }
+}
+
+/** Mapped sidewalks win over the inferred walks beside a carriageway.
+ * Crossings lower the curb independently of paint clipping. */
 export function appendStreetDetails(segments: readonly StreetSegment[], options: StreetDetailsOptions,
   near: (p: Point2) => Point2, overlaps: (a: Point2, b: Point2) => boolean,
   metricAt: (p: Point2) => Point2, append: Append): void {
@@ -218,14 +256,21 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
     sidewalk(segment.edge.key, axis, -half, half, 1.45, crossings, append, overlaps);
   }
   if (options.inferSidewalks === false) return;
+  const frontages=(options.frontageAreas??[]).flatMap(area=>{
+    const ring=area.map(near),xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]);
+    return overlaps([Math.min(...xs),Math.min(...ys)],[Math.max(...xs),Math.max(...ys)])?[ring]:[];
+  });
   const carriageways = segments
     .filter(s => s.style.material === 'asphalt' && s.edge.attributes.structure === 'ground')
     .map(segment => ({segment, axis: axisAt(segment.a, segment.b, metricAt)}));
   const junctions = new Map<string, Map<string, StreetEnd>>();
   for (const {segment, axis} of carriageways) {
     const attr = segment.edge.attributes;
-    const residential = attr.category === 'STREET' && attr.sourceType === 'residential';
-    if (!residential && !(options.inferPrimarySidewalks && attr.category === 'PRIMARY')) continue;
+    const fullWalk = attr.category === 'STREET' && attr.sourceType === 'residential' ||
+      options.inferPrimarySidewalks && attr.category === 'PRIMARY';
+    const eligibleFrontage = frontages.length && attr.access!=='restricted' && !attr.sourceClass.endsWith('_link') &&
+      (['PRIMARY','SECONDARY','TERTIARY','STREET'].includes(attr.category)||attr.category==='SERVICE'&&attr.sourceType==='service');
+    if(!fullWalk&&!eligibleFrontage)continue;
     const half = segment.style.widthMeters / 2;
     for (const sign of [-1, 1]) {
       const center = (half + ROAD_SIDEWALK_WIDTH_METERS / 2) * sign;
@@ -247,12 +292,17 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
         ends.set(segment.edge.key, entry);
         junctions.set(node, ends);
       };
-      let start = 0;
-      for (const {from, to} of mappedSpans) {
-        if (from > start + .2) sidewalk(`${key}/${start}`, axis, low, high, 1.25, crossings, append, overlaps, start, from, collectEnd);
-        start = Math.max(start, to);
-      }
-      if (axis.length > start + .2) sidewalk(`${key}/${start}`, axis, low, high, 1.25, crossings, append, overlaps, start, axis.length, collectEnd);
+      const supported=fullWalk?[{from:0,to:axis.length}]:frontages.flatMap(area=>{
+        // Check the walk's outside edge so a narrow setback cannot put the
+        // new paving inside the building that supplied the evidence.
+        const span=frontageSpan(area,axis,outer);
+        const curb=frontageSpan(area,axis,inner);
+        if(!span||!curb)return [];
+        const from=Math.max(span.from,curb.from),to=Math.min(span.to,curb.to);
+        return to>from+.2?[{from,to}]:[];
+      });
+      emitUnmappedWalks(supported,mappedSpans,(from,to)=>
+        sidewalk(`${key}/${from}`,axis,low,high,1.25,crossings,append,overlaps,from,to,collectEnd));
     }
   }
   for (const ends of junctions.values()) {

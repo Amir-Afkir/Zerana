@@ -605,7 +605,8 @@ export class HydroSource {
     };
     let roadSurface;
     if(job.streetDetails)try{
-      const detailed=buildRoads({streetDetails:true,crossings});
+      const frontageAreas=r.streetGround.filter(area=>area.streetFrontage).map(area=>area.rings[0]);
+      const detailed=buildRoads({streetDetails:true,crossings,frontageAreas});
       // Keep enough headroom for the paired collider and the hydro cohort.
       if(roadSurfaceBytes(detailed)+detailed.walkableIndices.length*20<550000)roadSurface=detailed;
     }catch(error){if(!/^(ROAD|BRIDGE)_[A-Z_]+_BUDGET$/.test(error.message))throw error;}

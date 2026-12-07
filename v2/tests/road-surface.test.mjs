@@ -311,6 +311,24 @@ test('a crossing trace paints the carriageway without adding pavement over open 
  assert.ok(zebra.every(i=>Math.abs(painted.positions[3*i+2])<2.76));
 });
 
+test('a secondary road gains a walkable curb only where the frontage reaches the full sidewalk width',()=>{
+ const t=terrain(), g=buildRoadGraph([tile([[[100,1024],[3900,1024]]],
+   {props:{class:'secondary',type:'secondary'}})]);
+ const coord=(x,y)=>[.5+x/(4096*2**16),.5+y/(4096*2**16)];
+ const area=[[400,1045],[1250,1045],[1250,1070],[400,1070]].map(([x,y])=>coord(x,y));
+ const plain=buildRoadSurface(g,t,undefined,{streetDetails:true});
+ assert.equal(plain.walkableIndices.length,0);
+ const road=buildRoadSurface(g,t,undefined,{streetDetails:true,frontageAreas:[area]});
+ validateRoadSurface(road,t);
+ assert.ok(road.walkableIndices.length>0);
+ for(const i of road.walkableIndices){
+  assert.ok(road.uvs[i*2]>=400/2048-1e-6&&road.uvs[i*2]<=1250/2048+1e-6);
+  assert.ok(1-road.uvs[i*2+1]>.5);
+ }
+ const narrow=area.map(([u,v])=>[u,Math.min(v,coord(0,1051)[1])]);
+ assert.equal(buildRoadSurface(g,t,undefined,{streetDetails:true,frontageAreas:[narrow]}).walkableIndices.length,0);
+});
+
 test('raised sidewalk joins its outer bend and keeps a matched curb through a cell boundary',()=>{
  const details={streetDetails:true},west=terrain(),east=terrain(65537);
  const turn=buildRoadSurface(graph([[[100,1024],[1024,1024],[1024,1800]]]),west,undefined,details);
