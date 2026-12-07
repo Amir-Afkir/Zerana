@@ -7,6 +7,7 @@ import { projectMercator, unprojectMercator } from '../../src/geo/mercator.ts';
 import { MAKKAH_HARAM_SITE,siteMercator } from '../../src/generation/landmarks/catalog.ts';
 import { makkahGroundSource } from '../../src/generation/landmarks/makkah-ground.ts';
 import { planRasterTiles } from '../../src/providers/raster/request-plan.ts';
+import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 
 function fixture(t, {alwaysSlow = false, focus, onFirstRelief} = {}) {
   t.mock.timers.enable({apis:['setTimeout']});
@@ -101,6 +102,32 @@ test('a second timeout rejects the patch within the existing attempt limit', asy
   t.mock.timers.tick(12000);
   await failed;
   assert.equal(f.charged(), 6);
+});
+
+test('adjacent patches reuse the exact decoded DEM and rebuild it when the response changes',async t=>{
+  let version=1;
+  const fetch=t.mock.method(globalThis,'fetch',async url=>url.includes('.json?')
+    ? Response.json({attribution:'Mapbox fixture'})
+    : Response.json({message:'Tile does not exist',version},{status:404}));
+  const byteCache=new WeightedLru(1024*1024,16),elevationCache=new WeightedLru(4*1024*1024,8);
+  const options={subdivisions:32,token:'pk.fixture',allowPreview:true,signal:new AbortController().signal,
+    layers:'terrain',byteCache,elevationCache};
+  const firstCell=cellId(19,16*18000+5,16*15000+5),nextCell=cellId(19,firstCell.x+1,firstCell.y);
+  const first=await loadMapboxPatch({...options,cells:[firstCell]});
+  const initial=elevationCache.peek(first.evidence[0].tile);
+  assert.ok(initial);
+  const warm=await loadMapboxPatch({...options,cells:[nextCell]});
+  assert.equal(fetch.mock.callCount(),2);
+  assert.equal(warm.requestCount,0);
+  assert.equal(warm.snapshotId,first.snapshotId);
+  assert.strictEqual(elevationCache.peek(warm.evidence[0].tile),initial);
+  assert.equal(warm.source.heightAt(new MercatorCellScheme().getCenter(nextCell)),0);
+
+  byteCache.clear();
+  version++;
+  const fresh=await loadMapboxPatch({...options,cells:[nextCell]});
+  assert.notEqual(fresh.snapshotId,first.snapshotId);
+  assert.notStrictEqual(elevationCache.peek(fresh.evidence[0].tile),initial);
 });
 
 test('the south approach requests the Mataf reference tile and grades to the same level',()=>{

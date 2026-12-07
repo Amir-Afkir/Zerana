@@ -106,6 +106,7 @@ est rejeté plutôt que prétendument interrompu au milieu d'une instruction.
 | Réservations + file CPU prête | 4 Mio |
 | Cache CPU LRU | 16 Mio / 32 entrées |
 | Cache RAW Mapbox en mémoire | 16 Mio / 128 entrées |
+| Altitudes décodées de prévisualisation, par session Mapbox | 4 Mio / 8 entrées |
 | Cache IndexedDB synthétique | 16 Mio / 64 entrées |
 | Nouvelle cellule admise par frame | 1 |
 | Début d'admission permis avant | 4 ms de travail streaming dans la frame |

@@ -147,6 +147,7 @@ function bridgesForRegion(profiles,id){
 export class HydroSource {
   constructor(byteCache, {roads=new RoadSource(), raster=loadMapboxPatch,regionalBase}={}) {
     this.bytes=byteCache;this.roads=roads;this.raster=raster;
+    this.elevations=new WeightedLru(4*1048576,8);
     this.regions=new WeightedLru(WATER_LIMITS.regionBytes,WATER_LIMITS.regionEntries);
     this.sceneryBridges=new WeightedLru(1_048_576,4);
     try{this.regional=new RegionalSource({baseUrl:regionalBase});}
@@ -177,7 +178,8 @@ export class HydroSource {
     // DEM independently, then verify the vectors cover that same context.
     const elevations=(async()=>{
       const loaded=await this.raster({cells:context.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
-        allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,concurrency:2,
+        allowPreview:true,signal:providerSignal,byteCache:this.bytes,elevationCache:this.elevations,
+        layers:'terrain',focus:id,onHttpAttempt:consume,concurrency:2,
         onFirstRelief:earlyRelief&&onRelief?preview=>{
           if(!pasteurReliefTouches(preview.evidence)&&!loireReliefTouches(preview.evidence)&&
             !ivoirieReliefTouches(preview.evidence)&&!(orleansSiteEnabled&&stationReliefTouches(preview.evidence)))
@@ -438,7 +440,9 @@ export class HydroSource {
     abort(signal);
     if(job.source!=='mapbox'||job.allowPreview!==true||job.hydro!==true)throw new Error('HYDRO_PREVIEW_CONTRACT');
     if(![19,21].includes(job.id.level)||job.subdivisions!==32)throw new Error('HYDRO_RESOLUTION_REQUIRED');
-    if(this.token!==job.token){this.regions.clear();this.sceneryBridges.clear();this.bytes.clear();this.token=job.token;this.built=0;}
+    if(this.token!==job.token){
+      this.regions.clear();this.sceneryBridges.clear();this.bytes.clear();this.elevations.clear();this.token=job.token;this.built=0;
+    }
     const start=performance.now(),r=await this.region(job.id,job.token,signal,consume,job.visuals===true,job.engineering===true,onRelief,job.earlyRelief===true);
     let maxDeltaMeters=0,engineeredSamples=0;
     const engineeredHeight=(position,track)=>{
@@ -688,5 +692,6 @@ export class HydroSource {
     }:undefined;
     return fitBundle(bundle,simplify);
   }
-  get accountedBytes(){return this.regions.bytes+this.sceneryBridges.bytes+(this.roads.accountedBytes??this.roads.cache?.bytes??0)+this.bytes.bytes+this.regional.accountedBytes;}
+  get accountedBytes(){return this.regions.bytes+this.sceneryBridges.bytes+(this.roads.accountedBytes??this.roads.cache?.bytes??0)+
+    this.bytes.bytes+this.elevations.bytes+this.regional.accountedBytes;}
 }

@@ -132,7 +132,7 @@ export function planMapboxElevationTiles(cells, zoom, subdivisions) {
 }
 
 /** Session-scoped, bounded parallel loading. No persistence, token storage or background prefetch. */
-export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, onHttpAttempt = () => {}, layers = 'terrain', focus, onFirstRelief, concurrency = CONCURRENCY }) {
+export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, elevationCache = null, onHttpAttempt = () => {}, layers = 'terrain', focus, onFirstRelief, concurrency = CONCURRENCY }) {
   if (!['all','terrain','imagery'].includes(layers)) throw new Error('INVALID_RASTER_LAYERS');
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > CONCURRENCY) throw new Error('INVALID_RASTER_CONCURRENCY');
   if (allowPreview !== true) throw new Error('VERTICAL_DATUM_UNRESOLVED — active explicitement l’aperçu approximatif.');
@@ -175,9 +175,20 @@ export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview
         while (cursor < tasks.length) {
           aborted(session.signal); const task = tasks[cursor++];
           const payload = await cachedRequest(mapboxTileUrl(task.layer, task.id, token), session.signal, task.layer === 'elevation', onAttempt);
-          const data = await decodePixels(payload, task.id, task.layer); aborted(session.signal);
+          const key = tileKey(task.id);
+          const cache = task.layer === 'elevation' ? elevationCache : null;
+          let decoded = cache?.get(key);
+          // A cached result is valid only for the exact response retained by this session.
+          if (decoded?.payload !== payload) {
+            const data = await decodePixels(payload, task.id, task.layer);
+            decoded = {data, digest:await sha256(payload.bytes), payload};
+            aborted(session.signal);
+            cache?.set(key, decoded, data.heights.byteLength + payload.bytes.byteLength + 256);
+          }
+          const {data,digest} = decoded;
+          aborted(session.signal);
           (task.layer === 'elevation' ? heights : colours).push(data);
-          const entry = {layer:task.layer, tile:tileKey(task.id), sha256:await sha256(payload.bytes), waterFallback:payload.water};
+          const entry = {layer:task.layer, tile:key, sha256:digest, waterFallback:payload.water};
           evidence.push(entry);
           if (onFirstRelief && task.layer === 'elevation' && !previewPublished) {
             previewPublished = true;
