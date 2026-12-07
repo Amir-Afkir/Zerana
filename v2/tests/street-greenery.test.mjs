@@ -45,6 +45,24 @@ test('low plants follow the vegetation mask and keep paving, footprints and entr
   }
 });
 
+test('samples select their exact cover texel on both sides of the lattice resolution',()=>{
+  const sampler=new TerrainSampler(syntheticElevation('district'));
+  const scheme=new MercatorCellScheme();
+  for(const level of [19,20,21,24]){
+    const id=scheme.getCellAt(position([1.949,47.932,0]),level);
+    const terrain=buildTerrainCell(id,sampler,8);
+    const size=64,materialIds=new Uint8Array(size**2).fill(LAND_SURFACE_IDS.GRASS);
+    const cover={cellKey:`web-mercator/${id.level}/${id.x}/${id.y}`,size,materialIds};
+    const base=groundPlantPlots(terrain,null,null,[],()=>true);
+    assert.deepEqual(groundPlantPlots(terrain,cover,null,[],()=>true),base);
+    for(let i=0;i<materialIds.length;i++)if(i%size>=size/2)materialIds[i]=LAND_SURFACE_IDS.PAVERS;
+    const expected=[];
+    for(let i=0;i<base.length;i+=4)if(base[i]<0)expected.push(...base.subarray(i,i+4));
+    assert.ok(expected.length&&expected.length<base.length);
+    assert.deepEqual(groundPlantPlots(terrain,cover,null,[],()=>true),new Float32Array(expected));
+  }
+});
+
 test('bank plants form stands on damp ground and keep water and paths clear',()=>{
   const id=new MercatorCellScheme().getCellAt(position([1.9885,47.89875,0]),19);
   const terrain=buildTerrainCell(id,new TerrainSampler(syntheticElevation('flat')),8);

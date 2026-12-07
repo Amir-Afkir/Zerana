@@ -348,27 +348,32 @@ export function validateStreetDressingPacket(packet: StreetDressingPacket, terra
 /** Bin prepared road, water and pedestrian triangles once before placing instances. */
 function surfaceExclusion(terrain: TerrainCellPacket, surface: Surface,
   active?:readonly number[]): (point: Point, radius: number) => boolean {
-  const width = 8;
+  const count=active?.length??surface.indices.length/3;
+  const width = count>=512 ? 16 : 8;
   const { positions, indices } = surface, { min, max } = terrain.bounds;
-  const bin = (coordinate: number, axis: 0 | 2) => Math.max(0, Math.min(width - 1,
-    Math.floor((coordinate - min[axis]) / Math.max(1, max[axis] - min[axis]) * width)));
-  const buckets: number[][] = Array.from({ length: width * width }, () => []);
-  const count=active?.length??indices.length/3;
+  const binScaleX=width/Math.max(1,max[0]-min[0]),binScaleZ=width/Math.max(1,max[2]-min[2]);
+  const binX=(x:number)=>Math.max(0,Math.min(width-1,Math.floor((x-min[0])*binScaleX)));
+  const binZ=(z:number)=>Math.max(0,Math.min(width-1,Math.floor((z-min[2])*binScaleZ)));
+  const buckets: (number[]|undefined)[] = new Array(width * width);
   for (let k=0;k<count;k++) {
     const i=active?.[k]??k*3;
     const a = indices[i]! * 3, b = indices[i + 1]! * 3, c = indices[i + 2]! * 3;
-    const xs = [positions[a]!, positions[b]!, positions[c]!];
-    const zs = [positions[a + 2]!, positions[b + 2]!, positions[c + 2]!];
-    for (let z = bin(Math.min(...zs), 2), end = bin(Math.max(...zs), 2); z <= end; z++) {
-      for (let x = bin(Math.min(...xs), 0), stop = bin(Math.max(...xs), 0); x <= stop; x++) {
-        buckets[z * width + x]!.push(i);
+    const ax=positions[a]!,bx=positions[b]!,cx=positions[c]!;
+    const az=positions[a+2]!,bz=positions[b+2]!,cz=positions[c+2]!;
+    const left=binX(Math.min(ax,bx,cx)),right=binX(Math.max(ax,bx,cx));
+    const top=binZ(Math.min(az,bz,cz)),bottom=binZ(Math.max(az,bz,cz));
+    for(let z=top;z<=bottom;z++){
+      for(let x=left;x<=right;x++){
+        (buckets[z*width+x]??=[]).push(i);
       }
     }
   }
   return ([x, , z], radius) => {
-    for (let row = bin(z - radius, 2), end = bin(z + radius, 2); row <= end; row++) {
-      for (let col = bin(x - radius, 0), stop = bin(x + radius, 0); col <= stop; col++) {
-        if (touchesSurface(x, z, radius, surface, buckets[row * width + col])) return true;
+    const left=binX(x-radius),right=binX(x+radius);
+    for(let row=binZ(z-radius),end=binZ(z+radius);row<=end;row++){
+      for(let col=left;col<=right;col++){
+        const bucket=buckets[row*width+col];
+        if(bucket&&touchesSurface(x,z,radius,surface,bucket))return true;
       }
     }
     return false;
@@ -515,6 +520,35 @@ function dampVerge(cover:LandCoverTexture,index:number):boolean {
   return neighbours.some(wetMeadow)&&!neighbours.some(material=>material!==undefined&&HARD_GROUND.has(material));
 }
 
+interface GroundPlantHabitat {
+  readonly species: 0|1|2;
+  readonly density: number;
+  readonly wet?: {readonly always: boolean; readonly herbs: boolean; readonly density: number};
+}
+const dryHabitats:readonly GroundPlantHabitat[]=[
+  {species:0,density:1},{species:1,density:1.24},{species:2,density:.72},
+];
+const dampMeadows=dryHabitats.map(habitat=>({...habitat,wet:{always:false,herbs:false,density:1}}));
+const marsh:GroundPlantHabitat={...dryHabitats[2]!,wet:{always:true,herbs:false,density:1}};
+const verge:GroundPlantHabitat={...marsh,wet:{...marsh.wet!,density:.77}};
+const woodedBank:GroundPlantHabitat={...dryHabitats[2]!,wet:{always:false,herbs:true,density:1}};
+const saturatedWoodedBank:GroundPlantHabitat={...woodedBank,wet:{...woodedBank.wet!,always:true}};
+
+function groundPlantHabitat(cover:LandCoverTexture,index:number,naturalBank:boolean):GroundPlantHabitat|undefined {
+  const material=cover.materialIds[index];
+  if(material===LAND_SURFACE_IDS.WETLAND)return marsh;
+  const sample=cover.rgba?.[index*4+3]??LAND_COVER_TEXEL.opaque;
+  const damp=sample===LAND_COVER_TEXEL.opaque?0:(sample>>LAND_COVER_TEXEL.moistureShift)&LAND_COVER_TEXEL.maxMoisture;
+  if(material===LAND_SURFACE_IDS.UNKNOWN&&damp>=2&&dampVerge(cover,index))return verge;
+  if(!supportsGroundPlants(material))return undefined;
+  const species=material===LAND_SURFACE_IDS.GRASS?0:material===LAND_SURFACE_IDS.SCRUB?1:2;
+  if(damp>=2){
+    if(species<2)return dampMeadows[species];
+    if(naturalBank&&material===LAND_SURFACE_IDS.WOOD)return damp===3?saturatedWoodedBank:woodedBank;
+  }
+  return dryHabitats[species];
+}
+
 /** A fine shared lattice yields packed XYZ and species/variation for local plants.
  * Hard surfaces are tested against the actual meshes as well as the cover map. */
 export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTexture | null | undefined,
@@ -526,6 +560,11 @@ export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTex
   const west=terrain.id.x*plotsPerSide,north=terrain.id.y*plotsPerSide;
   const naturalBank=terrain.shoreMaterial==='earth';
   if (cover && !cover.materialIds.some(supportsGroundPlants)) return new Float32Array();
+  // An integer number of plots per texel keeps every jittered point inside
+  // its texel, so its habitat can be resolved before computing any seed.
+  const plotsPerTexel=cover?plotsPerSide/cover.size:0;
+  const habitats=cover&&Number.isInteger(plotsPerTexel)
+    ? Array.from(cover.materialIds,(_,index)=>groundPlantHabitat(cover,index,naturalBank)) : undefined;
   const base=groundQuery(terrain);
   const blocked=surfaces.filter(surface=>surface.indices.length).map(surface=>surfaceExclusion(terrain,surface));
   const footprints=buildings?.buildings.map(building=>{
@@ -533,41 +572,47 @@ export function groundPlantPlots(terrain: TerrainCellPacket, cover: LandCoverTex
     return {building,left:Math.min(...east),right:Math.max(...east),near:Math.min(...south),far:Math.max(...south)};
   })??[];
   const placement: number[]=[];
-  for (let row=north;row<north+plotsPerSide;row++) for (let column=west;column<west+plotsPerSide;column++) {
-    const seed=groundPlantSeed(column,row);
-    const u=(column+.08+.84*(seed&255)/255)/resolution;
-    const v=(row+.08+.84*((seed>>>8)&255)/255)/resolution;
-    let species=0,wetStand=0;
-    if (cover) {
-      const x=Math.floor((u*scale-terrain.id.x)*cover.size), y=Math.floor((v*scale-terrain.id.y)*cover.size);
-      const index=(cover.size-1-y)*cover.size+x;
-      const material=cover.materialIds[index];
-      const sample=cover.rgba?.[index*4+3]??LAND_COVER_TEXEL.opaque;
-      const damp=sample===LAND_COVER_TEXEL.opaque?0:(sample>>LAND_COVER_TEXEL.moistureShift)&LAND_COVER_TEXEL.maxMoisture;
-      const verge=material===LAND_SURFACE_IDS.UNKNOWN&&damp>=2&&dampVerge(cover,index);
-      if(!verge&&!supportsGroundPlants(material))continue;
-      const marsh=material===LAND_SURFACE_IDS.WETLAND;
-      const woodedBank=naturalBank&&damp>=2&&material===LAND_SURFACE_IDS.WOOD;
-      species=material===LAND_SURFACE_IDS.GRASS ? 0 : material===LAND_SURFACE_IDS.SCRUB ? 1 : 2;
-      if(marsh||verge||woodedBank||damp>=2&&wetMeadow(material)){
+  for(let row=north;row<north+plotsPerSide;row++){
+    const texelRow=habitats&&cover ? (cover.size-1-Math.floor((row-north)/plotsPerTexel))*cover.size : 0;
+    for(let column=west;column<west+plotsPerSide;column++){
+      let habitat=habitats ? habitats[texelRow+Math.floor((column-west)/plotsPerTexel)] : dryHabitats[0];
+      if(!habitat)continue;
+      const seed=groundPlantSeed(column,row);
+      let u: number|undefined,v: number|undefined;
+      if(cover&&!habitats){
+        u=(column+.08+.84*(seed&255)/255)/resolution;
+        v=(row+.08+.84*((seed>>>8)&255)/255)/resolution;
+        const x=Math.floor((u*scale-terrain.id.x)*cover.size),y=Math.floor((v*scale-terrain.id.y)*cover.size);
+        habitat=groundPlantHabitat(cover,(cover.size-1-y)*cover.size+x,naturalBank);
+        if(!habitat)continue;
+      }
+      const chance=((seed>>>16)&255)/255;
+      const {wet,density}=habitat;
+      // The dry noise cannot exceed .63 and a wet stand cannot exceed .58.
+      // Round the bounds up so the existing acceptance test remains decisive.
+      if(chance>(wet?Math.max(.631*density,.581):.631*density))continue;
+      let species:number=habitat.species,wetStand=0;
+      if(wet){
         // Connected stands grow between shorter patches on a fixed world grid.
         const clump=.5+.28*Math.sin(column*.078+row*.123)+.22*Math.sin(column*.183-row*.095);
-        if(marsh||verge||clump>.37||woodedBank&&damp===3){
-          species=woodedBank&&clump<.73?4:3;
-          wetStand=Math.max(.08,.06+.52*clump)*(verge ? .77 : 1);
+        if(wet.always||clump>.37){
+          species=wet.herbs&&clump<.73?4:3;
+          wetStand=Math.max(.08,.06+.52*clump)*wet.density;
         }
       }
+      // Alternate connected dense clumps and short ground. Vary individual shoots inside those clumps.
+      const stand=species>=3?wetStand:.30+.18*Math.sin(column*.295+row*.135)+.15*Math.sin(column*.435-row*.325);
+      if(chance>stand*(species>=3?1:density))continue;
+      u??=(column+.08+.84*(seed&255)/255)/resolution;
+      v??=(row+.08+.84*((seed>>>8)&255)/255)/resolution;
+      const root=base([u,v]);
+      const radius=species===3 ? .34 : species===4 ? .23 : .17;
+      if (!root || !clearApproach(root,radius) || footprints.some(({building,left,right,near,far})=>
+          (building.minHeightMeters===undefined||building.baseY-root[1]<=1.3)&&
+          root[0]>=left-radius-.02&&root[0]<=right+radius+.02&&root[2]>=near-radius-.02&&root[2]<=far+radius+.02&&
+          buildingOccupies(root,radius+.02,building)) || blocked.some(excludes=>excludes(root,radius))) continue;
+      placement.push(root[0],root[1]-.014,root[2],species+(seed>>>24)/256);
     }
-    // Alternate connected dense clumps and short ground. Vary individual shoots inside those clumps.
-    const stand=species>=3?wetStand:.30+.18*Math.sin(column*.295+row*.135)+.15*Math.sin(column*.435-row*.325);
-    if (((seed>>>16)&255)/255 > stand*(species===1 ? 1.24 : species===2 ? .72 : 1)) continue;
-    const root=base([u,v]);
-    const radius=species===3 ? .34 : species===4 ? .23 : .17;
-    if (!root || !clearApproach(root,radius) || footprints.some(({building,left,right,near,far})=>
-        (building.minHeightMeters===undefined||building.baseY-root[1]<=1.3)&&
-        root[0]>=left-radius-.02&&root[0]<=right+radius+.02&&root[2]>=near-radius-.02&&root[2]<=far+radius+.02&&
-        buildingOccupies(root,radius+.02,building)) || blocked.some(excludes=>excludes(root,radius))) continue;
-    placement.push(root[0],root[1]-.014,root[2],species+(seed>>>24)/256);
   }
   return new Float32Array(placement);
 }

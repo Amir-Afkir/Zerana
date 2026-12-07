@@ -256,6 +256,14 @@ Sur 180 m à Semoy, le profil Chromium a isolé le premier dessin des enseignes 
 
 Le lettrage est dessiné dans un worker à la première cellule qui en a besoin. La cellule attend l’atlas avant de présenter la devanture. Sur Chromium, les 442 368 octets du masque sont identiques à ceux du canvas d’origine dans les sept variantes de langue ou de pictogramme. Le profil de la version locale ne montre plus l’appel de dessin du lettrage sur le fil principal. Les couches environnement et eau réutilisent les contrôles d’admission, et l’eau chargée indépendamment vérifie toujours ses révisions lors des changements de terrain.
 
+### Placement de la végétation basse
+
+Quand plusieurs points de plantation partagent un texel, le worker détermine leur habitat une fois à partir du couvert et de l’humidité. Les points trop peu probables pour atteindre la densité maximale sont écartés avant le calcul des motifs de végétation. L’exclusion des routes et de l’eau consulte des cases plus fines lorsque leur maillage est dense. La position et le rayon des plants restants sont calculés avec les mêmes tests de contact.
+
+Le banc alterne les deux versions dans le même processus, sur cinq fenêtres de 25 cellules reconstruites avec des données vectorielles enregistrées et un relief de test fixe. À Semoy, la médiane du placement passe de 65 à 45 ms. Elle passe de 25 à 17 ms à Orléans et de 8,5 à 6,5 ms à Converse Street. Les sorties sont identiques octet pour octet. Un cas humide synthétique ajoute 64 788 plants sur la fenêtre de Combleux, avec la même sortie et une médiane qui passe de 224 à 160 ms. Ces mesures isolent le placement de la végétation.
+
+En conduite, les résultats du worker concordent avec le recalcul local sur les cellules détaillées contrôlées. Le p99 des passages appariés reste à 16,8 ms à Semoy et à 33,3 ms à Orléans. Les quatre cadrages fixes gardent les mêmes signatures de toiture et des raccords de terrain concordants.
+
 ## Comparaison visuelle de référence
 
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)
