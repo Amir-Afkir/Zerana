@@ -19,7 +19,7 @@ import { buildingAccessPaths, isDriveway } from './access-paths.js';
 import type { AccessPath } from './access-paths.js';
 import { balconyClearance, canPlanBalconies } from './balcony-frontage.js';
 import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
-  buildingBytes, buildingSeed, isHighRise, profiledRoofStyles } from './model.js';
+  buildingBytes, buildingSeed, profiledRoofStyles } from './model.js';
 import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
   BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle, StationEntrance,
   StorefrontLocale } from './model.js';
@@ -663,7 +663,9 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     const tx=dx/length, tz=dz/length, nx=winding*tz, nz=-winding*tx;
     const sample=(fraction:number,depth:number):BuildingPoint=>[
       a[0]+(b[0]-a[0])*fraction+nx*depth/m[0],a[1]+(b[1]-a[1])*fraction+nz*depth/m[1]];
-    const occupies=(n:NearbyBuilding,point:BuildingPoint)=>inRing(point,n.outer)&&!n.holes.some(hole=>inRing(point,hole));
+    const occupies=(n:NearbyBuilding,point:BuildingPoint)=>
+      point[0]>=n.box.west&&point[0]<=n.box.east&&point[1]>=n.box.north&&point[1]<=n.box.south&&
+      inRing(point,n.outer)&&!n.holes.some(hole=>inRing(point,hole));
     const blocked=(point:BuildingPoint)=>neighbours.some(n=>occupies(n,point));
     const stations=[.2,.5,.8].map(f=>sample(f,.27));
     if(stations.filter(blocked).length>=2){
@@ -1112,7 +1114,7 @@ function makeBuilding(
   const shortSpan=Math.min((plan.east-plan.west)*m[0],(plan.south-plan.north)*m[1]);
   const style=buildingVisualStyle(footprint,owner,local,high,low,shortSpan,reference);
   const baseY=grade+.03+(lift??0);
-  const partialPartyWall=houseTypology(style)||isHighRise({...style,...(lift===undefined?{}:{minHeightMeters:lift})}) ?
+  const partialPartyWall=houseTypology(style)||style.floors>1 ?
     (blocked:readonly NearbyBuilding[])=>{
       const height=Math.max(...blocked.map(measuredNeighbourTop))-baseY+.35;
       return height<style.height ? height : Infinity;
@@ -1306,7 +1308,8 @@ export function buildBuildingPacket(
     return neighbourTops.get(neighbour)!;
   };
   const neighbours:NearbyBuilding[]=[];
-  const candidates: {footprint: BuildingFootprint; outer: readonly BuildingPoint[]; holes: BuildingFootprint['holes']; box: Bounds; owner: BuildingPoint}[]=[];
+  const candidates: {footprint: BuildingFootprint; outer: readonly BuildingPoint[]; holes: BuildingFootprint['holes'];
+    box: Bounds; owner: BuildingPoint; metric: BuildingPoint; total: number}[]=[];
   for (const footprint of footprints) {
     if (footprint.outer.length<3||footprint.outer.length>L.maxOuterPoints) continue;
     const lift=footprint.minHeightMeters;
@@ -1316,6 +1319,12 @@ export function buildBuildingPacket(
     const box=bounds(footprint.outer,centreU);
     if (!overlaps(box,nearby)) continue;
     const owner=centre(box);
+    const metric=metricAt(owner), width=(box.east-box.west)*metric[0], depth=(box.south-box.north)*metric[1];
+    const total=footprint.holes.reduce((points,hole)=>points+hole.length,footprint.outer.length);
+    // A footprint outside the geometry limits cannot supply a party wall.
+    // A larger outline may enclose valid parts whose walls are still exposed.
+    if (total>L.maxFootprintPoints||Math.min(width,depth)<L.minFootprintSpanMeters||
+      Math.max(width,depth)>L.maxFootprintSpanMeters) continue;
     const x=Math.floor(wrap(owner[0])*n), y=Math.floor(owner[1]*n);
     const owned=x===terrain.id.x&&y===terrain.id.y;
     if (!owned&&lift!==undefined) continue;
@@ -1324,7 +1333,7 @@ export function buildBuildingPacket(
     if (!footprint.sourceKey.startsWith('zerana-synthetic') && landmarkConflict(footprint,outer,holes,box,owner)) continue;
     if (footprint.minHeightMeters===undefined) neighbours.push({id:footprint.id,footprint,outer,box,holes});
     if (owned&&(!context.housePreview||lift===undefined&&(footprint.kind==='residential'||
-      footprint.typology==='garage'))) candidates.push({footprint,outer,holes,box,owner});
+      footprint.typology==='garage'))) candidates.push({footprint,outer,holes,box,owner,metric,total});
   }
   const plazaObstacles:{id:string; box:Bounds; outer:readonly BuildingPoint[]; holes:BuildingFootprint['holes']}[]=[];
   const approachObstacles=(context.approachNeighbours??[]).flatMap(({id,outer,holes})=>{
@@ -1348,15 +1357,12 @@ export function buildBuildingPacket(
   const maxBuildings=context.housePreview?160:L.maxBuildingsPerCell;
   const maxPoints=context.housePreview?1600:L.maxCellPoints;
   const maxBytes=context.housePreview?320*1024:L.maxCellBytes;
-  for (const {footprint,outer,holes,box,owner} of candidates) {
+  for (const {footprint,outer,holes,box,owner,metric:m,total} of candidates) {
     if (buildings.length>=maxBuildings) break;
     if (seen.has(footprint.id)) continue;
     seen.add(footprint.id);
-    const m=metricAt(owner), width=(box.east-box.west)*m[0], depth=(box.south-box.north)*m[1];
-    if (Math.min(width,depth)<L.minFootprintSpanMeters||Math.max(width,depth)>L.maxFootprintSpanMeters) continue;
     const rings=[outer,...holes];
-    const total=rings.reduce((sum,r)=>sum+r.length,0);
-    if (total>L.maxFootprintPoints||points+total>maxPoints) continue;
+    if (points+total>maxPoints) continue;
     const raised=footprint.minHeightMeters!==undefined;
     if (!raised && context.waterFootprints && wet(outer,box,context.waterFootprints)) continue;
     // Only a vehicle axis can veto a footprint. Paving widths are estimated,

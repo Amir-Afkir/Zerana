@@ -315,6 +315,16 @@ Les vitrines réutilisent le maillage de façade. Elles ont un vitrage en retrai
 
 La vue de Converse Street recense 75 vitrines détaillées dans les 25 cellules chargées, dont des vitrines sur le côté du commerce d’angle. Les signatures des toitures visibles concordent entre les deux versions à Converse Street, Semoy, Orléans et Tétouan.
 
+## Façades et mitoyenneté des volumes
+
+Dans la vue du secteur gare à Orléans, des façades tournées vers la rue apparaissaient aveugles alors que les 25 cellules du décor détaillé étaient prêtes. Dans la source vectorielle, une emprise du centre commercial mesure environ 247 m dans sa plus grande dimension. Elle dépasse le gabarit de 192 m du générateur de bâtiments et englobait plusieurs volumes détaillés. Le dossier métropolitain décrit le secteur comme un ensemble de commerces, de logements et d’infrastructures de transport. [Description de l’état initial](https://www.orleans-metropole.fr/fileadmin/orleans-metropole/MEDIA/document/urbanisme/mails/enquete-publique-dossier/Piece_9_-_Notice_du_projet_d_amenagement.pdf#page=44)
+
+Le générateur applique les mêmes limites d’emprise à un volume bâti et à un voisin candidat à la mitoyenneté. Au-dessus d’un voisin plus bas de hauteur connue, les étages entièrement dégagés peuvent recevoir leurs ouvertures. Le profil de toit et les hauteurs de source restent les données de référence. L’emprise générale du centre commercial dépasse toujours les limites de génération du volume principal.
+
+Sur une fenêtre de 25 cellules rejouée avec les tuiles sources d’Orléans et un relief de test fixe, les deux versions génèrent 110 bâtiments. Le nombre de murs entièrement mitoyens passe de 388 à 272 et celui des murs partiellement mitoyens de 3 à 85. La médiane de génération se situe autour de 50 ms pour la fenêtre dans ce test. Les deux valeurs sont mesurées en alternant les versions dans le même processus. [Générateur de bâtiments](../v2/src/generation/buildings/generator.ts) · [Test de mitoyenneté](../v2/tests/buildings.test.mjs)
+
+Les cadrages fixes de Semoy, Orléans, Converse Street et Tétouan conservent leurs signatures de toiture respectives et leurs 40 raccords de terrain concordent. La vue détaillée d’Orléans retrouve le même total de 98 bâtiments. Elle passe de 1 176 à 1 512 travées détaillées dans les 25 cellules chargées.
+
 ## Géométrie lointaine pendant le passage au décor détaillé
 
 Lorsqu’une cellule détaillée reprend l’affichage des bâtiments, le moteur écarte les triangles du décor lointain entièrement inclus dans un texel couvert. Les triangles à cheval sur un bord gardent le masque déjà utilisé par le shader. La même géométrie lointaine reprend le relais lorsque la cellule est libérée. La copie des indices dispose d’un budget séparé de 768 Kio sur le CPU et réutilise le tampon d’indices GPU.

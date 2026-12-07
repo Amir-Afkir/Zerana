@@ -431,6 +431,26 @@ test('a wide building keeps its party wall against a neighbour several cells awa
   assert.equal(packet.buildings[0].partyWallHeights[0][0],1);
 });
 
+test('an oversized parent cannot hide its parts and a lower neighbour blocks only the shared storeys',()=>{
+  const id=scheme.getCellAt(geo(0,0),19), t=terrain(id), n=2**id.level;
+  const ring=(w,y,e,s)=>rect((id.x+w)/n,(id.y+y)/n,(id.x+e)/n,(id.y+s)/n);
+  const volume=(id,outer,heightMeters,levels)=>({id,sourceKey:'vector',outer,holes:[],heightMeters,levels,
+    kind:'commercial',typology:'office',roofHint:'flat'});
+  const parent={...volume('parent',ring(-1,-1,2,2),12,4),featureId:'10'};
+  const wing={...volume('wing',ring(.2,.25,.5,.75),13,4),parentFeatureId:'10'};
+  const annex=volume('annex',ring(.5,.25,.7,.75),3,1);
+  const solid=volume('solid',ring(.03,.25,.2,.75),15,5);
+  const packet=buildBuildingPacket(t,[parent,wing,annex,solid],source);
+  validateBuildingPacket(packet,t);
+  const generated=packet.buildings.find(building=>building.id==='wing');
+  assert.ok(generated);
+  assert.deepEqual(packet.buildings.map(building=>building.id),['annex','solid','wing']);
+  assert.deepEqual(generated.partyWallEdges,[1,3]);
+  assert.deepEqual(generated.partyWallHeights.map(([edge])=>edge),[1]);
+  assert.ok(Math.abs(generated.partyWallHeights[0][1]-3.35)<.01);
+  assert.ok(Math.abs(generated.height+generated.roofHeight-13)<.01);
+});
+
 test('a compact mapped outline with extra nodes can carry a ridge, while a deep wing stays ambiguous',()=>{
   const detailed=[[0,0,0],[6,0,0],[12,0,0],[12,0,7],[10,0,8],[0,0,8]];
   const layout=compactRoofAxis(detailed);
