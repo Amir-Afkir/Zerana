@@ -164,6 +164,26 @@ GPU WebGL, le rapport donne séparément le coût de la scène sur le CPU et le 
 avec et sans rafraîchissement des ombres. Le temps GPU de la scène exclut la
 passe de réflexion de l’eau, qui la précède.
 
+### Mesurer un démarrage sur les secteurs réels
+
+Compiler avec la configuration du fournisseur déjà décrite ci-dessus. Le
+benchmark ouvre le jeu sur des sauvegardes de référence à Semoy et à Orléans.
+Il mesure de « Continuer » au jeu prêt, dans un nouveau contexte navigateur
+puis lors d’une reprise du même monde. Il relève aussi la disponibilité des
+25 cellules, les raccords du terrain et une empreinte des toitures affichées.
+
+```sh
+uv run --with playwright python v2/tests/browser/world_startup_benchmark.py \
+  --sector semoy --sector orleans --repeat 3
+```
+
+Le rapport contient un objet JSON par secteur et par répétition. Passer
+`--build <dossier>` permet de mesurer un build de référence conservé à part.
+Garder le même navigateur, le même backend et la même résolution pour comparer
+les temps. Les secteurs réels utilisent le fournisseur actif et incluent la
+variabilité du réseau. Le champ `roofAssets` donne les fichiers statiques
+servis et leur taille à la source.
+
 ## Publier du terrain précalculé
 
 Le terrain procédural hors ligne peut être compilé en tuiles statiques. Chaque
@@ -183,6 +203,12 @@ publiée est immuable. Utiliser une nouvelle révision après un changement du
 générateur ou des données. Le manifeste ne contient que les tuiles de l’archive.
 Le format est compressé avec gzip. La sélection des objets et les modèles du
 quartier restent produits par le pipeline normal.
+
+Le build compile aussi les catalogues IGN de toitures en fichiers indexés par
+tuile source. Le worker ne prépare que les observations des tuiles demandées.
+Les petits catalogues gardent un fichier commun, et les catalogues étendus
+sont découpés. Les relevés d’origine restent accessibles en secours. Ce
+précalcul contient uniquement les relevés régionaux distribuables.
 
 Pour contrôler le parcours complet avec l’archive dans le navigateur, compiler
 avec l’URL `/prepared/` et passer le dossier produit au benchmark via

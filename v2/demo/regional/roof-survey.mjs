@@ -4,6 +4,7 @@ import { fetchSurveyAsset } from './survey-download.mjs';
 import { loadStationSurvey, stationSurveyBounds } from './sites/orleans/station-survey.mjs';
 import { orleansSiteEnabled } from './sites/orleans/options.mjs';
 import { canFitRoofPlanes } from '../../src/generation/buildings/roof.ts';
+import roofPacks from './roof-packs.mjs';
 
 export const ROOF_SURVEY_CREDIT='<a href="https://geoservices.ign.fr/lidarhd">© IGN · LiDAR HD et BD TOPO</a>';
 const semoyBounds=surveyBounds([1.943,47.937],[1.959,47.928]);
@@ -11,9 +12,9 @@ const loireBounds=surveyBounds([1.8915,47.9019],[1.9288,47.8918]);
 const combleuxBounds=surveyBounds([1.98301,47.90439],[1.99376,47.89716]);
 const [stationWest,stationSouth,stationEast,stationNorth]=stationSurveyBounds;
 const surveys=[
-  {bounds:semoyBounds,revision:'ign-semoy-roofs-v3',asset:new URL('./catalog/semoy-roofs.json',import.meta.url)},
-  {bounds:loireBounds,revision:'ign-orleans-loire-roofs-v1',asset:new URL('./catalog/loire-roofs.json',import.meta.url)},
-  {bounds:combleuxBounds,revision:'ign-combleux-roofs-v2',asset:new URL('./catalog/combleux-roofs.json',import.meta.url)},
+  {bounds:semoyBounds,revision:'ign-semoy-roofs-v3',asset:new URL('./catalog/semoy-roofs.json',import.meta.url),packs:roofPacks['semoy-roofs']},
+  {bounds:loireBounds,revision:'ign-orleans-loire-roofs-v1',asset:new URL('./catalog/loire-roofs.json',import.meta.url),packs:roofPacks['loire-roofs']},
+  {bounds:combleuxBounds,revision:'ign-combleux-roofs-v2',asset:new URL('./catalog/combleux-roofs.json',import.meta.url),packs:roofPacks['combleux-roofs']},
   ...(orleansSiteEnabled ? [{bounds:surveyBounds([stationWest,stationNorth],[stationEast,stationSouth]),
     revision:'ign-osm-orleans-station-v3',station:true}] : []),
 ];
@@ -90,15 +91,17 @@ function roofHeightGrid(value) {
   }catch{return;}
 }
 
+function compileObservation([id,outline,roofHint,eave,roofHeightMeters,bearing,levels,roofMaterial,wallStructure,constructionYear,totalHeight,lidarHeight,section,grid]) {
+  const rings=outline.map(ring=>ring.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])));
+  const source=normalizeBuildingProperties({levels,roof_material:roofMaterial,facade_material:wallStructure});
+  const roofSection=roofHint==='gable'&&Number.isFinite(bearing)&&Array.isArray(section)&&section.length===2&&
+    section.every(Number.isFinite)&&section[0]>=.19&&section[0]<=.81&&section[1]>=0&&section[1]<1 ? section : undefined;
+  return {id,rings,bounds:box(rings[0]),source,roofHint,eave,roofHeightMeters,bearing,constructionYear,totalHeight,
+    lidarHeight:lidarHeight===1,roofSection,heights:lidarHeight===1?roofHeightGrid(grid):undefined};
+}
+
 export function compileRoofSurvey(rows) {
-  return rows.map(([id,outline,roofHint,eave,roofHeightMeters,bearing,levels,roofMaterial,wallStructure,constructionYear,totalHeight,lidarHeight,section,grid])=>{
-    const rings=outline.map(ring=>ring.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])));
-    const source=normalizeBuildingProperties({levels,roof_material:roofMaterial,facade_material:wallStructure});
-    const roofSection=roofHint==='gable'&&Number.isFinite(bearing)&&Array.isArray(section)&&section.length===2&&
-      section.every(Number.isFinite)&&section[0]>=.19&&section[0]<=.81&&section[1]>=0&&section[1]<1 ? section : undefined;
-    return {id,rings,bounds:box(rings[0]),source,roofHint,eave,roofHeightMeters,bearing,constructionYear,totalHeight,
-      lidarHeight:lidarHeight===1,roofSection,heights:lidarHeight===1?roofHeightGrid(grid):undefined};
-  });
+  return rows.map(compileObservation);
 }
 
 export function compileStationProfiles(rows) {
@@ -218,20 +221,43 @@ function indexRoofSurvey(observations) {
   return {cells,observations};
 }
 
+function loadSurveyIndex(survey) {
+  if(!loads.has(survey.revision)){
+    const request=survey.station
+      ? loadStationSurvey().then(document=>document ? indexRoofSurvey(compileStationProfiles(document.stations)) : null)
+      : fetchSurveyAsset(survey.asset,document=>indexRoofSurvey(compileRoofSurvey(Array.isArray(document)?document:document.observations)));
+    loads.set(survey.revision,request);
+  }
+  return loads.get(survey.revision);
+}
+
+async function loadObservations(survey,{z,x,y},bounds) {
+  const cellKey=`${x}/${y}`;
+  if(z===16&&survey.packs){
+    const group=survey.packs.all?'all':`${Math.floor(x/2)}/${Math.floor(y/2)}`;
+    const asset=survey.packs[group];
+    if(!asset)return [];
+    const cacheKey=`${survey.revision}/${group}`;
+    if(!loads.has(cacheKey)){
+      loads.set(cacheKey,fetchSurveyAsset(asset,({rows,cells})=>{
+        if(!Array.isArray(rows)||!cells)throw new Error('INVALID_ROOF_PACK');
+        const parsed=[];
+        return key=>(cells[key]??[]).map(index=>parsed[index]??=compileObservation(rows[index]));
+      }));
+    }
+    const read=await loads.get(cacheKey);
+    if(read)return read(cellKey);
+  }
+  const index=await loadSurveyIndex(survey);
+  return !index ? [] : z===16 ? index.cells.get(cellKey)??[]
+    : index.observations.filter(row=>overlaps(bounds,row.bounds));
+}
+
 export function loadRoofSurvey(tile) {
   const bounds=tileBounds(tile), selected=surveys.filter(entry=>overlaps(bounds,entry.bounds));
   if(!selected.length)return null;
-  return Promise.all(selected.map(survey=>{
-    if(!loads.has(survey.revision)){
-      const request=survey.station
-        ? loadStationSurvey().then(document=>document ? indexRoofSurvey(compileStationProfiles(document.stations)) : null)
-        : fetchSurveyAsset(survey.asset,document=>indexRoofSurvey(compileRoofSurvey(Array.isArray(document)?document:document.observations)));
-      loads.set(survey.revision,request);
-    }
-    return loads.get(survey.revision);
-  })).then(indices=>({
+  return Promise.all(selected.map(survey=>loadObservations(survey,tile,bounds))).then(results=>({
     revision:selected.map(survey=>survey.revision).join('+'),
-    observations:indices.flatMap(index=>!index ? [] : tile.z===16 ? index.cells.get(`${tile.x}/${tile.y}`)??[]
-      : index.observations.filter(row=>overlaps(bounds,row.bounds))),
+    observations:results.flat(),
   }));
 }

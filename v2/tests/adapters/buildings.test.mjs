@@ -27,6 +27,7 @@ import { MetricPlayer } from '../../src/runtime/metric-player.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { normalizeBuildingProperties } from '../../demo/buildings/mapbox-buildings.mjs';
 import { applyRoofSurvey,compileRoofSurvey,compileStationProfiles,loadRoofSurvey } from '../../demo/regional/roof-survey.mjs';
+import {packRoofRows} from '../../demo/regional/roof-pack-builder.mjs';
 import orleansStation from '../../demo/regional/sites/orleans/catalog/orleans-station.json';
 import loireRoofs from '../../demo/regional/catalog/loire-roofs.json';
 import combleuxRoofs from '../../demo/regional/catalog/combleux-roofs.json';
@@ -634,6 +635,32 @@ test('facade-only matches preserve massing and explicit finishes',()=>{
   assert.equal(style({...detail,wallMaterial:'brick'}).wallMaterial,'brick');
   const [ambiguous]=applyRoofSurvey({buildings:[footprint]},[...rows,{...rows[0],id:'another'}]).buildings;
   assert.equal(ambiguous,footprint);
+});
+
+test('published roof packs keep the complete ordered observations on either side of every tile boundary',()=>{
+  const scale=2**16;
+  for(const rows of [semoyRoofs,loireRoofs,combleuxRoofs.observations]){
+    const all=compileRoofSurvey(rows);
+    const forTile=(observations,x,y)=>observations.filter(({bounds:[w,n,e,s]})=>
+      x>=Math.floor(w*scale)&&x<=Math.floor(e*scale)&&y>=Math.floor(n*scale)&&y<=Math.floor(s*scale));
+    const expectedKeys=new Set();
+    for(const {bounds:[w,n,e,s]} of all){
+      for(let y=Math.floor(n*scale);y<=Math.floor(s*scale);y++)
+        for(let x=Math.floor(w*scale);x<=Math.floor(e*scale);x++)expectedKeys.add(`${x}/${y}`);
+    }
+    for(const single of [true,false]){
+      const actualKeys=new Set();
+      for(const {rows:local,cells} of packRoofRows(rows,single).values()){
+        for(const [key,refs] of Object.entries(cells)){
+          const [x,y]=key.split('/').map(Number);
+          assert.ok(!actualKeys.has(key));
+          actualKeys.add(key);
+          assert.deepEqual(compileRoofSurvey(refs.map(index=>local[index])),forTile(all,x,y));
+        }
+      }
+      assert.deepEqual(actualKeys,expectedKeys);
+    }
+  }
 });
 
 test('both Loire banks borrow one catalog and keep only their local roof observations',async t=>{

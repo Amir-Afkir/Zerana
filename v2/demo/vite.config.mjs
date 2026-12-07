@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { isPublicMapboxToken } from './site-token.mjs';
+import { regionalRoofPacks } from './regional/roof-pack-builder.mjs';
 
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -20,7 +21,8 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_BUILD_SHA': JSON.stringify(process.env.VITE_BUILD_SHA || 'local'),
     },
     server: { host: '127.0.0.1', port: 5174, strictPort: true },
-    worker: { format: 'es' },
+    plugins: [regionalRoofPacks()],
+    worker: { format: 'es', plugins: () => [regionalRoofPacks()] },
     build: {
       outDir: fileURLToPath(new URL('../demo-dist/', import.meta.url)),
       emptyOutDir: true,
