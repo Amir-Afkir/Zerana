@@ -119,18 +119,30 @@
       <div class="game-menu-content">
         <h1 id="game-title">ZERANA</h1>
         <nav class="game-menu-actions" aria-label="Menu principal">
-          <button id="game-continue" type="button" disabled hidden>Continuer</button>
+          <button id="game-continue" type="button" disabled>Continuer</button>
           <button id="game-new" type="button">Nouvelle partie</button>
           <button id="game-settings" type="button">Paramètres</button>
           <button id="game-open-credits" type="button">Crédits</button>
         </nav>
+        <button id="game-shop" class="game-menu-edition" type="button" aria-haspopup="dialog">Jeu complet</button>
       </div>
       <div class="game-menu-keyboard" aria-hidden="true">
         <span><kbd>↑</kbd> <kbd>↓</kbd> Naviguer</span>
         <span><kbd>Entrée</kbd> Sélectionner</span>
       </div>
     </section>
-    <section id="game-dialogue" class="game-dialogue" aria-label="Introduction" hidden>
+    <dialog id="game-shop-dialog" class="game-modal game-shop" aria-labelledby="game-shop-title">
+      <header class="game-shop-header">
+        <h2 id="game-shop-title">Jeu complet</h2>
+        <form method="dialog"><button class="game-secondary" aria-label="Fermer la boutique">Fermer</button></form>
+      </header>
+      <div id="game-shop-offer" hidden>
+        <p class="game-shop-price">19,99 € <span>· Paiement unique</span></p>
+      </div>
+      <p id="game-shop-feedback" role="status"></p>
+      <div id="game-shop-actions"></div>
+    </dialog>
+    <section id="game-dialogue" class="game-dialogue" aria-label="Préparation de la partie" hidden>
       <p id="game-shot-description" class="game-shot-description" aria-live="polite"></p>
       <div id="game-caption" class="game-caption">
         <p id="game-speaker" class="game-speaker"></p>
@@ -153,11 +165,11 @@
         <p id="game-address-status" role="status"></p>
         <ul id="game-address-results" class="game-address-results" aria-label="Adresses trouvées" hidden></ul>
         <button id="game-confirm-address" type="button" hidden>Confirmer cette adresse</button>
-        <button id="game-offline" class="game-secondary" type="button">Jouer à Semoy hors ligne</button>
       </div>
       <div class="game-actions">
         <button id="game-next" type="button">Suivant</button>
         <button id="game-intro-skip" class="game-secondary" type="button" hidden>Passer l’intro</button>
+        <button id="game-intro-start" class="game-secondary" type="button" hidden>Voir l’introduction</button>
         <button id="game-back" class="game-secondary" type="button">Menu principal</button>
       </div>
     </section>
@@ -217,6 +229,7 @@
       <button id="game-door" class="game-door-control" type="button" aria-keyshortcuts="E" hidden>
         <kbd id="game-door-key" aria-hidden="true">E</kbd><span id="game-door-label">Ouvrir la porte</span>
       </button>
+      <span id="game-driving-speed" hidden>0 km/h</span>
       <span id="game-combat-status" role="status"></span>
       <button id="game-provider-continue" type="button" hidden>Autoriser 256 requêtes Mapbox</button>
       <p id="game-save-status" role="status" hidden></p>

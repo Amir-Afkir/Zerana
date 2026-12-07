@@ -7,9 +7,10 @@ import { cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { isPublicMapboxToken } from '../site-token.mjs';
 import { MAX_MVT_BYTES } from './mvt-roads.mjs';
 import { decodeVectorSnapshot } from '../environment/vector-snapshot.mjs';
+import { stitchBuildingTiles } from '../buildings/building-seams.mjs';
 import { syntheticDistrictRoadLines } from '../../src/generation/buildings/synthetic.ts';
 import { applyRoofSurvey,loadRoofSurvey,ROOF_SURVEY_CREDIT } from '../regional/roof-survey.mjs';
-import { STATION_OSM_CREDIT } from '../regional/station-survey.mjs';
+import { STATION_OSM_CREDIT } from '../regional/sites/orleans/station-survey.mjs';
 import { applyLoireTrailSurvey, LOIRE_TRAIL_CREDIT } from '../regional/trail-survey.mjs';
 
 export const ROAD_HTTP_LIMIT=32;
@@ -22,9 +23,10 @@ const withoutTraffic=t=>({...t,controls:[],trafficBytes:0,roadDecodedBytes:t.roa
   decodedBytes:t.decodedBytes-t.trafficBytes});
 const withoutStreetGround=t=>({...withoutParkingPaint(t),streetGround:[],streetGroundBytes:0,
   decodedBytes:t.decodedBytes-(t.streetGroundBytes||0)-(t.parkingRowsBytes||0)});
-const withoutBuildings=t=>({...withoutStreetGround(t),buildings:[],buildingBytes:0,roofSurveyRevision:undefined,
+const buildingCost=t=>(t.buildingBytes||0)+(t.buildingFragmentBytes||0);
+const withoutBuildings=t=>({...withoutStreetGround(t),buildings:[],buildingBytes:0,buildingFragments:undefined,buildingFragmentBytes:0,roofSurveyRevision:undefined,
   roofSurveyMatches:0,facadeSurveyMatches:0,heightSurveyMatches:0,roofMaterialMatches:0,compoundRoofMatches:0,
-  decodedBytes:t.decodedBytes-(t.buildingBytes||0)-(t.streetGroundBytes||0)-(t.parkingRowsBytes||0)});
+  decodedBytes:t.decodedBytes-buildingCost(t)-(t.streetGroundBytes||0)-(t.parkingRowsBytes||0)});
 const withoutEnvironment=t=>({...withoutBuildings(t),environment:null,environmentError:'ENV_BATCH_BUDGET',
   crossings:[],dressingFeatures:[],structureBytes:0,decodedBytes:t.roadDecodedBytes??t.decodedBytes});
 const aborted=signal=>{if(signal.aborted)throw new DOMException('Cancelled','AbortError');};
@@ -124,8 +126,8 @@ export class RoadSource {
           this.decodedSnapshots++;this.cache.set(cacheKey,tile,tile.decodedBytes);
         }
         if(environmentDropped)tile=withoutEnvironment(tile);
-        if(buildingBytes+(tile.buildingBytes||0)>MAX_BUILDING_BATCH_BYTES)tile=withoutBuildings(tile);
-        buildingBytes+=tile.buildingBytes||0;
+        if(buildingBytes+buildingCost(tile)>MAX_BUILDING_BATCH_BYTES)tile=withoutBuildings(tile);
+        buildingBytes+=buildingCost(tile);
         tiles.push(tile);payload+=tile.decodedBytes;
         for(let i=tiles.length-1;i>=0&&payload>MAX_VECTOR_BATCH_BYTES;i--){
           const bytes=tiles[i].parkingRowsBytes||0;
@@ -143,7 +145,7 @@ export class RoadSource {
           tiles[i]=withoutStreetGround(tiles[i]);payload-=bytes;
         }
         for(let i=tiles.length-1;i>=0&&payload>MAX_VECTOR_BATCH_BYTES&&buildingBytes;i--){
-          const bytes=tiles[i].buildingBytes||0;
+          const bytes=buildingCost(tiles[i]);
           if(!bytes)continue;
           payload-=bytes+(tiles[i].streetGroundBytes||0);buildingBytes-=bytes;
           tiles[i]=withoutBuildings(tiles[i]);
@@ -160,7 +162,8 @@ export class RoadSource {
       const attribution=[this.metadata.attribution,...(tiles.some(tile=>tile.roofSurveyRevision)?[ROOF_SURVEY_CREDIT]:[]),
         ...(tiles.some(tile=>tile.stationMatches)?[STATION_OSM_CREDIT]:[]),
         ...(tiles.some(tile=>tile.trailSurveyRevision)?[LOIRE_TRAIL_CREDIT]:[])].join(' · ');
-      return {tiles,attribution,attempts,sourceZoom:z,cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
+      return {tiles:includeBuildings?stitchBuildingTiles(tiles):tiles,attribution,attempts,sourceZoom:z,
+        cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
     }catch(error){error.attempts=attempts;throw error;}
   }
 }

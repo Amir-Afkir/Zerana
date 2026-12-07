@@ -10,15 +10,18 @@ import { meters } from '../../src/geo/units.ts';
 import { clipEnvironmentCell, environmentAt } from '../../src/generation/environment/kernel.ts';
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { mappedPedestrianPlazas } from '../../src/generation/environment/street-frontages.ts';
-import { surveyedStoneBankCover } from '../regional/assembly.mjs';
+import { catalogParcels, surveyedStoneBankCover } from '../regional/assembly.mjs';
 import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, pedestrianAreaQuery, pedestrianFrontageScore,
   plazaFrontageBuilding, previewBuildingAllowed } from '../../src/generation/buildings/generator.ts';
 import { BUILDING_LIMITS, HIGH_RISE_MIN_HEIGHT_METERS, isHighRise, neighborhoodBaySpacing, profiledRoofStyles } from '../../src/generation/buildings/model.ts';
 import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
-import { buildingRoofFaces } from '../buildings/roof-planes.mjs';
+import { buildingRoofFaces, lowerStoreyRoof } from '../buildings/roof-planes.mjs';
 import { sceneryWindowGrid } from '../buildings/scenery-grid.mjs';
+import { planHouseFacades } from '../buildings/house-facades.mjs';
+import { canPlanBalconies } from '../../src/generation/buildings/balcony-frontage.ts';
+import { paintSceneryBalconies } from './scenery-balconies.mjs';
 import { DISTRICT_GRID, syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { districtStreetDressing, streetTreeShape, treePlotCandidates, woodlandTreeAt, woodlandSpecies } from '../../src/generation/dressing/street-greenery.ts';
 import { canopyPreview } from './canopy-preview.mjs';
@@ -126,7 +129,7 @@ function layerBuilder(kind, withFacades = false, capacity = LAYER_VERTICES[kind]
       if (length >= 1e-6) break;
     }
     if (length < 1e-6) return;
-    hasWindows ||= !!windowGrid;
+    hasWindows ||= !!facades && !!windowGrid;
     const reverse = upward && n[1] < 0;
     n = n.map(value => value / (reverse ? -length : length));
     const start = positions.length / 3;
@@ -500,10 +503,11 @@ function streetFacade(a,b,winding,roads,frame,plazas) {
   });
 }
 
-function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null, plazas) {
+function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null, plazas, houses) {
   const withFacades=district||!!streets||!!plazas||footprints.some(footprint=>
     (footprint.heightMeters??(footprint.levels??0)*3.3+.5)>=HIGH_RISE_MIN_HEIGHT_METERS);
   const buildings = layerBuilder('buildings',withFacades), seen = new Set(), deferredRoofs=[];
+  const balconyCandidates=[],houseOpenings=[];
   const gradeFor=buildingGradeSampler(frame.gradeAt);
   let elevatedBuildings=0, roofReserve=0;
   const ordered = [...footprints].sort((a,b) => (b.heightMeters??0) - (a.heightMeters??0) || a.id.localeCompare(b.id));
@@ -552,17 +556,30 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       const next=rings[0][(i+1)%rings[0].length];
       return area+p[0]*next[1]-next[0]*p[1];
     },0)):0;
+    const mass={...volume,id:footprint.id,sourceKey:footprint.sourceKey,entryEdge:footprint.entryEdge,
+      outer:ground[0],holes:ground.slice(1),baseY:baseY+.03,stationEntrances:footprint.stationEntrances};
+    const house=stepped?undefined:houses?.get(footprint.id);
+    const publicFaces=new Set();
+    const planBalconies=canPlanBalconies(mass);
     // The foundations overlap the coarse terrain and the roof uses the same height authority as the detailed model.
     for (const [index, ring] of rings.entries()) for (let i = 0; i < ring.length; i++) {
       const j = (i + 1) % ring.length, a = ground[index][i], b = ground[index][j];
       const middle = lift===undefined?frame.sample(interpolate(ring[i],ring[j],.5)):null;
       const base = lift===undefined?Math.min(a[1],b[1],middle?.[1]??a[1])-.3:baseY;
       const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/baySpacing));
-      const windows=!style.windowlessShaft&&(district||index===0&&(highRise||(streetWindows||plazaWindows)&&
-        streetFacade(ring[i],ring[j],winding,streetWindows?streets:null,frame,plazaWindows)));
+      const streetFace=index===0&&(streetWindows||plazaWindows)&&
+        streetFacade(ring[i],ring[j],winding,streetWindows?streets:null,frame,plazaWindows);
+      if(planBalconies&&streetFace)publicFaces.add(i);
+      const windows=!house&&!style.windowlessShaft&&(district||index===0&&(highRise||streetFace));
       const bottom=(base-baseY)*lowerLevels.rows/lowerHeight;
       buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],lowerTop,b[2]],[a[0],lowerTop,a[2]]],
         [owner,owner,owner,owner],wallColor,false,windows?sceneryWindowGrid(bays,bottom,facadeType,lowerLevels,lowerHeight):undefined);
+      const openings=house&&(index===0?house.walls:house.courtyards[index-1])[i];
+      if(openings?.length)houseOpenings.push({a,b,baseY,top,owner,
+        openings,winding:(index===0?1:-1)*Math.sign(ring.reduce((area,p,i)=>{
+          const next=ring[(i+1)%ring.length];
+          return area+p[0]*next[1]-next[0]*p[1];
+        },0))});
     }
     if(stepped){
       const groundStep=splitStoreyStep(rings[0].map(([u,v])=>[u,0,v]),style.storeyStep);
@@ -577,7 +594,9 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
             sceneryWindowGrid(bays,0,style.kind==='residential'?2:3,upperLevels,upperHeight) : undefined);
       }
       const lowerRings=[groundStep.lower.ring.map(([u,,v])=>[u,v])];
-      roofFaces(buildings,frame,lowerRings,[stepped.lower.ring],lowerTop,{roofColor:0x75716a,roofHeight:0,roofStyle:'flat'},owner);
+      const lower=lowerStoreyRoof(style,stepped.lower.ring);
+      roofFaces(buildings,frame,lowerRings,[stepped.lower.ring],lowerTop,
+        lower.roofStyle==='flat'?{...lower,roofColor:0x75716a}:lower,owner,roofReserve);
       const base=3*(upper.length-2);
       roofReserve+=base;
       deferredRoofs.push({rings:upperRings,ground:[upper],top,style,owner,base});
@@ -597,14 +616,30 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       }
       elevatedBuildings++;
     }
+    if(planBalconies)balconyCandidates.push({building:mass,levels,publicFaces,owner,stepped});
     seen.add(footprint.id);
   }
   for(const {rings,ground,top,style,owner,base} of deferredRoofs){
     roofReserve-=base;
     roofFaces(buildings,frame,rings,ground,top,style,owner,roofReserve);
   }
+  for(const {a,b,baseY,top,owner,openings,winding} of houseOpenings){
+    const dx=b[0]-a[0],dz=b[2]-a[2],length=Math.hypot(dx,dz);
+    if(length<.1)continue;
+    const at=(d,h)=>[a[0]+(dx*d+winding*.021*dz)/length,baseY+h,a[2]+(dz*d-winding*.021*dx)/length];
+    for(const {kind,left,right,bottom,top:head,guardTop} of openings){
+      if(right>length+.05||baseY+head>top+.015)continue;
+      const color=colorsOf(kind==='window'?0x566367:kind==='garage'?0x5d5e59:0x493d32);
+      buildings.face([at(left,bottom),at(right,bottom),at(right,head),at(left,head)],[owner,owner,owner,owner],color);
+      if(guardTop!==undefined){
+        buildings.face([at(left,guardTop-.025),at(right,guardTop-.025),at(right,guardTop),at(left,guardTop)],
+          [owner,owner,owner,owner],colorsOf(0x333632));
+      }
+    }
+  }
+  const balconyGroups=paintSceneryBalconies(buildings,frame,balconyCandidates,footprints);
   const layer=buildings.finish();
-  return layer&&{...layer,elevatedBuildings};
+  return layer&&{...layer,elevatedBuildings,balconyGroups};
 }
 
 function coverClass(cover, [u,v]) {
@@ -670,8 +705,20 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const ground = cover&&groundCover(frame,cover);
     const streets=footprints.length ? frontageSegments(frame,tile) : null;
     const plazas=footprints.length ? pedestrianAreaQuery(mappedPedestrianPlazas(tile.streetGround),frame.geographic([.5,.5])[0]) : undefined;
+    let houses;
+    if(source&&tile.facadeContext&&footprints.some(b=>b.kind==='residential'||b.typology==='garage'))try{
+      const sampler=new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:true});
+      const terrain=buildTerrainCell(id,sampler,8);
+      const {roadGraph,accessBarriers,footprints:contextFootprints}=tile.facadeContext;
+      const {buildings}=buildBuildingPacket(terrain,contextFootprints,source,{
+        roadGraph,accessBarriers,waterFootprints:profile?.footprints,parcels:catalogParcels(id),housePreview:true});
+      houses=new Map(buildings.flatMap(building=>{
+        const plan=planHouseFacades(building);
+        return plan?[[building.id,plan]]:[];
+      }));
+    }catch{/* Coarse terrain can remain visible during a cache miss. */}
     const layers = [ground,roadLayer(frame,tile,bridgeProfiles,cover,loireQuaysInCell(source,id)),waterLayer(frame,profile,ground?.map),
-      buildingLayer(frame,footprints,profile?.footprints,false,streets,plazas),treeLayer(frame,cover,survey,tile.dressingFeatures??[],environment)].filter(Boolean);
+      buildingLayer(frame,footprints,profile?.footprints,false,streets,plazas,houses),treeLayer(frame,cover,survey,tile.dressingFeatures??[],environment)].filter(Boolean);
     if (layers.length) packets.push({ id, revision: tile.sceneryRevision??revision, anchor: frame.anchor, layers });
   }
   return packets;

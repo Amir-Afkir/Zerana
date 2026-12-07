@@ -52,7 +52,9 @@ function intersects(a,b,c,d) {
 function correctTopology(rings) {
   const [outer,...holes]=rings;
   if (signedArea(outer)<=0||holes.some(ring=>signedArea(ring)>=0)) return false;
-  const exact=([x,y])=>({u:fraction(x,1),v:fraction(y,1)});
+  // Polygon intersections can add fractional tile coordinates. A common fixed
+  // scale preserves their fine detail for the exact point-in-ring predicate.
+  const exact=([x,y])=>({u:fraction(Math.round(x*1e6)),v:fraction(Math.round(y*1e6))});
   const outline=outer.map(exact);
   const courts=holes.map(ring=>ring.map(exact));
   if(courts.some((court,i)=>pointInRing(court[0],outline)!=='inside'||
@@ -64,10 +66,14 @@ function correctTopology(rings) {
 
 /** Fit source outlines to the packet without changing winding or closing a court.
  * Tolerances are metres in the source tile, independent of latitude and extent. */
-export function simplifyOutline(rings,metresPerUnit) {
+export function simplifyOutline(rings,metresPerUnit,cleanMetres=0) {
   const fits=paths=>paths[0].length<=BUILDING_LIMITS.maxOuterPoints&&
     paths.reduce((sum,path)=>sum+path.length,0)<=BUILDING_LIMITS.maxFootprintPoints;
-  if (fits(rings)) return rings;
+  if (fits(rings)) {
+    if(!cleanMetres)return rings;
+    const simpler=rings.map(ring=>simplifyRing(ring,cleanMetres/metresPerUnit));
+    return correctTopology(simpler)?simpler:rings;
+  }
   for (const metres of [.18,.28,.40,.55,.72]) {
     const simpler=rings.map(ring=>simplifyRing(ring,metres/metresPerUnit));
     if (fits(simpler)&&correctTopology(simpler)) return simpler;

@@ -2,7 +2,7 @@ import { loadStreetFoliage, loadStreetFurniture, disposeStreetModel, STREET_FURN
 import { woodlandTreeGeometry } from './woodland-tree.mjs';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { parkedVehicles } from '../../src/physics/parking-vehicles.ts';
+import { districtParkedVehicles, parkedVehicles } from '../../src/physics/parking-vehicles.ts';
 import { disposeParkedVehicleModels, loadParkedVehicleModels, vehicleBatch, vehicleGeometry, vehicleMaterial } from './vehicle-models.mjs';
 import { refitTraffic, trafficModelParts } from './traffic-fixtures.mjs';
 import { STREET_TRAFFIC_MODELS } from '../../src/generation/roads/traffic-layout.ts';
@@ -343,10 +343,12 @@ export class StreetGreeneryView {
     const qualified=clearHedgeEntrances(streetFurniture,building?.doors??[]);
     const furnishings=gardenPlants.length ? [...qualified,...gardenPlants] : qualified;
     const traffic=refitTraffic(signs,bundle.streetIndex,building?.doors??[]);
-    const vehicles=bundle.landCover?.parkingPaint ? parkedVehicles(cell.packet,bundle.landCover,{
+    const parkingOptions={
       ground:bundle.colliderIndex, buildings:bundle.buildings?.buildings, entrances:building?.doors,
       obstacles:[...lamps,...trees,...furnishings,...traffic].map(item=>item.position),
-    }) : [];
+    };
+    const vehicles=bundle.districtParking ? districtParkedVehicles(cell.packet,parkingOptions) :
+      parkedVehicles(cell.packet,bundle.landCover,parkingOptions);
     const group = new THREE.Group();
     const meshes = [], resources = [], loadLevels = [];
     const plants = [];
@@ -454,7 +456,7 @@ export class StreetGreeneryView {
           distant.visible=false;
           attach(near);
           attach(distant);
-          loadLevels.push({near,distant,body});
+          loadLevels.push({near,distant,body,vehicles:batch});
         }
       }
       for (const kind of ['hedge','bench','bin','bollard','bus_shelter','bus_stop','memorial','fence','wood_fence','stump','boulder','vine','soccer_goal','basket','swing']) {

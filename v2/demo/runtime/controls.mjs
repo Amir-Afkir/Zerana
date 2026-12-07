@@ -11,7 +11,7 @@ const extraActions = [
   ['quickSelect', 'Roue rapide', ['KeyX']],
   ['inventory', 'Sac', ['KeyB']],
   ['strike', 'Frapper', ['KeyF']],
-  ['interact', 'Ouvrir ou fermer une porte', ['KeyE']],
+  ['interact', 'Interagir (portes, véhicules, objets)', ['KeyE']],
 ];
 export const actions = [...coreActions, ...extraActions];
 

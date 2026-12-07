@@ -6,11 +6,14 @@ import {test} from 'node:test';
 import {featureCollection, regionalMercator, REGIONAL_LIMITS, REGIONAL_MANIFEST} from '../../demo/regional/contract.mjs';
 import {RegionalSource} from '../../demo/regional/regional-source.mjs';
 import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembly.mjs';
+import {loadRoofSurvey} from '../../demo/regional/roof-survey.mjs';
+import {orleansSiteEnabled} from '../../demo/regional/sites/orleans/options.mjs';
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
 import {prepareRegionalData} from '../../scripts/regional-data.mjs';
-import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcCell, placeArcRoadAssembly, placeArcUnderpass} from '../../demo/regional/place-arc.mjs';
-import {gradeSeparatedLane, gradeSeparatedSection, gradeSeparatedSlab} from '../../demo/regional/grade-separated-section.mjs';
-import placeArc from '../../demo/regional/catalog/orleans-place-arc.json' with {type:'json'};
+import {preparePlaceArc, placeArcDatum, placeArcBuildingFootprints, placeArcCell, placeArcRoadAssembly, placeArcUnderpass} from '../../demo/regional/sites/orleans/place-arc.mjs';
+import {gradeSeparatedDivider, gradeSeparatedLane, gradeSeparatedSection, gradeSeparatedSlab} from '../../demo/regional/grade-separated-section.mjs';
+import placeArc from '../../demo/regional/sites/orleans/catalog/orleans-place-arc.json' with {type:'json'};
+import passages from '../../demo/regional/sites/orleans/catalog/orleans-place-arc-passages.json' with {type:'json'};
 import {geodeticDegrees, geodeticRadians} from '../../src/geo/geodetic.ts';
 import {geodeticToEcef} from '../../src/geo/ecef.ts';
 import {cellId, MercatorCellScheme} from '../../src/geo/mercator-cell-scheme.ts';
@@ -37,6 +40,16 @@ const json = (dir, file, value) => writeFile(join(dir, file), JSON.stringify(val
 const packConfig = sources => ({revision: 'test-1', levels: [16], haloMeters: 0, sources});
 const source = (id, collection, extra = {}) => ({
   id, collection, input: `${id}.geojson`, provider: 'Test data', observedAt: '2024-06-05', ...extra,
+});
+
+test('the default catalogs leave Gare d’Orléans to the shared generators',()=>{
+  assert.equal(orleansSiteEnabled,false);
+  const address=geodeticDegrees(1.9049,47.9078,0);
+  const scheme=new MercatorCellScheme();
+  const tile=scheme.getCellAt(address,16);
+  assert.equal(loadRoofSurvey({z:tile.level,x:tile.x,y:tile.y}),null);
+  const cell=scheme.getCellAt(address,19);
+  assert.deepEqual(catalogLandCover(cell),{coverAreas:[],attributions:[]});
 });
 
 test('Place d’Arc connects the hall, gallery, streets and transit levels across cell boundaries',()=>{
@@ -230,7 +243,82 @@ test('Place d’Arc surveyed passages keep the junctions and the upper slab dist
     const surface=sample(mid,2.6,[0,-1,0],4);
     assert.ok(surface&&surface.normal[1]>.99&&Math.abs(surface.distance-1.6)<.01,`original upper grade above ${profile.key}`);
   }
+  const merge=albert.stations.filter(station=>station.u<=regionalMercator([1.9045,47.90675])[0]);
+  const departure=merge[0],origin=roadPoint(departure,departure.heightMeters);
+  sample(departure,departure.heightMeters+1.6,[0,-1,0],4);
+  const mergeId=scheme.getCellAt(origin,level);
+  const {ground,physics}=cache.get(`${mergeId.x}/${mergeId.y}`);
+  const player=new MetricPlayer(geodeticToEcef(origin),ground.anchor,physics,true);
+  for(const station of merge.slice(1)){
+    const [x,,z]=ecefToThreeLocal(geodeticToEcef(roadPoint(station,station.heightMeters)),ground.anchor);
+    const remaining=()=>{
+      const [px,,pz]=ecefToThreeLocal(player.state.ecefPosition,ground.anchor);
+      return [x-px,z-pz];
+    };
+    for(let i=0;i<180&&Math.hypot(...remaining())>.30;i++){
+      const [dx,dz]=remaining();
+      player.look(Math.atan2(dx,-dz)-player.state.headingRad,0);
+      player.step(1/60,{forward:1,right:0,jump:false,sprint:false});
+    }
+    assert.ok(Math.hypot(...remaining())<=.30,'the lower Albert lane remains walkable into the Verdun merge');
+  }
   for(const {physics} of cache.values())physics.dispose();
+});
+
+test('Place d’Arc closes both jambs at all six tunnel portals and keeps the mouths open',()=>{
+  const scheme=new MercatorCellScheme(),level=19,datum=-116;
+  const sampler=new TerrainSampler({...syntheticElevation('flat'),heightAt:()=>meters(3.8)});
+  const {profiles,walls}=placeArcRoadAssembly(datum);
+  const graph=buildRoadGraph([]),cache=new Map();
+  const position=(p,y)=>geodeticDegrees(p[0],p[1],meters(y));
+  const midway=(a,b)=>a.map((value,i)=>(value+b[i])/2);
+  const mapped=id=>{
+    const {axis}=passages.roads.find(({cover})=>cover?.[0]===id);
+    return passages.mappedPortals[id].map(p=>axis.find(row=>p[0]===row[0]&&p[1]===row[1]));
+  };
+  const east=mapped(38592667),west=mapped(674036896);
+  const portals=[placeArc.lower.coveredRoad,mapped(53646158),
+    [midway(east[0],west[1]),midway(east[1],west[0])]];
+  const bundle=id=>{
+    const key=`${id.x}/${id.y}`;
+    if(cache.has(key))return cache.get(key);
+    const raw=buildTerrainCell(id,sampler,32);
+    const bridge=prepareBridgeMeshes(raw,profiles,{cutGround:true});
+    const site=preparePlaceArc(raw,sampler.source,datum);
+    const road=site.appendTo(appendRetainingWalls(bridge.appendTo(buildRoadSurface(graph,raw)),raw,walls));
+    const ground=cutTerrainForRoads(raw,[...bridge.terrainContacts,...site.contacts],undefined,site.preserveGrade);
+    const cell={ground,road};
+    cache.set(key,cell);
+    return cell;
+  };
+  for(const [a,b] of portals)for(const [p,other] of [[a,b],[b,a]]){
+    const id=scheme.getCellAt(position(p,0),level);
+    const {ground:{anchor}}=bundle(id);
+    const local=(point,height)=>ecefToThreeLocal(geodeticToEcef(position(point,height)),anchor);
+    const [x,y,z]=local(p,p[2]+datum+1.35),[u,,v]=local(other,other[2]+datum+1.35);
+    const length=Math.hypot(u-x,v-z),forward=[(u-x)/length,0,(v-z)/length];
+    const right=[-forward[2],0,forward[0]];
+    const cells=Array.from({length:9},(_,i)=>bundle(cellId(level,id.x+i%3-1,id.y+Math.floor(i/3)-1)));
+    const walkable=new Map(cells.filter(({road})=>road.walkableIndices.length)
+      .map(({ground,road})=>[ground,new TriangleIndex(road.positions,road.walkableIndices)]));
+    const physics=new TerrainPhysics(cells.map(({ground})=>ground),anchor,{maxCells:cells.length,walkable});
+    try{
+      const start=[x-forward[0]*2,y,z-forward[2]*2];
+      assert.equal(physics.raycast(start,forward,4),null,`portal stays open at ${p}`);
+      for(const depth of [-.95,-.35,.35,.95])for(const side of [-1,1]){
+        const xz=[x+depth*forward[0],z+depth*forward[2]];
+        const floor=physics.raycast([xz[0],y,xz[1]],[0,-1,0],6.5);
+        assert.ok(floor,`pavement at ${p} / ${depth}`);
+        for(const height of [.25,1.35]){
+          const origin=[xz[0],y-floor.distance+height,xz[1]];
+          const lateral=right.map(value=>value*side);
+          const hit=physics.raycast(origin,lateral,4.4);
+          assert.ok(hit&&hit.distance>2.65&&Math.abs(hit.normal[1])<.15,
+            `jamb at ${p} / ${depth} m / side ${side} / height ${height} m`);
+        }
+      }
+    }finally{physics.dispose();}
+  }
 });
 
 test('a shared road section resolves slab edges and openings between the regular stations',()=>{
@@ -261,6 +349,12 @@ test('a shared road section resolves slab edges and openings between the regular
   const west=section.approaches[0];
   assert.ok(inRing([4.4,1.5],west.pavement));
   assert.ok(!inRing([12,0],west.pavement),'the open excavation stops at the portal');
+
+  const fork=gradeSeparatedDivider(axis,[{width:3,stations:[{at:[0,0],height:2},{at:[20,0],height:2}]},
+    {width:3,stations:[{at:[0,0],height:1},{at:[20,8],height:1}]}],2,{overlap:1});
+  assert.equal(fork[0].a.along,5,'the divider starts where the staggered lanes leave room for its edge');
+  assert.equal(fork.at(-1).b.along,12.5,'the divider ends before the two carriageways split apart');
+  assert.deepEqual(fork.at(-1).b.heights,[2,1],'the verge preserves both lane heights');
 });
 
 test('Place d’Arc contains open earthworks with concrete while the roof keeps its terrain',()=>{
@@ -296,9 +390,13 @@ test('Place d’Arc contains open earthworks with concrete while the roof keeps 
   assert.ok(Math.abs(height(closed)-1)<.01,'the buried tunnel keeps its cover');
   const park=sample(ramp[0]+8*.25/74500,ramp[1]+8*.97/111100);
   assert.ok(Math.abs(height(park)-1)<.01,'the original surface remains outside the excavation');
+  const betweenDivergingLanes=sample(1.90443,47.906705);
+  assert.ok(Math.abs(height(betweenDivergingLanes)-1)<.01,'the western fork preserves the original embankment between the trenches');
   const contains=(location,area)=>inRing(regionalMercator(location),area.rings[0]);
   assert.ok(opening.section.cover.some(area=>area.cover==='ASPHALT'&&contains(ramp,area)));
   assert.ok(!closed.section.cover.some(area=>contains(roof,area)));
+  assert.ok(!betweenDivergingLanes.section.cover.some(area=>contains([1.90443,47.906705],area)),
+    'the western fork keeps its vegetation where the approaches separate');
 });
 
 test('Semoy mapped public surfaces paint the parvis and preserve its smaller green islands', () => {

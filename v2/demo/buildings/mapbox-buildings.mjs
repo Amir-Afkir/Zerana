@@ -107,20 +107,20 @@ function inheritedPartProperties(attributes, parent) {
 
 /**
  * Reuse the already parsed Streets tile and its bounded polygon-command
- * reader. The core owner of a complete buffered footprint is unique.
- * A source-core cut is deferred rather than presenting two half buildings.
+ * reader. Keep boundary fragments with a provider identity for assembly
+ * after the neighbouring tiles have been read.
  */
 export function decodeBuildingLayer(tile,id,metadata,readPaths) {
   const layer=tile.layers.building;
   if (!layer) return empty();
   if (![1,2].includes(layer.version)||!Number.isInteger(layer.extent)||layer.extent<1||
     layer.extent>65536||layer.length>MAX_FEATURES) return empty('BUILDING_MVT_LAYER');
-  const buildings=[],seen=new Set(),extent=layer.extent, denominator=extent*2**id.z;
+  const buildings=[],buildingFragments=[],seen=new Set(),extent=layer.extent, denominator=extent*2**id.z;
   const metresPerUnit=2*Math.PI*6378137/(denominator*Math.cosh(Math.PI*(1-2*(id.y+.5)/2**id.z)));
   const sites=sitePoints(tile.layers.poi_label,extent);
   const sourceKey=`${metadata.providerId}/${metadata.version}/${id.z}/${id.x}/${id.y}@${metadata.digest}`;
   const geo=path=>path.map(([x,y])=>[(id.x*extent+x)/denominator,(id.y*extent+y)/denominator]);
-  let count=0, elevatedPoints=0, parentPoints=0, bytes=128;
+  let count=0, elevatedPoints=0, parentPoints=0, bytes=128, buildingFragmentBytes=0;
   try {
     const features=[], potentialParents=new Map();
     for (let i=0;i<layer.length;i++) {
@@ -181,17 +181,18 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
       const parent=parentFor(parentFeatureId);
       const attributes=parent ? inheritedPartProperties(tagged,parent.attributes) : tagged;
       for (const polygon of polygons) {
-        if (clipped(polygon[0],extent)) continue;
-        const simplified=simplifyOutline(polygon,metresPerUnit);
-        if (!simplified) continue;
-        const [outer,...holes]=simplified;
-        const n=outer.length+holes.reduce((sum,ring)=>sum+ring.length,0);
         // Ownership and stable IDs use the source outline so reductions never
         // shift a building into another streaming cell or invalidate a saved door.
         const xs=polygon[0].map(p=>p[0]),ys=polygon[0].map(p=>p[1]);
         const west=Math.min(...xs),north=Math.min(...ys),east=Math.max(...xs),south=Math.max(...ys);
         const x=(west+east)/2,y=(north+south)/2;
-        if (x<0||x>=extent||y<0||y>=extent) continue;
+        const owned=x>=0&&x<extent&&y>=0&&y<extent&&!clipped(polygon[0],extent);
+        const boundary=featureId!==undefined&&(west<=0||north<=0||east>=extent||south>=extent);
+        if (!owned&&!boundary) continue;
+        const simplified=simplifyOutline(polygon,metresPerUnit);
+        if (!simplified) continue;
+        const [outer,...holes]=simplified;
+        const n=outer.length+holes.reduce((sum,ring)=>sum+ring.length,0);
         const exterior=geo(outer),interiors=holes.map(geo);
         const [identity,...courts]=simplified===polygon?[exterior,...interiors]:polygon.map(geo);
         const signature=[ringKey(identity),...courts.map(ringKey).sort()].join('/');
@@ -212,17 +213,26 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
           && [undefined,'unknown','public'].includes(attributes.groundFloorUse)) {
           activity={use:site.use,kind:'civic',...(site.venue && !attributes.venue ? {venue:site.venue} : {})};
         }
-        buildings.push({id:key,sourceKey,outer:exterior,holes:interiors,...attributes,
+        const building={id:key,sourceKey,outer:exterior,holes:interiors,...attributes,
           ...activity,
           ...(parentFeatureId!==undefined?{parentFeatureId}:{}),
           ...(parent?.gradeOutline?{gradeOutline:parent.gradeOutline}:{}),
-          ...(featureId!==undefined?{featureId}:{})});
-        bytes+=48*n+512+(parentFeatureId?.length??0)*2+(lift===undefined?0:8)+((attributes.storefrontCategory||activity?.storefrontCategory)?24:0);
+          ...(featureId!==undefined?{featureId}:{})};
+        const size=48*n+512+(parentFeatureId?.length??0)*2+(lift===undefined?0:8)+((attributes.storefrontCategory||activity?.storefrontCategory)?24:0);
+        if (owned) {
+          buildings.push(building);
+          bytes+=size;
+        }
+        if (boundary) {
+          buildingFragments.push({building,owned});
+          buildingFragmentBytes+=owned?48:size+48;
+        }
       }
     }
   } catch {
     // Optional architectural detail never invalidates the shared road or hydro tile.
     return empty('BUILDING_MVT_DECODE');
   }
-  return {buildings,buildingBytes:bytes,buildingError:null};
+  return {buildings,buildingBytes:bytes,buildingError:null,
+    ...(buildingFragments.length?{buildingFragments,buildingFragmentBytes}:{})};
 }

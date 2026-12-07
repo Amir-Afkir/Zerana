@@ -1,4 +1,4 @@
-import { extraDoorClearances } from './interior-stairs.mjs';
+import { blocksStairClearance, extraDoorClearances } from './interior-stairs.mjs';
 
 const PROP = Object.freeze({
   crate: { size: [.64,.43,.48], label: 'la caisse', search: true },
@@ -12,8 +12,7 @@ const PROP = Object.freeze({
 
 export { PROP };
 
-export function shelterLayout(building, {at, width, floor, stair, inside}) {
-  if (!(building.kind==='residential' || ['house','terraced','apartment'].includes(building.typology))) return null;
+export function shelterPlacement(building, {at,width,floor,stairClearance,inside}) {
   const origin=at(width/2,floor,0), right=at(width/2+1,floor,0), back=at(width/2,floor,-1);
   const point=(x,z)=>at(width/2+x,floor,-z);
   const extraDoors=extraDoorClearances(building);
@@ -26,11 +25,18 @@ export function shelterLayout(building, {at, width, floor, stair, inside}) {
       if(extraDoors.some(door=>door.includes(gx,gz,Math.hypot(rx,rz))))return false;
     }
     const corners=[[-rx,-rz],[-rx,rz],[rx,rz],[rx,-rz]].map(([u,v])=>point(x+u,z+v));
-    return !stair?.blocks(corners) && [-rx,0,rx].every(u=>[-rz,0,rz].every(v=>{
+    return !(stairClearance&&blocksStairClearance(stairClearance,corners)) && [-rx,0,rx].every(u=>[-rz,0,rz].every(v=>{
       const [a,,b]=point(x+u,z+v);
       return inside(a,b,building);
     }));
   };
+  return {origin,right,point,local,fits};
+}
+
+export function shelterLayout(building, {at,width,floor,stair,inside}) {
+  if (!(building.kind==='residential' || ['house','terraced','apartment'].includes(building.typology))) return null;
+  const stairClearance=stair?.clearance;
+  const {origin,right,point,local,fits}=shelterPlacement(building,{at,width,floor,stairClearance,inside});
   const bounds=building.outer.map(local);
   const x=bounds.map(p=>p[0]), z=bounds.map(p=>p[1]);
   const options=[];
@@ -51,5 +57,5 @@ export function shelterLayout(building, {at, width, floor, stair, inside}) {
   const litter=placements.slice(0,4).flatMap(([,x,z])=>fits(x+.31,z+.32,.19,.15) ? [['paper',x+.31,z+.32]] : []);
   return { camp:point(...camp), azimuth,
     items:[...placements,...litter].map(([kind,x,z],i)=>({kind, position:point(x,z), yaw:azimuth+((i*17%11)-5)*.084})),
-    canPlace(pos, halfWidth, halfDepth){ const [x,z]=local(pos); return fits(x,z,halfWidth,halfDepth); } };
+    stairClearance };
 }

@@ -1,12 +1,13 @@
 import { geodeticToEcef } from '../../src/geo/ecef.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { RoadSource, planRoadTiles } from '../roads/road-source.mjs';
+import { stitchBuildingTiles } from '../buildings/building-seams.mjs';
 import { loadMapboxPatch } from '../providers/mapbox-raster.mjs';
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { buildRoadGraph } from '../../src/generation/roads/kernel.ts';
 import { buildRoadSurface,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import { ROAD_STYLE_VERSION } from '../../src/generation/roads/surface-style.ts';
-import { placeArcBuildingFootprints, PLACE_ARC_HALL_FLOOR, PLACE_ARC_REVISION, placeArcCell, placeArcDatum, placeArcDrapedRoads, placeArcRoadObservations, preparePlaceArc } from '../regional/place-arc.mjs';
+import { orleansSiteEnabled } from '../regional/sites/orleans/options.mjs';
 import { buildRealEngineeringRegion, engineeringRegionAt, REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engineering.ts';
 import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
@@ -46,9 +47,9 @@ import { applyIvoirieElevation, IVOIRIE_ELEVATION_CREDIT, ivoirieReliefTouches, 
 import { applyLoireBridgeSurvey, applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches, preloadLoireElevation, withQuayWaterlines } from './loire-elevation.mjs';
 import { LOIRE_CURRENT_REVISION, LOIRE_CURRENT_CREDIT } from '../regional/loire-current.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
-import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
+import { CADASTRAL_CREDIT, catalogLandCover, catalogParcels, regionalAssembly } from '../regional/assembly.mjs';
 import { loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
-import { applyStationElevation, preloadStationSurvey, stationReliefTouches } from '../regional/station-survey.mjs';
+import { applyStationElevation, preloadStationSurvey, stationReliefTouches } from '../regional/sites/orleans/station-survey.mjs';
 import { buildBridgeProfiles, buildMappedUnderpasses } from '../../src/generation/bridges/profiles.ts';
 import { attachBridgeRamps } from '../../src/generation/bridges/ramps.ts';
 import { prepareBridgeMeshes } from '../../src/generation/bridges/mesh.ts';
@@ -74,6 +75,8 @@ export function retainHydroRoadContext(graph,id,extraMeters=0){
 
 const abort = signal => { if (signal.aborted) throw new DOMException('Cancelled','AbortError'); };
 const sourceTileKey = ({z,x,y}) => `${z}/${x}/${y}`;
+const facadeBarriers=tiles=>tiles.flatMap(tile=>(tile.dressingFeatures??[])
+  .filter(feature=>['fence','wood_fence','hedge'].includes(feature.kind)).map(feature=>feature.coordinates));
 function regionAddress(id,includeBuildings,engineering){
   const address=hydroSourceRegion(id);
   return {...address,cacheKey:`${address.key}:${Number(includeBuildings)}:${Number(engineering)}`};
@@ -160,7 +163,7 @@ export class HydroSource {
     const context=planRoadTiles([regionId],z);
     preloadLoireElevation(context);
     preloadIvoirieElevation(context);
-    preloadStationSurvey(context);
+    if(orleansSiteEnabled)preloadStationSurvey(context);
     const controller=new AbortController(),providerSignal=AbortSignal.any([signal,controller.signal]);
     const vectors=(async()=>{
       const data=await this.roads.load([regionId],token,providerSignal,32,consume,includeBuildings);
@@ -177,14 +180,14 @@ export class HydroSource {
         allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,
         onFirstRelief:earlyRelief&&onRelief?preview=>{
           if(!pasteurReliefTouches(preview.evidence)&&!loireReliefTouches(preview.evidence)&&
-            !ivoirieReliefTouches(preview.evidence)&&!stationReliefTouches(preview.evidence))
+            !ivoirieReliefTouches(preview.evidence)&&!(orleansSiteEnabled&&stationReliefTouches(preview.evidence)))
             onRelief({...preview,key,partial:true});
         }:undefined});
       abort(providerSignal);
       const pasteur=applyPasteurElevation(loaded.source,loaded.evidence);
       const loire=await applyLoireElevation(pasteur,loaded.evidence);
       const ivoirie=await applyIvoirieElevation(loire,loaded.evidence);
-      const source=await applyStationElevation(ivoirie,loaded.evidence);
+      const source=orleansSiteEnabled ? await applyStationElevation(ivoirie,loaded.evidence) : ivoirie;
       const surveys=[
         ...(pasteur!==loaded.source?[{id:pasteur.evidenceId,touches:pasteurReliefTouches,credit:PASTEUR_ELEVATION_CREDIT}]:[]),
         ...(loire!==pasteur?[{id:loire.evidenceId,touches:loireReliefTouches,credit:LOIRE_ELEVATION_CREDIT}]:[]),
@@ -275,14 +278,23 @@ export class HydroSource {
     const {profiles:bridgeProfiles,attributions:bridgeAttributions}=await resolveRegionalBridgeStyles(eligibleBridges,this.regional,signal);
     const rampEdges=new Set(bridgeProfiles.flatMap(bridge=>bridge.rampSourceKeys||[]));
     const surfaceGraph=rampEdges.size?{...graph,edges:graph.edges.filter(edge=>!rampEdges.has(edge.key))}:graph;
-    const arcDatum=includeBuildings?placeArcDatum(raw.source,regionId):undefined;
-    const drapedGraph=arcDatum===undefined?surfaceGraph:placeArcDrapedRoads(surfaceGraph);
+    const orleansArc=orleansSiteEnabled&&includeBuildings&&stationReliefTouches(raw.evidence)
+      ? await import('../regional/sites/orleans/place-arc.mjs') : undefined;
+    const arcDatum=orleansArc?.placeArcDatum(raw.source,regionId);
+    const drapedGraph=arcDatum===undefined?surfaceGraph:orleansArc.placeArcDrapedRoads(surfaceGraph);
     const bridgeEstimate=baseBytes+(bridgeProfiles.length?bridgeBytes:0);
     const wallCandidates=[...planRetainingWalls(bridgeProfiles,graphContext,source,roadCut?.shoulders),
       ...loireQuaysInCell(quaySource,regionId)];
     const wallBytes=wallCandidates.reduce((bytes,wall)=>bytes+128+wall.key.length*2+wall.stations.length*96,0);
     const retainingWalls=bridgeEstimate+wallBytes<=WATER_LIMITS.regionBytes?wallCandidates:[];
-    const estimate=bridgeEstimate+(retainingWalls.length?wallBytes:0);
+    const expandedAccess=includeBuildings ? retainHydroRoadContext(graphContext,regionId,110) : undefined;
+    const barrierPaths=includeBuildings ? facadeBarriers(data.tiles) : [];
+    const accessBytes=(expandedAccess?.edges.length??0)*144+(expandedAccess?.nodes.length??0)*144+
+      barrierPaths.reduce((sum,path)=>sum+48+path.length*40,0);
+    const parcels=includeBuildings ? catalogParcels(regionId) : [];
+    const withWalls=bridgeEstimate+(retainingWalls.length?wallBytes:0);
+    const keepAccess=withWalls+accessBytes+(footprintTile?.buildingBytes??0)<=WATER_LIMITS.regionBytes;
+    const estimate=withWalls+(keepAccess?accessBytes:0);
     const buildingFootprints=estimate+(footprintTile?.buildingBytes||0)<=WATER_LIMITS.regionBytes?footprintTile?.buildings||[]:[];
     const buildingsBytes=buildingFootprints.length?(footprintTile?.buildingBytes||0):0;
     const scale=2**z;
@@ -314,7 +326,7 @@ export class HydroSource {
     let estimatedBytes=storedBytes+(plazaNeighbours?.bytes??0)+(approachNeighbours?.bytes??0);
     const underpasses=[];
     if(includeBuildings&&WATER_LIMITS.regionBytes-estimatedBytes>=4096){
-      const observed=arcDatum===undefined?undefined:placeArcRoadObservations;
+      const observed=arcDatum===undefined?undefined:orleansArc.placeArcRoadObservations;
       for(const passage of bridgesForRegion(buildMappedUnderpasses(graphContext,source,profile,regionId,observed),regionId)){
         const bytes=512+passage.key.length*2+passage.stations.length*96;
         if(estimatedBytes+bytes>WATER_LIMITS.regionBytes)continue;
@@ -323,10 +335,11 @@ export class HydroSource {
       }
     }
     const visualRegion=keepWaterVisuals ? region : {...region,geometry:{...region.geometry,visualAxes:[],visualBanks:[]}};
-    const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,
+    const result={key,revision,reads,source,raw:raw.source,quaySource,relief,roadCut,region:visualRegion,profile,graph,drapedGraph,field,orleansArc,
       bridgeProfiles:underpasses.length?[...bridgeProfiles,...underpasses]:bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
+      accessRoadGraph:keepAccess?expandedAccess:undefined, accessBarriers:keepAccess?barrierPaths:[], parcels,
       streetGround:keepStreetGround?footprintTile.streetGround:[],
       mappedPlazas:plazaNeighbours?plazas:[],plazaNeighbours:plazaNeighbours?.footprints??[],
       approachNeighbours:approachNeighbours?.footprints??[],
@@ -334,6 +347,7 @@ export class HydroSource {
       parkingRows:keepParking?footprintTile.parkingRows:[],
       traffic:keepTraffic?traffic:[],
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
+        ...(parcels.length?[CADASTRAL_CREDIT]:[]),
         ...(loireCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),...(surveyUsed?[BASIN_SURVEY_CREDIT]:[]),
         ...(combleuxWater?[LOIRE_QUAYS_CREDIT]:[]),...(bionneStreams?[BIONNE_STREAM_CREDIT]:[])])],
       estimatedBytes};
@@ -354,13 +368,28 @@ export class HydroSource {
       const dx=x+.5-centerX;
       return Math.hypot(dx-Math.round(dx/period)*period,y+.5-centerY);
     };
-    const readTile=key=>{
+    const readRawTile=key=>{
       const decoded=cache.peek(`${key}:${Number(job.visuals===true)}`);
       if(!decoded||decoded.digest!==vectors.get(key))return null;
       const environment=region.surveyedWater.get(key)??applyBasinSurvey(decoded.environment);
       return environment===decoded.environment?decoded:{...decoded,environment};
     };
     const tiles=planRoadTiles([id],id.level).sort((a,b)=>distance(a)-distance(b));
+    let stitched, facadeContext;
+    const readTile=key=>{
+      const decoded=readRawTile(key);
+      if(!decoded||!job.visuals)return decoded;
+      if(!stitched){
+        const available=tiles.map(tile=>readRawTile(sourceTileKey(tile))).filter(Boolean);
+        const joined=stitchBuildingTiles(available);
+        stitched=new Map(joined.map(tile=>[sourceTileKey(tile),tile.buildings??[]]));
+        if(joined.some(tile=>tile.buildings?.length))facadeContext={
+          roadGraph:buildRoadGraph(available),accessBarriers:facadeBarriers(available),
+          footprints:joined.flatMap(tile=>tile.buildings??[])};
+      }
+      const buildings=stitched.get(key);
+      return buildings?{...decoded,buildings,facadeContext}:decoded;
+    };
     const sectors=tiles.flatMap(tile=>{
       const key=sourceTileKey(tile), vector=vectors.get(key);
       const elevation=dem.find(entry=>{
@@ -381,7 +410,7 @@ export class HydroSource {
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
     return {source:region.quaySource,attributions:region.attributions,profile:region.profile,landscape:region.landscape,
-      bridges:()=>this.previewBridges(region,()=>tiles.map(tile=>readTile(sourceTileKey(tile)))),sectors};
+      bridges:()=>this.previewBridges(region,()=>tiles.map(tile=>readRawTile(sourceTileKey(tile)))),sectors};
   }
   previewBridges(region,readTiles){
     const hit=this.sceneryBridges.get(region.revision);
@@ -425,8 +454,9 @@ export class HydroSource {
       return meters(hydro.heightMeters+delta);
     };
     const source=r.field?{...r.source,heightAt:position=>engineeredHeight(position,true)}:r.source;
-    const arcDatum=job.visuals ? placeArcDatum(r.raw,job.id) : undefined;
-    const arcCell=placeArcCell(job.id,arcDatum);
+    const orleansArc=job.visuals ? r.orleansArc : undefined;
+    const arcDatum=orleansArc?.placeArcDatum(r.raw,job.id);
+    const arcCell=arcDatum===undefined?undefined:orleansArc.placeArcCell(job.id,arcDatum);
     const sampler=new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:true});
     let packet;try{packet=buildTerrainCell(job.id,sampler,32);}finally{sampler.clear();}
     abort(signal);
@@ -553,7 +583,7 @@ export class HydroSource {
     const bridgeProfiles=job.bridgeOpen===true?r.bridgeProfiles.map(profile=>['lift','bascule'].includes(profile.structuralStyle)
       ? {...profile,openFraction:1} : profile):r.bridgeProfiles;
     const crossings=job.streetDetails||job.visuals ? collectRoadCrossings(r.graph,job.id,r.crossingPoints) : [];
-    const placeArc=preparePlaceArc(roadTerrain,r.raw,arcDatum,arcCell);
+    const placeArc=arcCell&&orleansArc.preparePlaceArc(roadTerrain,r.raw,arcDatum,arcCell);
     const arcRoads=arcCell?.roads;
     const bridges=prepareBridgeMeshes(roadTerrain,arcRoads?[...bridgeProfiles,...arcRoads.profiles]:bridgeProfiles,
       {cutGround:true,crossings});
@@ -584,7 +614,7 @@ export class HydroSource {
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
     const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
       landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[]),
-      ...(placeArc||arcRoads?[PLACE_ARC_REVISION]:[])]);abort(signal);
+      ...(placeArc||arcRoads?[orleansArc.PLACE_ARC_REVISION]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
     if(job.probe&&shore){
@@ -612,12 +642,13 @@ export class HydroSource {
     const catalog=catalogLandCover(job.id);
     const footprints=regional?.mergeBuildings(r.buildingFootprints)??r.buildingFootprints;
     if(footprints.length)try{
-      buildings=buildBuildingPacket(packet,placeArc?placeArcBuildingFootprints(footprints,r.raw,arcDatum):footprints,source,
+      buildings=buildBuildingPacket(packet,placeArc?orleansArc.placeArcBuildingFootprints(footprints,r.raw,arcDatum):footprints,source,
         {roadGraph:r.graph,waterFootprints:r.profile.footprints,
+        accessRoadGraph:r.accessRoadGraph,accessBarriers:r.accessBarriers,parcels:[...(regional?.parcels??[]),...(r.parcels??[])],
         pedestrianAreas:[...(catalog.pedestrianAreas??[]),...(regional?.pedestrianAreas??[])],
         mappedPlazas:r.mappedPlazas,plazaNeighbours:r.plazaNeighbours,approachNeighbours:r.approachNeighbours,
         allowMappedEntrances:r.allowMappedEntrances,
-        ...(arcDatum!==undefined?{stationFloorMeters:PLACE_ARC_HALL_FLOOR+arcDatum}:{}),
+        ...(arcDatum!==undefined?{stationFloorMeters:orleansArc.PLACE_ARC_HALL_FLOOR+arcDatum}:{}),
       });
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
     const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[]),...(arcCell?.cover??[])];

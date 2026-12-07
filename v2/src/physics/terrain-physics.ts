@@ -4,6 +4,7 @@ import { createGeoAnchor } from '../geo/enu.js';
 import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
 import { BUILDING_LIMITS } from '../generation/buildings/model.js';
 import { MAX_STREET_PROP_TRIANGLES } from './building-walls.js';
+import { PARKED_VEHICLES } from './parking-vehicles.js';
 import { frameTransform, transformPoint, transformDirection } from '../geo/floating-origin.js';
 import type { LocalFrameTransform } from '../geo/floating-origin.js';
 import { vector } from '../geo/linear.js';
@@ -60,6 +61,7 @@ const triangleBox=({a,b,c}: Triangle): Box=>bounds([a,b,c]);
 export class TerrainPhysics implements PhysicsWorld {
   private colliders: readonly Collider[];
   private readonly buildingWalls = new Map<TerrainCellPacket, TriangleIndex>();
+  private readonly parkedVehicles = new Map<TerrainCellPacket, TriangleIndex>();
   private readonly interiorProps = new Map<TerrainCellPacket, TriangleIndex>();
   private readonly buildingPortals = new Map<TerrainCellPacket, { floors: TriangleIndex | null; doors: TriangleIndex | null }>();
   private landmarks: readonly {index:TriangleIndex; anchor:GeoAnchor; toCell:LocalFrameTransform; fromCell:LocalFrameTransform}[] = [];
@@ -128,11 +130,12 @@ export class TerrainPhysics implements PhysicsWorld {
     const added = next.filter(c => old.get(cellKey(c.packet.id)) !== c);
     this.built += added.length;
     this.adopted += added.filter(c => prepared.has(c.packet)).length;
-    if (this.buildingWalls.size || this.buildingPortals.size || this.interiorProps.size) {
+    if (this.buildingWalls.size || this.buildingPortals.size || this.interiorProps.size || this.parkedVehicles.size) {
       const resident = new Set(packets);
       for (const packet of this.buildingWalls.keys()) if (!resident.has(packet)) this.buildingWalls.delete(packet);
       for (const packet of this.buildingPortals.keys()) if (!resident.has(packet)) this.buildingPortals.delete(packet);
       for (const packet of this.interiorProps.keys()) if (!resident.has(packet)) this.interiorProps.delete(packet);
+      for (const packet of this.parkedVehicles.keys()) if (!resident.has(packet)) this.parkedVehicles.delete(packet);
     }
     this.setColliders(next);this.count=count;
   }
@@ -170,6 +173,13 @@ export class TerrainPhysics implements PhysicsWorld {
     if (floors || doors) this.buildingPortals.set(packet, { floors, doors });
     else this.buildingPortals.delete(packet);
     return true;
+  }
+  setParkedVehicles(packet: TerrainCellPacket, index: TriangleIndex | null): void {
+    if (!this.colliders.some(c => c.packet === packet)) return;
+    if (index && index.triangleCount > PARKED_VEHICLES.trianglesPerVehicle * 64)
+      throw new RangeError('Parked vehicle collision budget exceeded');
+    if (index) this.parkedVehicles.set(packet,index);
+    else this.parkedVehicles.delete(packet);
   }
   setInteriorProps(packet: TerrainCellPacket, index: TriangleIndex | null): boolean {
     if (!this.colliders.some(c=>c.packet===packet)) return false;
@@ -215,13 +225,13 @@ export class TerrainPhysics implements PhysicsWorld {
     this.frame=anchor;
     this.setLandmarks(this.landmarks);
   }
-  dispose(): void { this.colliders=[];this.activeColliders=null;this.landmarks=[];this.buildingWalls.clear();this.buildingPortals.clear();this.interiorProps.clear();this.count=0;this.activeKeys=null; }
+  dispose(): void { this.colliders=[];this.activeColliders=null;this.landmarks=[];this.buildingWalls.clear();this.buildingPortals.clear();this.interiorProps.clear();this.parkedVehicles.clear();this.count=0;this.activeKeys=null; }
   private candidates(points: readonly Vec3[],radius: number): readonly Triangle[]{
     const result: Triangle[]=[];
     for(const c of this.activeColliders??this.colliders){
       const box=bounds(points.map(p=>transformPoint(p,c.toCell)),radius);
       const portal=this.buildingPortals.get(c.packet);
-      for (const index of [c.index,c.walkable,this.buildingWalls.get(c.packet),portal?.floors,portal?.doors,this.interiorProps.get(c.packet)]) {
+      for (const index of [c.index,c.walkable,this.buildingWalls.get(c.packet),portal?.floors,portal?.doors,this.interiorProps.get(c.packet),this.parkedVehicles.get(c.packet)]) {
         if (!index) continue;
         const triangles=index.query(box);
         if(result.length+triangles.length>COLLISION.maxQueryTriangles) throw new RangeError('Collision query budget exceeded');

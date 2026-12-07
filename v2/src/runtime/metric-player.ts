@@ -95,6 +95,11 @@ export class MetricPlayer {
     this.current=Object.freeze({...this.current,headingRad:normalizeLongitude(radians(this.current.headingRad+deltaHeading)),
       pitchRad:radians(Math.max(firstPerson ? -1.45 : -.15,Math.min(1.2,this.current.pitchRad+deltaPitch)))});
   }
+  followVehicle(position:EcefPosition, heading:number, velocity:Vec3, boundaryBlocked:boolean, collisionLimited:boolean): void {
+    this.previous=this.current.ecefPosition;
+    this.current=Object.freeze({...this.current,ecefPosition:position,headingRad:normalizeLongitude(radians(heading)),
+      velocityEcefMetersPerSecond:velocity,grounded:true,boundaryBlocked,collisionLimited});
+  }
   step(dt:number,input:PlayerInput=IDLE): void {
     if(!Number.isFinite(dt)||Math.abs(dt-1/60)>1e-12) throw new RangeError('Player requires a fixed 1/60 second step');
     if(!Number.isFinite(input.forward)||!Number.isFinite(input.right)||Math.abs(input.forward)>1||Math.abs(input.right)>1)

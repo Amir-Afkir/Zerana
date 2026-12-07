@@ -1,4 +1,4 @@
-import type { GroundFloorUse } from './model.js';
+import type { BuildingStoreyStep, GroundFloorUse } from './model.js';
 
 export const FINISHED_FLOOR_OFFSET = .018;
 export const MIN_CEILING_HEIGHT = 2.40;
@@ -20,7 +20,8 @@ export function validStoreyStepHeight(height:number,eave:number):boolean {
 
 /** Use one vertical layout for visible rows, door clearances and interior slabs.
  * A conflicting height takes precedence over a storey count that cannot fit. */
-export function facadeLevels(building: { readonly floors: number; readonly minHeightMeters?: number }, wallHeight: number, use: GroundFloorUse) {
+export function facadeLevels(building: { readonly floors: number; readonly minHeightMeters?: number;
+  readonly storeyStep?: BuildingStoreyStep }, wallHeight: number, use: GroundFloorUse) {
   if (building.minHeightMeters!==undefined) {
     const rows=Math.max(1,Math.min(building.floors,Math.floor(wallHeight/MIN_UPPER_STOREY+1e-8)));
     const storey=wallHeight/rows;
@@ -30,7 +31,7 @@ export function facadeLevels(building: { readonly floors: number; readonly minHe
   const average = wallHeight/rows;
   const preferred = SERVICE_USES.has(use) ? 3.25 : use === 'retail' ? 3.05 : PUBLIC_USES.has(use) ? 2.85 : 2.50;
   const extra = SERVICE_USES.has(use) ? .55 : PUBLIC_USES.has(use) ? .35 : .15;
-  const first = Math.min(wallHeight-(rows-1)*MIN_UPPER_STOREY,
+  const first = building.storeyStep?.height ?? Math.min(wallHeight-(rows-1)*MIN_UPPER_STOREY,
     Math.max(average+extra,preferred+FINISHED_FLOOR_OFFSET+SLAB_DEPTH));
   const upper = (wallHeight-first)/Math.max(1,rows-1);
   const available = first-FINISHED_FLOOR_OFFSET;

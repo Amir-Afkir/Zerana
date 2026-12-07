@@ -79,7 +79,7 @@ export class RoadSurfaceLayer {
       try{if(buildings)validateBuildingPacket(buildings,bundle.packet);}catch{buildings=null;}
       const streetBytes=streetCollider?colliderArrays(streetCollider)
         .reduce((n,array)=>n+array.byteLength,0):0;
-      this.pending={...flight,packet,buildings,
+      this.pending={...flight,packet,buildings,streetCollider,
         bytes:roadSurfaceBytes(packet)+streetBytes+(buildings?buildingPacketBytes(buildings):0),
         stage:streetCollider?'collider':'mesh',handle:null,
         validator:streetCollider?TriangleIndex.adopt(streetCollider,packet.positions,packet.walkableIndices):null};

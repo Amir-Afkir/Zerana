@@ -77,7 +77,7 @@ function validateCell(data, revision, key, bytes) {
   let points = 0, featureCount = 0;
   for (const collection of REGIONAL_COLLECTIONS) {
     const contents = data[collection];
-    if (collection === 'bridges' && contents === undefined) continue;
+    if ((collection === 'bridges'||collection === 'parcels') && contents === undefined) continue;
     if (contents?.type !== 'FeatureCollection' || !Array.isArray(contents.features)) throw new Error('REGIONAL_COLLECTION');
     featureCount += contents.features.length;
     if (featureCount > LIMITS.featuresPerCell) throw new Error('REGIONAL_FEATURE_BUDGET');

@@ -1,6 +1,6 @@
-import { compileElevationSurvey, elevationSurveyTiles } from '../hydro/elevation-survey.mjs';
-import { regionalMercator } from './contract.mjs';
-import { fetchSurveyAsset } from './survey-download.mjs';
+import { compileElevationSurvey, elevationSurveyTiles } from '../../../hydro/elevation-survey.mjs';
+import { regionalMercator } from '../../contract.mjs';
+import { fetchSurveyAsset } from '../../survey-download.mjs';
 
 const ASSET = new URL('./catalog/orleans-station.json', import.meta.url);
 export const stationSurveyBounds = [1.90330935355, 47.90660150454, 1.90748913399, 47.90935269464];

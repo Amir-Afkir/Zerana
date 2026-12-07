@@ -3,8 +3,10 @@ import { MAKKAH_HARAM, MAKKAH_HARAM_SITE, siteMercator } from '../../src/generat
 import { normalizeBuildingProperties } from '../buildings/mapbox-buildings.mjs';
 import { regionalMercator } from './contract.mjs';
 import semoySurfaces from './catalog/semoy-surfaces.json';
+import semoyParcels from './catalog/semoy-parcels.json';
 import combleuxStoneBanks from './catalog/combleux-stone-banks.json';
-import orleansStationParvis from './catalog/orleans-station-parvis.json';
+import orleansStationParvis from './sites/orleans/catalog/orleans-station-parvis.json';
+import { orleansSiteEnabled } from './sites/orleans/options.mjs';
 
 const polygons=({type,coordinates})=>type==='Polygon'?[coordinates]:coordinates;
 const ring=points=>points.slice(0,-1).map(regionalMercator);
@@ -45,11 +47,21 @@ function compileSurfaceCatalog(dataset) {
   };
 }
 const stoneBanks=compileSurfaceCatalog(combleuxStoneBanks);
-const surfaceCatalog=[compileSurfaceCatalog(semoySurfaces),stoneBanks,compileSurfaceCatalog(orleansStationParvis)];
+const surfaceCatalog=[compileSurfaceCatalog(semoySurfaces),stoneBanks,
+  ...(orleansSiteEnabled ? [compileSurfaceCatalog(orleansStationParvis)] : [])];
 const worldBounds=({level,x,y})=>{
   const n=2**level;
   return [x/n,y/n,(x+1)/n,(y+1)/n];
 };
+const parcelCatalog=semoyParcels.parcels.map(polygon=>{
+  const rings=polygon.map(ring);
+  return {rings,bounds:bounds(rings[0])};
+});
+export function catalogParcels(id){
+  const cell=worldBounds(id);
+  return parcelCatalog.filter(parcel=>overlaps(parcel.bounds,cell)).map(parcel=>parcel.rings);
+}
+export const CADASTRAL_CREDIT=`<a href="${semoyParcels.url}">${semoyParcels.attribution}</a>`;
 export function surveyedStoneBankCover(id) {
   const cell=worldBounds(id);
   return stoneBanks.areas.filter(entry=>overlaps(cell,entry.bounds)).map(entry=>entry.area);
@@ -86,7 +98,13 @@ export function regionalBridgeHints(input){
 
 export function regionalAssembly(input,id){
   const n=2**id.level,margin=2/n, box=[id.x/n-margin,id.y/n-margin,(id.x+1)/n+margin,(id.y+1)/n+margin];
-  const buildings=[],coverAreas=[],pedestrianAreas=[],features=[];
+  const buildings=[],coverAreas=[],pedestrianAreas=[],features=[],parcels=[];
+  for(const feature of input.parcels?.features??[]){
+    for(const polygon of polygons(feature.geometry)){
+      const rings=polygon.map(ring);
+      if(overlaps(box,bounds(rings[0])))parcels.push(rings);
+    }
+  }
   for(const feature of input.buildings.features){
     const origin=feature.properties._zerana;
     for(const [index,polygon] of polygons(feature.geometry).entries()){
@@ -145,5 +163,5 @@ export function regionalAssembly(input,id){
     });
     return [...surveyed,...outside];
   }
-  return {mergeBuildings,coverAreas,pedestrianAreas,features,attributions:input.sources.map(source=>source.attribution)};
+  return {mergeBuildings,coverAreas,pedestrianAreas,features,parcels,attributions:input.sources.map(source=>source.attribution)};
 }

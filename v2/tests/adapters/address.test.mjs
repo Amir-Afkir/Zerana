@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { forwardGeocode } from '../../demo/address/mapbox-geocoding.mjs';
 import { AddressSearch } from '../../demo/address/search.mjs';
-import { placeArcStreetArrival } from '../../demo/game/spawn.mjs';
+import { placeArcStreetArrival } from '../../demo/regional/sites/orleans/arrival.mjs';
 
 const token = 'pk.fixture_token';
 const result = (label,longitude,latitude,routable_points) => ({

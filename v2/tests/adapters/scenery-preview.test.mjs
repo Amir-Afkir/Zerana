@@ -2,10 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildReliefPreview } from '../../demo/hydro/relief-preview.mjs';
 import { buildDistrictScenery, buildSceneryPreview, sceneryTransfer } from '../../demo/hydro/scenery-preview.mjs';
+import { paintSceneryBalconies } from '../../demo/hydro/scenery-balconies.mjs';
 import { projectMercator } from '../../src/geo/mercator.ts';
 import { MercatorCellScheme,cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
-import { threeLocalToEcef } from '../../src/geo/three-frame.ts';
+import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
+import { buildBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { metricAt } from '../../src/generation/roads/footprint.ts';
+import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
+import { TerrainSampler } from '../../src/generation/terrain/terrain-sampler.ts';
+import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
+import { planHouseFacades } from '../../demo/buildings/house-facades.mjs';
+import { buildingRoofFaces } from '../../demo/buildings/roof-planes.mjs';
 import { DISTRICT_SCENERY_LEVEL } from '../../src/generation/buildings/synthetic.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 import { BAY_SCALE, GROUND_SCALE, ROW_ORIGIN, ROW_SCALE, STYLE_SCALE, sceneryWindowGrid } from '../../demo/buildings/scenery-grid.mjs';
@@ -33,6 +41,26 @@ const rectangle = (west,north,east,south) => [[west,north],[east,north],[east,so
 const ground = {category:'STREET',structure:'ground',sourceClass:'street',surface:'paved',layer:null};
 const roadTile = (features, buildings = []) => ({z,x,y,extent,features,buildings});
 const relief = buildReliefPreview(source,[{layer:'elevation',tile:`15/${Math.floor(x/2)}/${Math.floor(y/2)}`}]);
+test('a building across a scenery-sector edge protects the same courtyard frontage in either input order',()=>{
+  const outer=rectangle(.21,.96,.46,.998);
+  const shell={id:'court',sourceKey:'fixture',outer,holes:[]};
+  const neighbour={id:'other-sector',outer:rectangle(.21,1.005,.46,1.09)};
+  const building={...shell,outer:outer.map(([u,v])=>[u*100,0,v*100]),
+    baseY:0,height:12,floors:4,kind:'residential',typology:'apartment',wallMaterial:'stone',profile:'masonry',entryEdge:0};
+  const frame={toUV:(u,v)=>[u,v],metric:[100,100]};
+  const candidate={building,levels:facadeLevels(building,building.height,'residential'),publicFaces:new Set([0]),owner:[.33,.98]};
+  const draw=footprints=>{
+    const faces=[];
+    const count=paintSceneryBalconies({room:()=>true,face:points=>faces.push(points)},frame,[candidate],footprints);
+    return {count,faces};
+  };
+  const open=draw([shell]), blocked=draw([shell,neighbour]);
+  assert.ok(open.count>blocked.count);
+  assert.ok(open.faces.flat().some(([, ,z])=>z>99.9));
+  assert.ok(blocked.faces.flat().every(([, ,z])=>z<=99.8));
+  assert.deepEqual(draw([neighbour,shell]),blocked);
+});
+
 test('a mapped plaza reveals the commercial facade in the horizon mesh without adding triangles',()=>{
   const shell={id:'plaza-shop',sourceKey:'fixture',outer:rectangle(.27,.42,.31,.47).map(ll),holes:[],
     heightMeters:9,levels:2,kind:'commercial',groundFloorUse:'retail'};
@@ -363,6 +391,73 @@ test('distant raised volumes retain both mapped elevations and a downward-facing
   assert.ok(Math.abs(Math.min(...elevations(raised))-(top-7))<.0001);
   assert.equal(raised.elevatedBuildings,1);
   assert.ok(raised.normals.some((v,i)=>i%3===1&&v<-.99));
+});
+
+test('a surveyed street frontage keeps its apertures when its house transitions to scenery',()=>{
+  const elevation=syntheticElevation('flat');
+  const footprint={id:'row-house',sourceKey:'fixture',kind:'residential',typology:'terraced',
+    heightMeters:6.4,levels:2,roofHint:'flat',entryEdge:0,
+    outer:rectangle(.425,.425,.449,.443).map(ll),holes:[]};
+  const neighbour={...footprint,id:'row-neighbour',outer:rectangle(.406,.425,.425,.443).map(ll)};
+  const footprints=[footprint,neighbour];
+  const address=cellId(19,x*8+3,y*8+3);
+  const terrain=buildTerrainCell(address,new TerrainSampler(elevation),32);
+  const building=buildBuildingPacket(terrain,footprints,elevation).buildings.find(b=>b.id===footprint.id);
+  const plan=planHouseFacades(building);
+  assert.equal(plan.walls[3].length,0);
+  const tile={...roadTile([],footprints),facadeContext:{footprints}};
+  const localRelief=buildReliefPreview(elevation,[{layer:'elevation',tile:`15/${Math.floor(x/2)}/${Math.floor(y/2)}`}]);
+  const [sector]=buildSceneryPreview({tiles:[tile],relief:localRelief,source:elevation,revision:'shared-facades'});
+  const layer=sector.layers.find(item=>item.kind==='buildings');
+  const owner=[.437,.434];
+  const panes=new Map();
+  for(let i=0;i<layer.positions.length/3;i++){
+    if(Math.hypot(layer.uvs[i*2]-owner[0],layer.uvs[i*2+1]-owner[1])>1e-5)continue;
+    const color=Array.from(layer.colors.slice(i*3,i*3+3)).join(',');
+    const row=panes.get(color)??[];
+    row.push(layer.positions.slice(i*3,i*3+3));
+    panes.set(color,row);
+  }
+  const apertureColor=(r,g,b)=>[r,g,b].map(c=>Math.round(255*(c/255<=.04045?c/3294.6:((c/255+.055)/1.055)**2.4))).join(',');
+  for(const [kind,color] of [['window',apertureColor(0x56,0x63,0x67)],['entry',apertureColor(0x49,0x3d,0x32)]]){
+    const points=panes.get(color);
+    const openings=plan.walls.flatMap((entries,edge)=>entries.filter(o=>o.kind===kind).map(o=>({edge,...o})));
+    assert.ok(openings.length>0&&points?.length===openings.length*4);
+    for(const {edge,left,bottom} of openings){
+      const a=building.outer[edge],b=building.outer[(edge+1)%building.outer.length];
+      const size=Math.hypot(b[0]-a[0],b[2]-a[2]);
+      const local=[a[0]+(b[0]-a[0])*left/size,building.baseY+bottom,a[2]+(b[2]-a[2])*left/size];
+      const expected=ecefToThreeLocal(threeLocalToEcef(local,terrain.anchor),sector.anchor);
+      assert.ok(points.some(p=>Math.hypot(p[0]-expected[0],p[1]-expected[1],p[2]-expected[2])<.10));
+    }
+  }
+});
+
+test('a surveyed gable and appentis keep their contours in both terrain frames',()=>{
+  const [u,v]=ll([.42,.42]),[mx,mz]=metricAt([u,v]);
+  const meters=([east,south])=>[u+east/mx,v+south/mz];
+  const columns=25,rows=17;
+  const heights=Uint8Array.from({length:columns*rows},(_,i)=>{
+    const east=(i%columns)*.96+.12,south=Math.floor(i/columns)*.94+.23;
+    if(south>=9&&east>=9)return 0;
+    return Math.round(10*(south<9 ? 4.2+2.6*(1-Math.abs(south-4.5)/4.5) : 2.64+.57*(16-south)/7));
+  });
+  const building={id:'measured-appentis',sourceKey:'fixture',kind:'residential',typology:'house',heightMeters:3.4,levels:1,
+    outer:[[0,0],[24,0],[24,9],[9,9],[9,16],[0,16]].map(meters),holes:[],
+    surveyedRoofHeights:{bounds:[...meters([.12,.23]),...meters([.12+24*.96,.23+16*.94])],columns,rows,heights}};
+  const elevation=syntheticElevation('flat');
+  const terrain=buildTerrainCell(cellId(19,x*8+3,y*8+3),new TerrainSampler(elevation),32);
+  const [near]=buildBuildingPacket(terrain,[building],elevation).buildings;
+  assert.ok(near.roofWings.wings.some(wing=>wing.style==='shed'));
+  const localRelief=buildReliefPreview(elevation,[{layer:'elevation',tile:`15/${Math.floor(x/2)}/${Math.floor(y/2)}`}]);
+  const [sector]=buildSceneryPreview({tiles:[roadTile([],[building])],source:elevation,relief:localRelief,revision:'shared-roof'});
+  const {positions,normals}=sector.layers.find(layer=>layer.kind==='buildings');
+  const distantRoof=Array.from({length:positions.length/3},(_,i)=>i)
+    .filter(i=>normals[i*3+1]>.22).map(i=>positions.slice(i*3,i*3+3));
+  for(const {surface} of buildingRoofFaces(near,near.baseY+near.height)){
+    const roofCorners=surface.flat().map(p=>ecefToThreeLocal(threeLocalToEcef(p,terrain.anchor),sector.anchor));
+    assert.ok(roofCorners.every(([x,y,z])=>distantRoof.some(point=>Math.hypot(x-point[0],y-point[1],z-point[2])<.10)));
+  }
 });
 
 test('a skyline tower retains its rows on every open side without increasing the vertex stride',()=>{

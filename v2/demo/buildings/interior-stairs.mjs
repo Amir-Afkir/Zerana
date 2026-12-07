@@ -56,23 +56,36 @@ function overlaps(points, box) {
   return Math.min(...x)<box[2] && Math.max(...x)>box[0] && Math.min(...z)<box[3] && Math.max(...z)>box[1];
 }
 
-function doorClearance(building, entrance) {
+function doorClearance(building, entrance, garage=false) {
   const a=building.outer[entrance.edge],b=building.outer[(entrance.edge+1)%building.outer.length];
   if(!a||!b)return null;
   const ex=b[0]-a[0],ez=b[2]-a[2],length=Math.hypot(ex,ez);
   if(length<.1)return null;
   const x=a[0]+ex*entrance.fraction,z=a[2]+ez*entrance.fraction;
   const dx=ex/length,dz=ez/length;
+  const winding=Math.sign(building.outer.reduce((sum,[u,,v],i)=>{
+    const [p,,q]=building.outer[(i+1)%building.outer.length];
+    return sum+(u-x)*(q-z)-(p-x)*(v-z);
+  },0));
+  const width=garage ? 1.6 : 1.5, depth=garage ? 5 : 1.7, outside=garage ? .20 : 1.7;
   return {
-    corners:rectangle(-1.5,-1.7,1.5,1.7).map(([s,t])=>[x+s*dx+t*dz,0,z+s*dz-t*dx]),
+    corners:rectangle(-width,-depth,width,outside).map(([s,t])=>[x+s*dx+t*winding*dz,0,z+s*dz-t*winding*dx]),
     includes(gx,gz,pad=0){
-      return Math.abs((gx-x)*dx+(gz-z)*dz)<=1.5+pad&&Math.abs((gx-x)*dz-(gz-z)*dx)<=1.7+pad;
+      const outward=winding*((gx-x)*dz-(gz-z)*dx);
+      return Math.abs((gx-x)*dx+(gz-z)*dz)<=width+pad&&outward>=-depth-pad&&outward<=outside+pad;
     },
   };
 }
 
 export function extraDoorClearances(building) {
-  return [building.secondaryEntrance,building.publicExit].filter(Boolean).map(entrance=>doorClearance(building,entrance)).filter(Boolean);
+  const doors=[building.secondaryEntrance,building.publicExit].filter(Boolean).map(entrance=>doorClearance(building,entrance));
+  if(building.garageAccess&&!building.garageAccess.decorative)doors.push(doorClearance(building,building.garageAccess,true));
+  return doors.filter(Boolean);
+}
+
+export function blocksStairClearance({origin,axes:[ux,uz,vx,vz],reserved},points) {
+  return overlaps(points.map(([x,,z])=>[(x-origin[0])*ux+(z-origin[2])*uz,
+    (x-origin[0])*vx+(z-origin[2])*vz]),reserved);
 }
 
 function locate(building, at, width, footprint, template, kind) {
@@ -80,15 +93,6 @@ function locate(building, at, width, footprint, template, kind) {
   const u = [along[0]-door[0],along[2]-door[2]], v = [inward[0]-door[0],inward[2]-door[2]];
   const entries = [rectangle(-width/2-.34,-.1,width/2+.34,1.5).map(([x,z])=>at(x+width/2,0,-z))];
   for(const clearance of extraDoorClearances(building))entries.push(clearance.corners);
-  const garage = building.garageAccess;
-  if (garage) {
-    for (const [site,halfWidth] of [[garage,1.6],[{edge:building.entryEdge,fraction:building.entryFraction??.5},.90]]) {
-      const a=building.outer[site.edge], b=building.outer[(site.edge+1)%building.outer.length];
-      if (!a || !b) continue;
-      const x=a[0]+(b[0]-a[0])*site.fraction, z=a[2]+(b[2]-a[2])*site.fraction;
-      entries.push(rectangle(x-halfWidth,z-halfWidth,x+halfWidth,z+halfWidth).map(([gx,gz])=>[gx,0,gz]));
-    }
-  }
   const parts=[...template.flights,...(template.turn ? [template.turn] : [])].map(points=>{
     const xs=points.map(p=>p[0]), zs=points.map(p=>p[1]);
     return [Math.min(...xs),Math.min(...zs),Math.max(...xs),Math.max(...zs)];
@@ -118,7 +122,8 @@ function locate(building, at, width, footprint, template, kind) {
           rings.slice(1).some(ring=>inside((test[0]+test[2])/2,(test[1]+test[3])/2,ring)) ||
           segments.some(([from,to])=>segmentTouchesBox(from,to,test))) continue;
       const point = ([s,t],y) => [door[0]+(x+s)*ux+(z+t)*vx,y,door[2]+(x+s)*uz+(z+t)*vz];
-      best={kind,...template,point,blocks:points=>overlaps(points.map(local),reserved)};
+      const footprintClearance={origin:door,axes:[ux,uz,vx,vz],reserved};
+      best={kind,...template,point,clearance:footprintClearance,blocks:points=>blocksStairClearance(footprintClearance,points)};
       closest=score;
     }
   }

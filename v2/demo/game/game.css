@@ -172,59 +172,58 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   padding: clamp(28px, 6vw, 108px) max(env(safe-area-inset-right), clamp(20px, 8vw, 126px)) max(env(safe-area-inset-bottom), 24px) max(env(safe-area-inset-left), clamp(20px, 8vw, 126px));
 }
 
-.game-menu-content { align-self: center; }
-
-.game-menu-content::before {
-  display: block;
-  width: 32px;
-  height: 2px;
-  margin-bottom: 22px;
-  background: var(--game-accent);
-  content: '';
+.game-menu-content {
+  align-self: start;
+  margin-top: clamp(8px, 5vh, 48px);
 }
 
 .game-menu h1 {
-  margin: 0 0 clamp(28px, 6vh, 58px);
-  color: #f1f1e9;
-  font-size: clamp(3.55rem, 9.5vw, 9.25rem);
-  font-weight: 900;
-  letter-spacing: .085em;
-  line-height: .96;
-  text-indent: -.04em;
+  margin: 0 0 clamp(28px, 7vh, 62px);
+  color: #d3d4cf;
+  font: 400 clamp(3.3rem, 6.4vw, 6.6rem)/.96 Georgia, 'Times New Roman', serif;
+  letter-spacing: .045em;
   text-shadow: 0 5px 48px #020508a0;
 }
 
-.game-menu-actions { display: grid; gap: 5px; width: min(315px, 100%); }
+.game-menu-actions { display: grid; gap: 7px; width: min(355px, 100%); }
 .game-menu-actions button {
-  position: relative;
-  justify-content: space-between;
+  justify-content: flex-start;
   min-height: 52px;
-  padding-inline: 16px;
+  padding-inline: 14px;
   border-color: transparent;
-  border-inline-start: 2px solid transparent;
-  background: #0c151ab3;
+  border-inline-start: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
   color: var(--game-text);
+  font-size: clamp(.95rem, 1.5vw, 1.2rem);
   text-align: left;
 }
 
-.game-menu-actions button::after {
-  width: 7px;
-  height: 7px;
-  margin-inline-end: 4px;
-  border-block-start: 1px solid currentColor;
-  border-inline-end: 1px solid currentColor;
-  content: '';
-  opacity: .68;
-  transform: rotate(45deg);
-}
-
-.game-menu-actions :is(#game-continue:not([hidden]), #game-new) { font-weight: 730; }
-.game-menu-actions #game-continue[hidden] + #game-new,
-.game-menu-actions #game-continue:not([hidden]),
+.game-menu-actions :is(#game-continue, #game-new) { font-weight: 730; }
+.game-menu-actions #game-continue:disabled + #game-new,
+.game-menu-actions #game-continue:not(:disabled),
 .game-menu-actions button:not(:disabled):is(:hover, :focus-visible) {
   border-inline-start-color: var(--game-accent);
-  background: linear-gradient(90deg, #b18b5c43, #1b2428e0);
+  background: linear-gradient(90deg, #b18b5c3b, #1b242858);
   color: #f5dfbd;
+}
+
+.game button.game-menu-edition {
+  margin-top: 7px;
+  padding-inline: 15px;
+  border-color: transparent;
+  background: transparent;
+  color: #dfc7a2;
+  font-size: 1rem;
+  font-weight: 540;
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}
+
+.game button.game-menu-edition:hover {
+  border-color: transparent;
+  background: transparent;
+  color: #fff0d4;
 }
 
 .game-menu-keyboard {
@@ -309,8 +308,8 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
 .game:has(:is(#game-name-form, #game-address-step):not([hidden])) #game-dialogue .game-actions { justify-content: flex-start; }
 #game-dialogue #game-next[data-action="advance"] { border-color: #a68253; background: #ad87506b; color: #fce5c5; }
 #game-dialogue #game-next[data-action="advance"]:not(:disabled):hover { border-color: #d7ab69; background: #ba965075; }
-#game-intro-skip, #game-back { border-color: transparent; background: transparent; color: var(--game-muted); }
-#game-intro-skip:not(:disabled):hover, #game-back:not(:disabled):hover { border-color: #70838c60; background: #222f37; color: var(--game-text); }
+#game-dialogue .game-secondary { border-color: transparent; background: transparent; color: var(--game-muted); }
+#game-dialogue .game-secondary:not(:disabled):hover { border-color: #70838c60; background: #222f37; color: var(--game-text); }
 
 .game-form, #game-address-step {
   width: 100%;
@@ -359,7 +358,7 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   text-align: left;
 }
 .game-address-results button:not(:disabled):hover { border-color: var(--game-accent); background: #29373e; }
-#game-confirm-address, #game-offline { margin: 8px 6px 0 0; }
+#game-confirm-address { margin: 8px 6px 0 0; }
 
 .game-loading-progress {
   display: block;
@@ -436,6 +435,19 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
 .game-shelter[data-phase="night"] > div span { color: #bfd0f1; }
 .game-shelter p { margin: .28rem 0 0; color: #e1e3cc; }
 .game-item-icon[data-icon="supply"] { clip-path: polygon(36% 7%,64% 7%,67% 25%,78% 39%,78% 92%,22% 92%,22% 39%,33% 25%); }
+#game-driving-speed {
+  position: fixed;
+  left: 50%;
+  bottom: 8%;
+  transform: translateX(-50%);
+  padding: .45rem .8rem;
+  border-radius: .45rem;
+  color: #f2f4ee;
+  background: #10191ddd;
+  font: 650 1.05rem/1.2 var(--game-font);
+  font-variant-numeric: tabular-nums;
+}
+
 .game .game-door-control {
   position: fixed;
   inset-inline-start: 50%;
@@ -735,6 +747,15 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   letter-spacing: -.025em;
 }
 #game-modal-description { color: var(--game-muted); }
+.game-shop-header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+.game-shop-header h2 { margin: 0; }
+.game-shop p { color: var(--game-muted); }
+.game-shop .game-shop-price { color: var(--game-accent); font-size: 1.25rem; font-weight: 730; }
+.game-shop-price span { color: var(--game-muted); font-size: .9rem; font-weight: 500; }
+#game-shop-actions, #game-shop-actions form { display: grid; gap: 10px; }
+#game-shop-actions p { margin: 0; }
+#game-shop-actions input { min-width: 0; width: 100%; }
+#game-shop-actions a { color: var(--game-accent); text-underline-offset: .2em; }
 .game-credits { display: grid; gap: 10px; font-size: .9rem; }
 .game-credits a { color: var(--game-text); text-underline-offset: .18em; }
 .game-credits .mapbox-logo { justify-self: start; }
@@ -887,9 +908,9 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
       #11191d url('../assets/cinematic/street.webp') 66% center / cover no-repeat;
   }
   .game-menu { padding: 30px 24px 22px; }
-  .game-menu-content { align-self: end; }
-  .game-menu-content::before { margin-bottom: 16px; }
+  .game-menu-content { align-self: end; margin-top: 0; }
   .game-menu h1 { font-size: clamp(2.85rem, 12.5vw, 5rem); margin-bottom: 22px; }
+  .game-menu-actions button { min-height: 44px; }
   .game-menu-keyboard { margin-top: 26px; }
   .game-address-results { max-height: 20dvh; }
 }

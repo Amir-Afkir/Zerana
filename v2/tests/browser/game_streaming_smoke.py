@@ -17,10 +17,12 @@ ROOT = Path(__file__).resolve().parents[2]
 HOUSE = 'zerana-synthetic-district/v1/zerana-synthetic-district/v1/264982/182397/0/1'
 INTERIOR = dict(longitude=1.9489434165248045, latitude=47.932332261388716, heading=0, interior=HOUSE)
 # The centreline of the staircase in the same synthetic house, facing uphill.
-STAIR = dict(longitude=1.94892244874105, latitude=47.93237483457862, heading=-3.14159134854, interior=HOUSE)
+STAIR = dict(longitude=1.9489434165243, latitude=47.93237705, heading=math.pi, interior=HOUSE)
 # Start less than two metres before the east edge of the current terrain cell,
 # on the east-west street that crosses it.
 STREET = dict(longitude=1.9493645966796875, latitude=47.9324465364409, heading=math.pi / 2)
+# On the sidewalk next to a generated car, facing along the street.
+PARKING = dict(longitude=1.949271205219017, latitude=47.93241164169907, heading=math.pi / 2)
 
 
 async def setup(browser, url, location, delay_material=None, *, extra_save=None):
@@ -151,8 +153,9 @@ async def verify_crossing(browser, url):
 
 
 async def verify_lazy_door(browser, url):
-    door = dict(longitude=1.9489278245466353, latitude=47.93242839903084,
-                heading=-3.07, pitch=.16)
+    # Follow the generated doorway's centerline through the garden opening.
+    door = dict(longitude=1.9489434165242092, latitude=47.93242839903084,
+                heading=math.pi, pitch=.16)
     loaded = 'window.__ZERANA_DISTRICT_DEBUG__.cells.reduce((n,cell)=>n+cell.interiors,0)'
     context, page, errors = await setup(browser, url, door, extra_save={'shelter': {'seed':42,'elapsed':359,'changes':[]}})
     try:
@@ -160,11 +163,19 @@ async def verify_lazy_door(browser, url):
         await playing(page)
         assert await page.evaluate(loaded) == 0
         prompt = page.get_by_role('button', name='Ouvrir la porte', exact=True)
+        actor = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
+        start = await page.evaluate(actor)
         await page.keyboard.down('ArrowUp')
         try:
-            await page.wait_for_function(loaded + ' === 1', timeout=9000, polling='raf')
-            assert not await prompt.is_visible()
-            assert not await page.evaluate('JSON.parse(localStorage.getItem("zerana.save")).doors?.length')
+            await page.wait_for_function(f'origin=>Math.hypot(...Object.keys(origin).map(k=>origin[k]-{actor}[k]))>1.3',
+                                         arg=start, timeout=8000, polling='raf')
+        finally:
+            await page.keyboard.up('ArrowUp')
+        await page.wait_for_function(loaded + ' === 1', timeout=9000)
+        assert not await prompt.is_visible()
+        assert not await page.evaluate('JSON.parse(localStorage.getItem("zerana.save")).doors?.length')
+        await page.keyboard.down('ArrowUp')
+        try:
             await prompt.wait_for(timeout=9000)
         finally:
             await page.keyboard.up('ArrowUp')
@@ -182,6 +193,49 @@ async def verify_lazy_door(browser, url):
         finally:
             await page.keyboard.up('ArrowUp')
         assert await page.evaluate(loaded) == 1
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_vehicle(browser, url):
+    context, page, errors = await setup(browser, url, PARKING)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        enter = page.get_by_role('button', name='Monter en voiture')
+        exit_car = page.get_by_role('button', name='Sortir de la voiture')
+        speed = page.locator('#game-driving-speed')
+        await enter.wait_for(timeout=5000)
+        await page.keyboard.press('KeyE')
+        await exit_car.wait_for(timeout=5000)
+        await page.keyboard.down('ArrowLeft')
+        await page.keyboard.down('ArrowUp')
+        try:
+            await page.wait_for_function(
+                "() => parseInt(document.querySelector('#game-driving-speed').textContent) >= 8")
+            await page.keyboard.up('ArrowLeft')
+            before = await page.evaluate('window.__ZERANA_PLAYER_DEBUG__')
+            await page.mouse.move(438, 170)
+            await page.mouse.down()
+            await page.mouse.move(645, 215, steps=6)
+            await page.mouse.up()
+            after = await page.evaluate('window.__ZERANA_PLAYER_DEBUG__')
+            assert abs(before['state']['headingRad'] - after['state']['headingRad']) < .08
+            difference = lambda sample: [sample['cameraEcef'][axis] - sample['state']['ecefPosition'][axis]
+                                         for axis in ('xMeters','yMeters','zMeters')]
+            assert math.dist(difference(before), difference(after)) > 1.5
+        finally:
+            await page.keyboard.up('ArrowLeft')
+            await page.keyboard.up('ArrowUp')
+        await page.keyboard.down('Space')
+        await page.wait_for_function("() => document.querySelector('#game-driving-speed').textContent === '0 km/h'")
+        await page.keyboard.up('Space')
+        await page.keyboard.press('KeyE')
+        await enter.wait_for(timeout=5000)
+        assert not await speed.is_visible()
+        await page.keyboard.press('KeyE')
+        await exit_car.wait_for(timeout=5000)
         assert not errors, errors
     finally:
         await context.close()
@@ -265,8 +319,8 @@ async def verify_stairs(browser, url):
 
 async def verify_shelter(browser, url):
     # Two viewpoints in the same fixture house, facing the objects on the mat.
-    box = dict(longitude=1.94893679104697, latitude=47.93234733623239, heading=0, pitch=.8935021986, interior=HOUSE)
-    chair = dict(box, longitude=1.9489483002409205, latitude=47.93234580730427)
+    box = dict(longitude=1.94891758774577, latitude=47.93234733623239, heading=0, pitch=.8935021986, interior=HOUSE)
+    chair = dict(box, longitude=1.94892909694259, latitude=47.93234580730427)
     read_save = "JSON.parse(localStorage.getItem('zerana.save'))"
     actor = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
 
@@ -296,7 +350,7 @@ async def verify_shelter(browser, url):
         assert (await page.evaluate(read_save))['inventory']['items']['bat'] == 1
         await use(page,'Prendre le carton')
         assert (await page.evaluate(read_save))['shelter']['carried']['item'] == 0
-        await move(page,'ArrowRight',2.12)
+        await move(page,'ArrowDown',2.12)
         await use(page,'Poser le carton')
         record = await page.evaluate(read_save)
         assert 'carried' not in record['shelter'] and record['shelter']['changes'][0]['position']
@@ -309,9 +363,19 @@ async def verify_shelter(browser, url):
     try:
         await page.wait_for_function("document.getElementById('game-shelter-objective').textContent.endsWith('(1).')")
         await use(page,'Prendre la chaise')
-        await move(page,'ArrowRight',2.18)
+        await move(page,'ArrowLeft',1.55)
+        await move(page,'ArrowDown',1.35)
         await use(page,'Poser la chaise')
-        await move(page,'ArrowLeft',1.56)
+        record = await page.evaluate(read_save)
+        assert len(record['shelter']['changes']) == 2 and 'carried' not in record['shelter']
+        assert not errors, errors
+    finally:
+        await context.close()
+
+    mat = dict(box, longitude=1.948923342344, latitude=47.932367, heading=math.pi)
+    extra = {key:record[key] for key in ('shelter','inventory')}
+    context, page, errors = await open_room(mat, extra)
+    try:
         await use(page,'Établir le refuge')
         record = await page.evaluate(read_save)
         assert record['shelter']['refuge'] == HOUSE and len(record['shelter']['changes']) == 2
@@ -340,7 +404,7 @@ async def verify_shelter(browser, url):
 
 
 async def verify_flashlight(browser, url):
-    box = dict(longitude=1.94893679104697, latitude=47.93234733623239,
+    box = dict(longitude=1.94891758774577, latitude=47.93234733623239,
                heading=0, pitch=.8935021986, interior=HOUSE)
     read_save = "JSON.parse(localStorage.getItem('zerana.save'))"
     actor = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
@@ -360,12 +424,12 @@ async def verify_flashlight(browser, url):
         await page.wait_for_function("before=>document.getElementById('game-shelter-clock').textContent!==before",
                                      arg=clock, timeout=6000)
         start = await page.evaluate(actor)
-        await page.keyboard.down('ArrowRight')
+        await page.keyboard.down('ArrowDown')
         try:
             await page.wait_for_function(f'origin=>Math.hypot(...Object.keys(origin).map(k=>origin[k]-{actor}[k]))>2.12',
                                          arg=start, timeout=8000)
         finally:
-            await page.keyboard.up('ArrowRight')
+            await page.keyboard.up('ArrowDown')
         await page.get_by_role('button', name='Poser la lampe torche', exact=True).wait_for(timeout=5000)
         await page.keyboard.press('KeyE')
         placed = await page.evaluate(read_save)
@@ -402,6 +466,7 @@ async def run(url):
             await verify_resume(browser, url)
             await verify_slow_resume_retains_world(browser, url)
             await verify_crossing(browser, url)
+            await verify_vehicle(browser, url)
             await verify_curb(browser, url)
             await verify_lazy_door(browser, url)
             await verify_stairs(browser, url)
@@ -420,6 +485,6 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             asyncio.run(run(f'http://127.0.0.1:{server.server_port}/Zerana/v2/'))
-            print('Cold, warm and delayed resume, street crossing, curb, lazy interiors, upstairs resume, shelter, and flashlight placement passed.')
+            print('Cold, warm and delayed resume, street crossing, vehicle controls, curb, lazy interiors, upstairs resume, shelter, and flashlight placement passed.')
         finally:
             server.shutdown()

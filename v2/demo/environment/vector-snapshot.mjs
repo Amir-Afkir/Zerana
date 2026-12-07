@@ -100,7 +100,7 @@ function mappedSigns(tile, id) {
   return features;
 }
 
-const MAPPED_ENTRANCE_TYPES=new Set(['main','yes','home']);
+const MAPPED_ENTRANCE_TYPES=new Set(['main','yes','home','garage']);
 const PRIVATE_ACCESS=new Set(['private','no','restricted']);
 function decodeStreetStructure(tile,id,entrances){
   const layer=tile.layers.structure;
@@ -117,8 +117,8 @@ function decodeStreetStructure(tile,id,entrances){
       const boundary=props.class==='fence' || props.type==='fence';
       const kind=boundary?(props.material==='wood' || props.fence_type==='wood'?'wood_fence':'fence'):props.class;
       if(kind==='entrance'&&feature.type===1){
-        if(entrances.size>=1024||!MAPPED_ENTRANCE_TYPES.has(props.type)||
-          PRIVATE_ACCESS.has(props.access)||PRIVATE_ACCESS.has(props.foot)||
+        if(entrances.size>=1024||!MAPPED_ENTRANCE_TYPES.has(props.type)||props.access==='no'||
+          props.type!=='garage'&&(PRIVATE_ACCESS.has(props.access)||PRIVATE_ACCESS.has(props.foot))||
           [props.layer,props.level].some(value=>value!==undefined&&value!==0&&value!=='0')||
           !Number.isSafeInteger(feature.id)||feature.id<=0||entrances.has(String(feature.id)))continue;
         const reader=feature._pbf;
@@ -239,8 +239,8 @@ export function decodeVectorSnapshot(bytes,id,metadata,includeBuildings=false){
     const parkingRowsBytes=parkingRows.length*320;
     return {...road,...neighborhoodBuildings,...structure,roadDecodedBytes:road.decodedBytes,environment,environmentError:null,ignoredEnvironmentGeometries:ignored,
       ...(streetGroundBytes?{streetGround,streetGroundBytes}:{}),...(parkingRowsBytes?{parkingRows,parkingRowsBytes}:{}),
-      decodedBytes:decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0)+streetGroundBytes+parkingRowsBytes};
+      decodedBytes:decodedBytes+(buildings?.buildingBytes||0)+(buildings?.buildingFragmentBytes||0)+(structure?.structureBytes||0)+streetGroundBytes+parkingRowsBytes};
   }catch(error){
-    return {...road,...buildings,...structure,decodedBytes:road.decodedBytes+(buildings?.buildingBytes||0)+(structure?.structureBytes||0),roadDecodedBytes:road.decodedBytes,environment:null,environmentError:/^ENV_[A-Z_]+$/.test(error.message)?error.message:'ENV_DECODE_FAILED'};
+    return {...road,...buildings,...structure,decodedBytes:road.decodedBytes+(buildings?.buildingBytes||0)+(buildings?.buildingFragmentBytes||0)+(structure?.structureBytes||0),roadDecodedBytes:road.decodedBytes,environment:null,environmentError:/^ENV_[A-Z_]+$/.test(error.message)?error.message:'ENV_DECODE_FAILED'};
   }
 }

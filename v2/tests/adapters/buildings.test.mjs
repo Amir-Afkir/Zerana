@@ -8,8 +8,10 @@ import { projectMercator } from '../../src/geo/mercator.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { buildBuildingPacket, buildingVisualStyle, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
-import { buildingSeed } from '../../src/generation/buildings/model.ts';
-import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
+import { BUILDING_VERSION, buildingSeed } from '../../src/generation/buildings/model.ts';
+import { balconyClearance } from '../../src/generation/buildings/balcony-frontage.ts';
+import { balconyGeometry, balconyRailSpacing } from '../../demo/buildings/balcony-plan.mjs';
+import { splitStoreyStep, wallStationPoint } from '../../src/generation/buildings/storey-step.ts';
 import { minimumFacadeHeight } from '../../src/generation/buildings/storeys.ts';
 import { residentialApproachNeighbours } from '../../src/generation/environment/street-frontages.ts';
 import { fitSurveyRoof } from '../../src/generation/buildings/roof.ts';
@@ -25,14 +27,17 @@ import { MetricPlayer } from '../../src/runtime/metric-player.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { normalizeBuildingProperties } from '../../demo/buildings/mapbox-buildings.mjs';
 import { applyRoofSurvey,compileRoofSurvey,compileStationProfiles,loadRoofSurvey } from '../../demo/regional/roof-survey.mjs';
-import orleansStation from '../../demo/regional/catalog/orleans-station.json';
+import orleansStation from '../../demo/regional/sites/orleans/catalog/orleans-station.json';
 import loireRoofs from '../../demo/regional/catalog/loire-roofs.json';
 import combleuxRoofs from '../../demo/regional/catalog/combleux-roofs.json';
 import semoyRoofs from '../../demo/regional/catalog/semoy-roofs.json';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
-import { buildingRoofFaces,fittedRoofFaces } from '../../demo/buildings/roof-planes.mjs';
+import { buildingRoofFaces,fittedRoofFaces,lowerStoreyRoof } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
-import { BuildingView } from '../../demo/render/building-view.mjs';
+import { buildSceneryPreview } from '../../demo/hydro/scenery-preview.mjs';
+import { buildReliefPreview } from '../../demo/hydro/relief-preview.mjs';
+import { stitchBuildingTiles } from '../../demo/buildings/building-seams.mjs';
+import { BuildingView, exportBuildingMeshes, prepareBuildingMeshes } from '../../demo/render/building-view.mjs';
 import { HOUSE_GLASS, HOUSE_WINDOW_SLOT } from '../../demo/render/facade-glazing.mjs';
 import { RUNOFF_DRAIN, RUNOFF_DROP_SCALE, RUNOFF_RANGE } from '../../demo/render/facade-weathering.mjs';
 import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, windowCondition, windowConditionPhase } from '../../demo/render/window-condition.mjs';
@@ -40,12 +45,50 @@ import { STOREFRONT_SLOT, storefrontSlot } from '../../demo/render/storefront-si
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, insideBuildingLevel, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
+import { planHouseFacades } from '../../demo/buildings/house-facades.mjs';
 import { entranceGround, entryCharacter, planEntryApproach, planEntryCover } from '../../demo/buildings/entry-approach.mjs';
 import { chooseStairs } from '../../demo/buildings/interior-stairs.mjs';
 import { districtPaving, updateDistrictApproaches } from '../../demo/render/district-paving.mjs';
 import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
 
 const metadata={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
+
+test('transferred building meshes preserve render buffers, stairs, portals and shelter placement',()=>{
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  view.deferInteriors=true;
+  view.shelterEnabled=true;
+  const terrain={sourceId:'fixture'};
+  const cell={root:new Group(),resources:new Set(),packet:terrain};
+  const house={id:'worker-shelter',sourceKey:'fixture',outer:[[0,0,0],[14,0,0],[14,0,12],[0,0,12]],holes:[],
+    baseY:.04,height:6,roofHeight:2.5,floors:2,kind:'residential',typology:'house',groundFloorUse:'residential',
+    wallMaterial:'plaster',roofStyle:'gable',profile:'loire',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,
+    entryEdge:0,entryFraction:.35};
+  const packet={terrainSourceId:terrain.sourceId,buildings:[house]};
+  const direct=view.stage(cell,packet);
+  const {prepared,buffers}=exportBuildingMeshes(prepareBuildingMeshes(packet,terrain,view.meshOptions()));
+  const adopted=view.stagePrepared(cell,packet,structuredClone(prepared,{transfer:buffers}));
+  assert.ok(buffers.length>0&&buffers.every(buffer=>buffer.byteLength===0));
+  assert.deepEqual(adopted.stats,direct.stats);
+  assert.deepEqual(adopted.geometry.index.array,direct.geometry.index.array);
+  assert.deepEqual(adopted.geometry.boundingSphere,direct.geometry.boundingSphere);
+  assert.deepEqual(adopted.geometry.boundingBox,direct.geometry.boundingBox);
+  for(const [name,attribute] of Object.entries(direct.geometry.attributes)){
+    assert.deepEqual(adopted.geometry.attributes[name].array,attribute.array);
+    assert.equal(adopted.geometry.attributes[name].normalized,attribute.normalized);
+  }
+  const [original]=direct.doors,[door]=adopted.doors;
+  assert.ok(original.storeys>=2&&original.shelter);
+  assert.strictEqual(door.building,house);
+  assert.deepEqual(door.color,original.color);
+  assert.deepEqual(door.hinge,original.hinge);
+  assert.deepEqual(door.collision,original.collision);
+  assert.deepEqual(door.surfaces,original.surfaces);
+  assert.deepEqual(door.room.interior.stairs,original.room.interior.stairs);
+  assert.deepEqual(door.shelter.items,original.shelter.items);
+  assert.equal(door.shelter.canPlace(door.shelter.camp,.20,.20),true);
+  assert.equal(door.shelter.canPlace(door.hinge,.20,.20),false);
+  view.remove(direct);view.remove(adopted);
+});
 
 test('facade runoff follows the modeled sill and zinc downpipe in the reused window-band attribute',()=>{
   const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
@@ -461,6 +504,39 @@ test('classified compound roof heights can refine two mapped shells inside one s
   }
 });
 
+test('classified roof heights recover missing facade height on compact buildings',()=>{
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19),n=2**address.level;
+  const center=[(address.x+.5)/n,(address.y+.5)/n],[mx,my]=metricAt(center);
+  const point=([x,z])=>[center[0]+x/mx,center[1]+z/my];
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),16);
+  const footprint={id:'compact-roof',sourceKey:'fixture',kind:'residential',heightMeters:5.3,levels:null,holes:[],
+    outer:[[-10,-6],[10,-6],[10,6],[-10,6]].map(point)};
+  const [unmeasured]=buildBuildingPacket(terrain,[footprint],source).buildings;
+  const build=(heightAt)=>{
+    const columns=21,rows=13;
+    const heights=Uint8Array.from({length:columns*rows},(_,i)=>
+      Math.round(10*heightAt(i%columns-10,Math.floor(i/columns)-6)));
+    const packet=buildBuildingPacket(terrain,[{...footprint,surveyedRoofHeights:{
+      bounds:[...point([-10,-6]),...point([10,6])],columns,rows,heights}}],source);
+    validateBuildingPacket(packet,terrain);
+    return packet.buildings[0];
+  };
+  const highRoof=(z)=>6.1+2.7*(1-Math.abs(z)/6);
+  const single=build((_,z)=>highRoof(z));
+  assert.equal(single.roofStyle,'gable');
+  assert.ok(Math.abs(single.height-6.1)<.25);
+  assert.ok(Math.abs(single.roofHeight-2.7)<.35);
+  assert.equal(facadeLevels(single,single.height,'residential').rows,2);
+  assert.equal(single.baseY,unmeasured.baseY);
+
+  const compound=build((x,z)=>x< -3?3.2:highRoof(z));
+  assert.equal(compound.roofStyle,'gable');
+  assert.equal(compound.storeyStep?.lowerRoof?.style,'flat');
+  assert.ok(Math.abs(compound.storeyStep.height-3.2)<.3);
+  assert.equal(compound.floors,2);
+  assert.equal(compound.baseY,unmeasured.baseY);
+});
+
 test('a surveyed low wing shares the ground floor while upper slabs and walls fit the main volume',()=>{
   const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19),n=2**address.level;
   const center=[(address.x+.5)/n,(address.y+.5)/n],[mx,my]=metricAt(center);
@@ -528,6 +604,9 @@ test('noisy roof samples keep a gable aligned to the long exterior walls',()=>{
   assert.equal(roof.roofDirectionDegrees%180,0);
   const panels=fittedRoofFaces({...roof,outer},6);
   assert.ok(panels.surface.flat().every(([,y])=>y<=6+roof.roofHeight+1e-8));
+  assert.deepEqual(fitSurveyRoof({...footprint,roofHint:'gable'},outer,6,'loire',null),roof);
+  assert.equal(fitSurveyRoof({...footprint,roofHint:'gable',roofDirectionDegrees:90},outer,6,'loire',null),null);
+  assert.equal(fitSurveyRoof({...footprint,roofHint:'flat'},outer,6,'loire',null),null);
 });
 
 test('facade-only matches preserve massing and explicit finishes',()=>{
@@ -731,6 +810,157 @@ test('crossing roof profiles close the exposed strip on each side of the join',(
   assert.ok(bands.flat().every(face=>face.length===3||face.length===4));
 });
 
+test('a surveyed low appentis keeps its downhill direction and its playable doorway',()=>{
+  const [u,v]=regionalMercator([1.9502,47.9318]);
+  const [mx,mz]=metricAt([u,v]), uv=([x,z])=>[u+x/mx,v+z/mz];
+  const outer=[[0,0],[24,0],[24,9],[9,9],[9,16],[0,16]].map(uv);
+  const columns=25,rows=17;
+  const heights=Uint8Array.from({length:columns*rows},(_,i)=>{
+    const x=(i%columns)*.96+.12,z=Math.floor(i/columns)*.94+.23;
+    if(x>=24||z>=16||z>=9&&x>=9)return 0;
+    return Math.round(10*(z<9 ? 4.2+2.6*(1-Math.abs(z-4.5)/4.5) : 2.64+.57*(16-z)/7));
+  });
+  const footprint={id:'appentis-house',sourceKey:'fixture',kind:'residential',typology:'house',heightMeters:3.4,levels:1,
+    outer,holes:[],entryEdge:0,
+    surveyedRoofHeights:{bounds:[...uv([.12,.23]),...uv([.12+24*.96,.23+16*.94])],columns,rows,heights}};
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95034,47.93174,0),19);
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),32);
+  const packet=buildBuildingPacket(terrain,[footprint],source);
+  validateBuildingPacket(packet,terrain);
+  const [building]=packet.buildings;
+  const peak=building.height+building.roofHeight;
+  assert.ok(building.height>=minimumFacadeHeight(1)&&building.height<2.8);
+  assert.ok(peak>6.5&&peak<7);
+  const [appentis,main]=building.roofWings.wings;
+  assert.equal(appentis.style,'shed');
+  assert.ok(appentis.rise>.35&&appentis.rise<.65);
+  assert.ok(Math.abs(appentis.direction-180)<1);
+  assert.equal(main.style,'gable');
+  const faces=buildingRoofFaces(building,building.baseY+building.height);
+  assert.ok(faces.every(part=>part.surface.length&&part.boundary.length>=2));
+  const [, , joinZ]=wallStationPoint(building.outer,building.roofWings.start);
+  assert.ok(faces.flatMap(part=>part.walls).some(face=>face.length===4&&
+    face.every(([,y,z])=>Math.abs(z-joinZ)<.001&&y>building.baseY+3)));
+  const portal=planHouseFacades(building).walls[0].find(o=>o.kind==='entry');
+  assert.ok(portal.dimensions.lintel<building.height);
+});
+
+test('a commercial terrace turns a corner around the surveyed upper roof',()=>{
+  const [u,v]=regionalMercator([1.9502,47.9318]);
+  const [mx,mz]=metricAt([u,v]), uv=([x,z])=>[u+x/mx,v+z/mz];
+  const columns=25,rows=26;
+  const heights=Uint8Array.from({length:columns*rows},(_,i)=>{
+    const x=i%columns,z=Math.floor(i/columns);
+    if(x>=11&&z>=10)return Math.round(67+34*Math.max(0,1-Math.abs(x-17.5)/6.5));
+    return 37;
+  });
+  const footprint={id:'corner-terrace',sourceKey:'fixture',kind:'commercial',groundFloorUse:'retail',
+    heightMeters:6.7,levels:2,holes:[],outer:[[0,0],[12,0],[20,3],[24,8],[24,24],[21,25],[0,25]].map(uv),
+    surveyedRoofHeights:{bounds:[...uv([0,0]),...uv([24,25])],columns,rows,heights}};
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95036,47.93169,0),19);
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),32);
+  const packet=buildBuildingPacket(terrain,[footprint],source);
+  validateBuildingPacket(packet,terrain);
+  const [building]=packet.buildings,step=building.storeyStep;
+  assert.ok(step?.corner,'the high volume follows two wall directions');
+  const {lower,upper}=splitStoreyStep(building.outer,step);
+  assert.equal(upper.edges.filter(edge=>edge===-1).length,2);
+  assert.equal(lower.edges.filter(edge=>edge===-1).length,2);
+  const at=(x,z)=>[building.outer[0][0]+x,building.outer[0][2]+z];
+  const floor=building.baseY+.018,elevation=building.baseY+step.height+.018;
+  for(const [x,z] of [[6,17],[16,5]]){
+    const [east,south]=at(x,z);
+    assert.ok(insideBuildingLevel(east,floor,south,building));
+    assert.ok(!insideBuildingLevel(east,elevation,south,building));
+  }
+  const [east,south]=at(16,17);
+  assert.ok(insideBuildingLevel(east,elevation,south,building));
+  assert.ok(Math.abs((building.roofDirectionDegrees??0)%180-90)<3);
+  const world=new TerrainPhysics([terrain],terrain.anchor);
+  world.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,packet));
+  const walk=delta=>world.move({foot:[east,elevation,south],up:[0,1,0],height:1.8,radius:.3},delta).position;
+  assert.ok(walk([-10,0,0])[0]>east-8);
+  assert.ok(walk([0,0,-12])[2]>south-10);
+  world.dispose();
+});
+
+test('a break in surveyed heights can separate roofs between mapped corners',()=>{
+  const [u,v]=regionalMercator([1.9502,47.9318]);
+  const [mx,mz]=metricAt([u,v]), uv=([x,z])=>[u+x/mx,v+z/mz];
+  const columns=21,rows=24;
+  const heights=Uint8Array.from({length:columns*rows},(_,i)=>{
+    const x=i%columns,z=Math.floor(i/columns);
+    if(z>6&&x>9)return 0;
+    return z<11 ? 31 : Math.round(63+20*Math.max(0,1-Math.abs(x-4.5)/4.5));
+  });
+  const footprint={id:'roof-break',sourceKey:'fixture',kind:'residential',typology:'house',heightMeters:4,levels:1,
+    outer:[[0,0],[20,0],[20,6],[9,6],[9,23],[0,23]].map(uv),holes:[],
+    surveyedRoofHeights:{bounds:[...uv([0,0]),...uv([20,23])],columns,rows,heights}};
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95033,47.93170,0),19);
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),32);
+  const packet=buildBuildingPacket(terrain,[footprint],source);
+  validateBuildingPacket(packet,terrain);
+  const [building]=packet.buildings;
+  assert.ok(building.roofWings);
+  assert.ok(building.roofWings.start[1]>0&&building.roofWings.end[1]>0);
+  const dz=wallStationPoint(building.outer,building.roofWings.start)[2]-building.outer[0][2];
+  assert.ok(dz>8&&dz<14);
+  assert.deepEqual(building.roofWings.wings.map(wing=>wing.style).sort(),['flat','gable']);
+});
+
+test('a gable on an extra storey keeps the lower gable and terrace below the upper floor',()=>{
+  const [u,v]=regionalMercator([1.9502,47.9318]);
+  const [mx,mz]=metricAt([u,v]), uv=([x,z])=>[u+x/mx,v+z/mz];
+  const columns=17,rows=23;
+  const heights=Uint8Array.from({length:columns*rows},(_,i)=>{
+    const x=i%columns,z=Math.floor(i/columns);
+    if(x>7&&z<6)return 32;
+    if(x>7&&z<13||x>8)return 0;
+    const half=z<13?3.5:4, eave=z<13?3.05:6.5;
+    return Math.round(10*(eave+2*Math.max(0,1-Math.abs(x-half)/half)));
+  });
+  const footprint={id:'independent-eaves',sourceKey:'fixture',kind:'residential',typology:'house',heightMeters:4,levels:null,
+    outer:[[0,0],[16,0],[16,6],[7,6],[7,13],[8,13],[8,22],[0,22]].map(uv),holes:[],
+    surveyedRoofHeights:{bounds:[...uv([0,0]),...uv([16,22])],columns,rows,heights}};
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95030,47.93170,0),19);
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),32);
+  const packet=buildBuildingPacket(terrain,[footprint],source);
+  validateBuildingPacket(packet,terrain);
+  const [building]=packet.buildings, step=building.storeyStep;
+  assert.ok(step?.lowerRoof, 'the high eave creates an actual second storey');
+  assert.equal(building.floors,2);
+  assert.equal(building.roofStyle,'gable');
+  assert.ok(Math.abs((building.roofDirectionDegrees??0)%180-90)<2);
+  const levels=facadeLevels(building,building.height,'residential');
+  assert.equal(levels.first,step.height);
+  assert.equal(levels.rows,2);
+  const {lower}=splitStoreyStep(building.outer,step);
+  const low=lowerStoreyRoof(building,lower.ring);
+  assert.deepEqual(low.roofWings?.wings.map(wing=>wing.style).sort(),['flat','gable']);
+  const profiles=buildingRoofFaces(low,building.baseY+step.height);
+  assert.equal(profiles.length,2);
+  assert.ok(profiles.every(p=>p.surface.length>0));
+  assert.ok(profiles.flatMap(p=>p.surface.flat()).every(([,y])=>y<building.baseY+building.height));
+  const [x,,z]=building.outer[0];
+  assert.ok(insideBuildingLevel(x+4,building.baseY+.018,z+5,building));
+  assert.ok(!insideBuildingLevel(x+4,building.baseY+step.height+.018,z+5,building));
+  assert.ok(insideBuildingLevel(x+4,building.baseY+step.height+.018,z+18,building));
+  const sectorId=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95030,47.93170,0),16);
+  const relief=buildReliefPreview(source,[{layer:'elevation',
+    tile:`15/${Math.floor(sectorId.x/2)}/${Math.floor(sectorId.y/2)}`}]);
+  const [sector]=buildSceneryPreview({source,relief,revision:'separate-roof-levels',
+    tiles:[{z:16,x:sectorId.x,y:sectorId.y,extent:4096,features:[],buildings:[footprint]}]});
+  const {positions,normals}=sector.layers.find(layer=>layer.kind==='buildings');
+  const roofPoints=Array.from({length:positions.length/3},(_,i)=>i).filter(i=>normals[i*3+1]>.22)
+    .map(i=>positions.slice(i*3,i*3+3));
+  const {upper}=splitStoreyStep(building.outer,step);
+  const upperProfiles=buildingRoofFaces({...building,outer:upper.ring},building.baseY+building.height);
+  for(const {surface} of [...profiles,...upperProfiles]){
+    const corners=surface.flat().map(p=>ecefToThreeLocal(threeLocalToEcef(p,terrain.anchor),sector.anchor));
+    assert.ok(corners.every(([x,y,z])=>roofPoints.some(p=>Math.hypot(p[0]-x,p[1]-y,p[2]-z)<.10)));
+  }
+});
+
 test('buffered geometry is held by its source-core owner and retains a rotated ring key',()=>{
   const crossing=rect(4050,1000,4120,1080), duplicate=crossing.map(([u,v])=>[u-4096,v]);
   const t=decodeVectorSnapshot(encodeMvt([crossing]),id,metadata,true);
@@ -741,6 +971,41 @@ test('buffered geometry is held by its source-core owner and retains a rotated r
   assert.equal(decodeVectorSnapshot(encodeMvt([rotated]),id,metadata,true).buildings[0].id,t.buildings[0].id);
   const clipped=decodeVectorSnapshot(encodeMvt([rect(4050,1000,4096,1080)]),id,metadata,true);
   assert.equal(clipped.buildings.length,0);
+});
+
+test('buffered copies of one house join across tiles while distinct footprints retain their identity',()=>{
+  const left=decodeVectorSnapshot(encodeMvt([rect(4050,1000,4129,1080)],{parts:[
+    {id:43,rings:[rect(4010,1120,4080,1200)],props:{type:'building',height:4}},
+    {id:42,rings:[rect(4060,1250,4129,1340)],props:{type:'building',height:17,min_height:10}},
+  ]}),id,metadata,true);
+  const right=decodeVectorSnapshot(encodeMvt([[[-33,1000],[130,1000],[130,1100],[65,1100],
+    [65,1080],[-33,1080]]],{parts:[
+    {id:42,rings:[rect(80,1440,155,1520)],props:{height:17}},
+  ]}),{...id,x:id.x+1},metadata,true);
+  const formerLeft=left.buildings.find(building=>building.featureId==='42'&&building.minHeightMeters===undefined);
+  const formerRight=right.buildings[0];
+  const result=stitchBuildingTiles([left,right]), [west,east]=result;
+  assert.deepEqual(stitchBuildingTiles([right,left]),[east,west]);
+  assert.deepEqual(west.buildings.map(building=>[building.featureId,building.minHeightMeters]),[['43',undefined],['42',10]]);
+  assert.equal(east.buildings.length,2);
+  const joined=east.buildings.find(building=>building.id===formerRight.id);
+  assert.ok(joined);
+  assert.equal(Math.min(...joined.outer.map(([u])=>u)),Math.min(...formerLeft.outer.map(([u])=>u)));
+  assert.equal(joined.outer.length,6);
+  assert.deepEqual(joined.savedDoorAliases,[`${formerLeft.sourceKey}/${formerLeft.id}`]);
+  assert.ok(left.buildings.includes(formerLeft));
+});
+
+test('assemble a courtyard split on the tile core even when neither fragment was renderable alone',()=>{
+  const left=decodeVectorSnapshot(encodeMvt([[[4000,1000],[4096,1000],[4096,1025],[4070,1025],
+    [4070,1075],[4096,1075],[4096,1100],[4000,1100]]]),id,metadata,true);
+  const right=decodeVectorSnapshot(encodeMvt([[[0,1000],[120,1000],[120,1100],[0,1100],[0,1075],
+    [20,1075],[20,1025],[0,1025]]]),{...id,x:id.x+1},metadata,true);
+  assert.equal(left.buildings.length+right.buildings.length,0);
+  const buildings=stitchBuildingTiles([left,right]).flatMap(tile=>tile.buildings);
+  assert.equal(buildings.length,1);
+  assert.equal(buildings[0].outer.length,4);
+  assert.equal(buildings[0].holes.length,1);
 });
 
 test('bad building geometry fails independently and optional readers leave roads available',()=>{
@@ -915,7 +1180,7 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   const [mx,my]=metricAt(center);
   const point=(x,y)=>[center[0]+x/mx,center[1]+y/my];
   const outline=(x0,y0,x1,y1)=>[point(x0,y0),point(x1,y0),point(x1,y1),point(x0,y1)];
-  const roads=(type)=>{
+  const roads=(type,{isolated=false,differentLevel=false}={})=>{
     const roadPoint=(x,y)=>{
       const [u,v]=point(x,y), scale=2**48;
       return {u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
@@ -923,8 +1188,11 @@ test('a house keeps its party wall blank and gains an independent garage facing 
     const a=roadPoint(12.25,5), b=roadPoint(21,5);
     return {
       edges:[
-        {a:roadPoint(-20,-6),b:roadPoint(24,-6),key:'street',
+        {a:roadPoint(-20,-6),b:roadPoint(21,-6),key:'street',
           attributes:{category:'STREET',sourceClass:'street',sourceType:'residential',structure:'ground',layer:0,access:'unknown'}},
+        ...(!isolated?[{a:roadPoint(21,-6),b,key:'junction',
+          attributes:{category:'STREET',sourceClass:'street',sourceType:'residential',structure:'ground',
+            layer:differentLevel?1:0,access:'unknown'}}]:[]),
         {a,b,key:'driveway',
           attributes:{category:'SERVICE',sourceClass:'service',sourceType:type,structure:'ground',layer:0,access:'unknown'}},
       ],
@@ -942,8 +1210,28 @@ test('a house keeps its party wall blank and gains an independent garage facing 
   assert.deepEqual(building.partyWallEdges,[3]);
   assert.equal(building.garageAccess.edge,1);
   assert.ok(Math.abs(building.garageAccess.fraction-.5)<.001);
+  assert.equal(building.houseAccess.garage,'driveway');
+  assert.ok(building.houseAccess.drivewayMeters>8.5);
   const onlyStreet=buildBuildingPacket(terrain,[home,neighbour],elevation,{roadGraph:roads('parking_aisle')});
   assert.notEqual(onlyStreet.buildings.find(b=>b.id===home.id).garageAccess?.edge,1);
+  for(const options of [
+    {roadGraph:roads('driveway',{isolated:true})},
+    {roadGraph:roads('driveway',{differentLevel:true})},
+    {roadGraph:roads('driveway'),accessBarriers:[[point(16,3),point(16,7)]]},
+    {roadGraph:roads('driveway'),parcels:[[outline(-.2,-1,12.2,11)]]},
+  ]){
+    const [rejected]=buildBuildingPacket(terrain,[home],elevation,options).buildings;
+    assert.equal(rejected.garageAccess,undefined);
+    assert.equal(rejected.houseAccess.garage,'blocked');
+  }
+  const surveyed={...home,mappedEntrances:[{id:'survey',kind:'garage',position:point(12,5)}]};
+  const [unconnected]=buildBuildingPacket(terrain,[surveyed],elevation,{roadGraph:roads('driveway',{isolated:true})}).buildings;
+  assert.equal(unconnected.houseAccess.garage,'observed');
+  assert.equal(unconnected.garageAccess.decorative,true);
+  const plan=planHouseFacades(building);
+  assert.deepEqual(plan.walls[3],[]);
+  assert.equal(plan.walls[1].filter(o=>o.kind==='garage').length,1);
+  assert.equal(new Set(plan.walls.flat().map(o=>o.id)).size,plan.walls.flat().length);
 
   const resources=new Set();
   const view=new BuildingView({resources,own(resource){resources.add(resource);}},false,false,true);
@@ -1450,10 +1738,9 @@ test('contemporary apartments share one facade style across floors, sides and ge
   const grid = geometry.getAttribute('buildingGrid'), positions = geometry.attributes.position;
   const slots = new Set();
   const corniceSides = new Set();
-  let upperWindow = false, sideWindow = false, simplifiedModernWindows = false;
+  let upperWindow = false, sideWindow = false;
   for (let i = 0; i < grid.count; i++) {
     const marker = grid.getZ(i) / 256;
-    simplifiedModernWindows ||= marker > 2 && positions.getY(i) > 6.4;
     assert.ok(marker <= 0 || marker > 2, 'fallback window panels use the same modern style');
     if (marker >= 0) continue;
     const slot = -marker;
@@ -1476,7 +1763,8 @@ test('contemporary apartments share one facade style across floors, sides and ge
   }
   assert.deepEqual(slots, new Set([1, 2, 3, 4]));
   assert.deepEqual(corniceSides, new Set(['west', 'east', 'north', 'south']));
-  assert.ok(upperWindow && sideWindow && simplifiedModernWindows);
+  assert.ok(upperWindow && sideWindow);
+  assert.ok(stats.recessedBays>0);
 
   const heritage = { ...apartment, wallMaterial: 'stone', roofStyle: 'mansard', roofHeight: 2 };
   const heritageBefore = stage(original, heritage);
@@ -1572,6 +1860,167 @@ test('upper floors keep windows after the geometric opening budget runs out', ()
   assert.ok(handle.stats.detailedBays<=120);
   assert.ok(handle.geometry.boundingBox.min.z<-.66);
   view.remove(handle);
+});
+
+test('street-facing upper windows retain a real recess in a crowded cell',()=>{
+  const view=new BuildingView({resources:new Set(),own(){}},false);
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const buildings=Array.from({length:12},(_,i)=>({id:`row-${i}`,sourceKey:'fixture',
+    outer:[[0,0,0],[12,0,0],[12,0,9],[0,0,9]].map(([x,y,z])=>[x+i*16,y,z]),holes:[],
+    baseY:0,height:12,roofHeight:0,floors:4,kind:'residential',typology:'apartment',
+    wallMaterial:'stone',roofStyle:'flat',profile:'masonry',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0}));
+  const staged=view.stage(cell,{terrainSourceId:'fixture',buildings});
+  const {position,normal,buildingFinish}=staged.geometry.attributes;
+  const indices=staged.geometry.index.array;
+  let pane;
+  for(let i=0;i<indices.length&&!pane;i+=3){
+    const triangle=indices.subarray(i,i+3);
+    if(triangle.every(vertex=>buildingFinish.getX(vertex)===5&&normal.getZ(vertex)<-.99&&
+      position.getX(vertex)<12&&position.getY(vertex)>4&&position.getZ(vertex)>0&&position.getZ(vertex)<.2)){
+      pane=new Vector3();
+      for(const vertex of triangle)pane.add(new Vector3().fromBufferAttribute(position,vertex));
+      pane.divideScalar(3);
+    }
+  }
+  assert.ok(pane,'an upper-floor window has actual glazing behind the street façade');
+  cell.root.updateMatrixWorld(true);
+  const ray=new Raycaster(new Vector3(pane.x,pane.y,-1),new Vector3(0,0,1),0,2);
+  const [hit]=ray.intersectObject(staged.mesh,false);
+  assert.ok(hit&&hit.point.z>.10&&Math.abs(hit.point.z-pane.z)<.01,'the façade leaves its opening clear down to the pane');
+  assert.ok(staged.stats.recessedBays<=240);
+  view.remove(staged);
+});
+
+test('balcony doors reach their projecting decks even when adjoining bays use the shader',()=>{
+  const view=new BuildingView({resources:new Set(),own(){}},false,false);
+  const apartment={id:'balcony',sourceKey:'fixture',outer:[[0,0,0],[24,0,0],[24,0,10],[0,0,10]],holes:[],
+    baseY:0,height:12,roofHeight:0,floors:4,kind:'residential',typology:'apartment',wallMaterial:'stone',
+    roofStyle:'flat',profile:'masonry',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0,
+    balconyFrontages:[[0,4,false]]};
+  let isolated;
+  for(const count of [1,28]){
+    const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+    const buildings=[apartment,...Array.from({length:count-1},(_,i)=>({...apartment,id:`row-${i}`,
+      outer:apartment.outer.map(([x,y,z])=>[x+30*(i+1),y,z])}))];
+    const handle=view.stage(cell,{terrainSourceId:'fixture',buildings:count>1?buildings.reverse():buildings});
+    const {position,normal,buildingFinish,buildingGrid}=handle.geometry.attributes;
+    const front=Array.from({length:position.count},(_,i)=>i).filter(i=>position.getX(i)<24);
+    const deck=front.filter(i=>Math.abs(position.getZ(i)+.85)<1e-4&&normal.getY(i)>.99);
+    assert.ok(deck.length>0&&handle.stats.balconies>0);
+    const selected=handle.balconyPlans.find(plan=>plan.building===apartment.id);
+    const arrangement=[...selected.rows].map(([floor,groups])=>[floor,groups.map(({family,bays,depth})=>({family,bays,depth}))]);
+    if(isolated)assert.deepEqual(arrangement,isolated);
+    else isolated=arrangement;
+    const height=Math.min(...deck.map(i=>position.getY(i)));
+    const left=Math.min(...deck.filter(i=>position.getY(i)===height).map(i=>position.getX(i)));
+    const right=Math.min(...deck.filter(i=>position.getY(i)===height&&position.getX(i)>left).map(i=>position.getX(i)));
+    const x=(left+right)*.5+.24;
+    assert.ok(height>2.45&&height<4);
+    assert.ok(front.some(i=>buildingFinish.getX(i)===8&&position.getZ(i)<-.75&&position.getY(i)>height+1));
+    if(count>1)assert.ok(front.some(i=>buildingGrid.getZ(i)>0&&Math.abs(position.getY(i)-height)<.12));
+    cell.root.updateMatrixWorld(true);
+    const ray=new Raycaster(new Vector3(x,height+.25,-.50),new Vector3(0,0,1),0,1);
+    const [hit]=ray.intersectObject(handle.mesh,false);
+    assert.ok(hit&&hit.point.z>.10&&[5,HOUSE_GLASS].includes(buildingFinish.getX(hit.face.a)),
+      'the glazed door remains clear below an ordinary window sill');
+    view.remove(handle);
+  }
+});
+
+test('balcony frontage keeps public guards shallow and gives sheltered fronts a real deck',()=>{
+  assert.equal(balconyClearance([0,0],[12,0],1,[1,1],[[[5,-.35],[5.16,-.35],[5.16,-2],[5,-2]]]),.35);
+  const view=new BuildingView({resources:new Set(),own(){}},false,false);
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const building={id:'street-and-court',sourceKey:'fixture',outer:[[0,0,0],[24,0,0],[24,0,10],[0,0,10]],holes:[],
+    baseY:0,height:12,roofHeight:0,floors:4,kind:'residential',typology:'apartment',wallMaterial:'stone',
+    roofStyle:'flat',profile:'masonry',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0,
+    partyWallEdges:[3],balconyFrontages:[[0,4,true],[1,.2,false],[2,4,false]]};
+  const handle=view.stage(cell,{terrainSourceId:'fixture',buildings:[building]});
+  const [street,court]=handle.balconyPlans;
+  assert.equal(street.edge,0);
+  assert.equal(street.rows.get(1)[0].family,'bay-guard');
+  assert.equal(street.rows.get(1)[0].fallback,'public-alignment-unknown');
+  assert.equal(court.edge,2);
+  const plan=court.rows.get(1)[0];
+  assert.equal(plan.depth,.85);
+  assert.equal(plan.parcel,'unknown');
+  const section=balconyGeometry(plan,{width:2.4,windows:{width:1.04},rhythm:0},3);
+  assert.ok(section.railTop-section.surface>=1);
+  assert.ok(section.surface-section.lip>0&&section.lip+0.02>=section.surface);
+  assert.equal(section.sides.length,4);
+  for(let i=1;i<section.sides.length;i++){
+    const [a,z]=section.sides[i-1],[b,w]=section.sides[i];
+    assert.ok(balconyRailSpacing(Math.hypot(b-a,w-z)).clearSpan<=.10);
+  }
+  view.remove(handle);
+  const legacy=view.stage(cell,{terrainSourceId:'fixture',buildings:[{...building,balconyFrontages:undefined}]});
+  assert.equal(legacy.balconyPlans[0].rows.get(1)[0].fallback,'missing-clearance-evidence');
+  view.remove(legacy);
+  const protectedSite=view.stage(cell,{terrainSourceId:'fixture',buildings:[{...building,sourceKey:'regional/orleans'}]});
+  assert.equal(protectedSite.stats.balconies,0);
+  view.remove(protectedSite);
+  const tower=view.stage(cell,{terrainSourceId:'fixture',buildings:[{...building,height:48,floors:16}]});
+  assert.equal(tower.stats.balconies,0);
+  view.remove(tower);
+});
+
+test('loggias recess the glazing and roof terraces reuse the existing storey elevation',()=>{
+  const view=new BuildingView({resources:new Set(),own(){}},false,false);
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const building={id:'apartment-1972',sourceKey:'fixture',outer:[[0,0,0],[24,0,0],[24,0,10],[0,0,10]],holes:[],
+    baseY:0,height:12,roofHeight:0,floors:4,kind:'residential',typology:'apartment',wallMaterial:'concrete',
+    roofStyle:'flat',profile:'modern',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0,
+    constructionYear:1972,balconyFrontages:[[0,4,false]]};
+  const stage=building=>view.stage(cell,{terrainSourceId:'fixture',buildings:[building]});
+  const loggia=stage(building);
+  assert.ok(loggia.stats.balconyFamilies.loggia);
+  const {position,normal,buildingFinish}=loggia.geometry.attributes;
+  assert.ok(Array.from({length:position.count},(_,i)=>i).some(i=>[5,HOUSE_GLASS].includes(buildingFinish.getX(i))&&
+    position.getY(i)>3&&normal.getZ(i)<-.99&&position.getZ(i)>1&&position.getZ(i)<1.17));
+  view.remove(loggia);
+
+  const step={height:3.24,start:[0,.5],end:[2,.5]};
+  const terrace=stage({...building,storeyStep:step});
+  assert.equal(terrace.stats.balconyFamilies.terrace,1);
+  assert.equal(terrace.geometry.boundingBox.max.y,building.height);
+  const deck=terrace.geometry.attributes.position,finish=terrace.geometry.attributes.buildingFinish;
+  assert.ok(Array.from({length:deck.count},(_,i)=>i).some(i=>finish.getX(i)===8&&
+    Math.abs(deck.getY(i)-(step.height+.015+1.04))<.002));
+  view.remove(terrace);
+});
+
+test('a synthetic balcony with a verified upper floor gets a portal and a collision perimeter',()=>{
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const sampler=new TerrainSampler(syntheticElevation('flat'));
+  const scheme=new MercatorCellScheme();
+  const terrain=buildTerrainCell(scheme.getCellAt(geodeticDegrees(0,0,0),19),sampler,4);
+  const cell={root:new Group(),resources:new Set(),packet:terrain};
+  const id=Array.from({length:80},(_,i)=>`balcony-pilot-${i}`).find(id=>
+    buildingSeed(id)%7===0&&buildingSeed(`${id}/balcony/2`)%3!==1);
+  const building={id,sourceKey:'zerana-synthetic-district/v1',outer:[[2,0,-12],[24,0,-12],[24,0,-1],[2,0,-1]],holes:[],
+    baseY:0,height:12,roofHeight:0,floors:4,kind:'residential',typology:'apartment',wallMaterial:'stone',
+    roofStyle:'flat',profile:'masonry',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0,
+    balconyFrontages:[[0,4,true],[2,4,false]]};
+  const packet={schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings:[building]};
+  const handle=view.stage(cell,packet);
+  const door=handle.doors.find(door=>door.balcony);
+  assert.ok(door&&door.floor>3);
+  const physics=new TerrainPhysics([terrain],terrain.anchor);
+  const entries=new Map([[building.id,handle.doors.map(plan=>plan.collision)]]);
+  physics.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,packet,undefined,undefined,entries));
+  const floors=door.surfaces;
+  physics.setBuildingPortals(terrain,new TriangleIndex(Float32Array.from(floors.flat()),Uint32Array.from(floors,(_,i)=>i)),null);
+  const [x,y,z]=door.hinge;
+  const capsule={foot:[x+door.dx*door.width*.5,y,z-.42],up:[0,1,0],height:1.75,radius:.28};
+  const moved=physics.move(capsule,[0,0,1.5]);
+  assert.ok(moved.position[2]>z+.25&&moved.position[2]<z+.74,'the opening is traversable and the guard stops movement');
+  const savedFoot=[capsule.foot[0],y,z+.40];
+  const restored=new MetricPlayer(threeLocalToEcef(savedFoot,terrain.anchor),terrain.anchor,physics,true);
+  const [rx,ry,rz]=ecefToThreeLocal(restored.state.ecefPosition,terrain.anchor);
+  assert.ok(Math.hypot(rx-savedFoot[0],rz-savedFoot[2])<.02&&Math.abs(ry-y)<.05,
+    `restoring an outdoor checkpoint seats the player on the balcony floor (${[rx,ry,rz]} vs ${savedFoot})`);
+  view.remove(handle);
+  physics.dispose();
 });
 
 test('high-rise panels retain the row count and reveal windows over the adjoining building',()=>{

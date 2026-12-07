@@ -1,5 +1,6 @@
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import { validStoreyStepHeight } from './storeys.js';
+import { splitStoreyStep } from './storey-step.js';
 
 export type BuildingPoint = readonly [u: number, v: number];
 export type BuildingVertex = readonly [x: number, groundY: number, z: number];
@@ -84,6 +85,10 @@ export interface BuildingStoreyStep {
   readonly start: WallStation;
   readonly end: WallStation;
   readonly height: number;
+  /** One interior corner, normalized within the outline's x/z bounds. */
+  readonly corner?: BuildingPoint;
+  /** Surveyed coverage over the lower eave. An ordinary podium is flat. */
+  readonly lowerRoof?: BuildingRoofWing & { readonly wings?: BuildingRoofWings };
 }
 
 export interface BuildingRoofTower {
@@ -111,7 +116,7 @@ export interface BuildingRoofWings {
 
 export interface MappedEntrancePoint {
   readonly id: string;
-  readonly kind: 'main' | 'yes' | 'home';
+  readonly kind: 'main' | 'yes' | 'home' | 'garage';
   readonly position: BuildingPoint;
 }
 
@@ -138,6 +143,7 @@ export interface StationEntrance extends Omit<StationEntranceObservation, 'posit
 
 export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly id: string;
+  readonly savedDoorAliases?: readonly string[];
   readonly featureId?: string;
   readonly parentFeatureId?: string;
   /** Source height to the underside. The tagged height still measures the top from grade. */
@@ -169,6 +175,7 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
 
 export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly id: string;
+  readonly savedDoorAliases?: readonly string[];
   readonly parentFeatureId?: string;
   readonly minHeightMeters?: number;
   readonly sourceKey: string;
@@ -204,9 +211,17 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   readonly publicExit?: Readonly<{edge:number;fraction:number;setback:number}>;
   readonly shopFrontEdges?: readonly number[];
   readonly partyWallEdges?: readonly number[];
+  /** Exposed wall, clear space to nearby volumes in metres, and evidence of public frontage. */
+  readonly balconyFrontages?: readonly (readonly [edge: number, depth: number, publicFront: boolean])[];
   /** Height of a mapped neighbour on a partially exposed party wall, relative to baseY. */
   readonly partyWallHeights?: readonly (readonly [edge: number, height: number])[];
-  readonly garageAccess?: { readonly edge: number; readonly fraction: number };
+  readonly garageAccess?: { readonly edge: number; readonly fraction: number; readonly decorative?: true };
+  readonly houseAccess?: {
+    readonly entry: 'observed' | 'footpath' | 'frontage' | 'generated' | 'blocked';
+    readonly garage: 'observed' | 'driveway' | 'blocked' | 'ambiguous' | 'volume-only' | 'undetermined';
+    readonly footpathMeters?: number;
+    readonly drivewayMeters?: number;
+  };
   readonly wallMaterialAuthority?: 'tagged' | 'estimated';
   readonly roofMaterialAuthority?: 'tagged' | 'estimated';
   readonly storefrontLocale?: StorefrontLocale;
@@ -235,11 +250,16 @@ export function buildingBytes(b: GeneratedBuilding): number {
     ((b.shopFrontEdges?.length ?? 0) + (b.partyWallEdges?.length ?? 0)) * 8 +
     (b.storefrontCategory===undefined?0:24) + (b.storefrontLocale===undefined?0:16) +
     (b.partyWallHeights?.length??0)*24 + (b.windowlessShaft?4:0) +
+    (b.balconyFrontages?.length??0)*24 +
     (b.parentFeatureId?.length ?? 0) * 2 + (b.minHeightMeters===undefined?0:8) +
     (b.garageAccess ? 32 : 0) + (b.secondaryEntrance ? 64 : 0) + (b.roofSection ? 32 : 0) + (b.id.length + b.sourceKey.length) * 2
-    + (b.roofFitted ? 16 : 0) + (b.storeyStep ? 96 : 0) + (b.roofTower ? 96 : 0) + (b.roofWings ? 160 : 0)
+    + (b.roofFitted ? 16 : 0) + (b.storeyStep ? 96+(b.storeyStep.corner ? 32 : 0)+
+      (b.storeyStep.lowerRoof ? 64+(b.storeyStep.lowerRoof.wings ? 160 : 0) : 0) : 0)
+    + (b.roofTower ? 96 : 0) + (b.roofWings ? 160 : 0)
     + (b.publicExit?64:0) + (b.publicCrossing?8:0) + (b.roofProfile ? 32+b.roofProfile.length*8 : 0)
     + (b.stationEntrances?.length??0)*96
+    + (b.houseAccess?80:0)
+    + (b.savedDoorAliases??[]).reduce((bytes, key) => bytes + 32 + key.length * 2, 0)
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
     + 48 * (b.outer.length + b.holes.reduce((count, ring) => count + ring.length, 0));
 }
@@ -256,10 +276,15 @@ export const BUILDING_PACKET_HEADER_BYTES = 256;
 function validStoreyStep(b: GeneratedBuilding): boolean {
   const step=b.storeyStep;
   if(step===undefined)return true;
-  return b.roofFitted===true && b.minHeightMeters===undefined && !b.holes.length && b.floors>=2 && !!step &&
+  const valid=b.roofFitted===true && b.minHeightMeters===undefined && !b.holes.length && b.floors>=2 && !!step &&
     validStoreyStepHeight(step.height,b.height) &&
-    [step.start,step.end].every(station=>Array.isArray(station)&&station.length===2&&Number.isInteger(station[0])&&
-      station[0]>=0&&station[0]<b.outer.length&&station[1]>0&&station[1]<1) && step.start[0]!==step.end[0];
+    (step.corner===undefined||Array.isArray(step.corner)&&step.corner.length===2&&
+      step.corner.every(value=>Number.isFinite(value)&&value>0&&value<1)) &&
+    validRoofCut(step,b.outer.length);
+  if(!valid)return false;
+  const lower=step.lowerRoof;
+  return lower===undefined||!step.corner&&validWingProfile(lower)&&step.height+lower.eave+lower.rise<b.height&&
+    (lower.wings===undefined||validWingPair(lower.wings,splitStoreyStep(b.outer,step).lower.ring.length,lower.rise));
 }
 
 function validRoofTower(b:GeneratedBuilding):boolean {
@@ -277,13 +302,21 @@ function validRoofWings(b:GeneratedBuilding):boolean {
   const roof=b.roofWings;
   if(roof===undefined)return true;
   return !!roof && b.roofFitted===true && b.roofAuthority==='surveyed' && !b.holes.length && !b.storeyStep && !b.roofTower &&
-    [roof.start,roof.end].every(station=>Array.isArray(station)&&station.length===2&&Number.isInteger(station[0])&&
-      station[0]>=0&&station[0]<b.outer.length&&station[1]>=0&&station[1]<1) && roof.start[0]!==roof.end[0]&&
-    Array.isArray(roof.wings)&&roof.wings.length===2&&roof.wings.every(wing=>!!wing&&
-      ['flat','gable','hip','shed'].includes(wing.style)&&Number.isFinite(wing.direction)&&wing.direction>=0&&wing.direction<360&&
-      Number.isFinite(wing.eave)&&wing.eave>=0&&Number.isFinite(wing.rise)&&wing.rise>=0&&
-      (wing.style==='flat'?wing.rise===0:wing.rise>=.12))&&
-    Math.abs(b.roofHeight-Math.max(...roof.wings.map(wing=>wing.eave+wing.rise)))<1e-8;
+    validWingPair(roof,b.outer.length,b.roofHeight);
+}
+function validRoofCut(cut:Pick<BuildingStoreyStep,'start'|'end'>,edges:number):boolean {
+  return !!cut&&[cut.start,cut.end].every(station=>Array.isArray(station)&&station.length===2&&Number.isInteger(station[0])&&
+    station[0]>=0&&station[0]<edges&&station[1]>=0&&station[1]<1)&&cut.start[0]!==cut.end[0];
+}
+function validWingPair(roof:BuildingRoofWings,edges:number,rise:number):boolean {
+  return validRoofCut(roof,edges)&&Array.isArray(roof.wings)&&roof.wings.length===2&&
+    roof.wings.every(validWingProfile)&&Math.abs(rise-Math.max(...roof.wings.map(wing=>wing.eave+wing.rise)))<1e-8;
+}
+function validWingProfile(wing:BuildingRoofWing):boolean {
+  return !!wing&&['flat','gable','hip','shed'].includes(wing.style)&&
+    Number.isFinite(wing.eave)&&wing.eave>=0&&
+    Number.isFinite(wing.direction)&&wing.direction>=0&&wing.direction<360&&
+    Number.isFinite(wing.rise)&&(wing.style==='flat'?wing.rise===0:wing.rise>=.12);
 }
 export function buildingPacketBytes(packet: BuildingPacket): number {
   return packet.buildings.reduce((bytes, b) => bytes + buildingBytes(b), BUILDING_PACKET_HEADER_BYTES);
@@ -312,6 +345,13 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
     const offset=b?.minHeightMeters??0;
     if (!b||typeof b.id!=='string'||!b.id||b.id.length>256||ids.has(b.id)||typeof b.sourceKey!=='string'||
       !b.sourceKey||b.sourceKey.length>320||!Array.isArray(b.outer)||!Array.isArray(b.holes)||
+      (b.houseAccess!==undefined&&(!b.houseAccess||
+        !['observed','footpath','frontage','generated','blocked'].includes(b.houseAccess.entry)||
+        !['observed','driveway','blocked','ambiguous','volume-only','undetermined'].includes(b.houseAccess.garage)||
+        [b.houseAccess.footpathMeters,b.houseAccess.drivewayMeters].some(n=>
+          n!==undefined&&(!Number.isFinite(n)||n<=0||n>120))))||
+      (b.savedDoorAliases!==undefined&&(!Array.isArray(b.savedDoorAliases)||b.savedDoorAliases.length>23||
+        b.savedDoorAliases.some(key=>typeof key!=='string'||!key||key.length>384||/[\u0000-\u001f\u007f]/.test(key))))||
       b.outer.length<3||b.outer.length>BUILDING_LIMITS.maxOuterPoints||
       !Number.isInteger(b.entryEdge)||b.entryEdge<0||b.entryEdge>=b.outer.length||
       (b.entryFraction!==undefined&&(!Number.isFinite(b.entryFraction)||b.entryFraction<0||b.entryFraction>1))||
@@ -344,11 +384,16 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       (b.partyWallEdges!==undefined && (!Array.isArray(b.partyWallEdges)||b.partyWallEdges.length>b.outer.length||
         new Set(b.partyWallEdges).size!==b.partyWallEdges.length||
         b.partyWallEdges.some(edge=>!Number.isInteger(edge)||edge<0||edge>=b.outer.length)))||
+      (b.balconyFrontages!==undefined && (!Array.isArray(b.balconyFrontages)||b.balconyFrontages.length>b.outer.length||
+        b.balconyFrontages.some(row=>!Array.isArray(row)||row.length!==3||!Number.isInteger(row[0])||row[0]<0||row[0]>=b.outer.length||
+          !Number.isFinite(row[1])||row[1]<0||row[1]>4||typeof row[2]!=='boolean'||b.partyWallEdges?.includes(row[0]))||
+        new Set(b.balconyFrontages.map(row=>row[0])).size!==b.balconyFrontages.length))||
       (b.partyWallHeights!==undefined && (!Array.isArray(b.partyWallHeights)||b.partyWallHeights.length>b.outer.length||
         b.partyWallHeights.some(row=>!Array.isArray(row)||row.length!==2||!b.partyWallEdges?.includes(row[0])||
           !Number.isFinite(row[1])||row[1]<=0||row[1]>=b.height)||
         new Set(b.partyWallHeights.map(row=>row[0])).size!==b.partyWallHeights.length))||
-      (b.garageAccess!==undefined && (!b.garageAccess||b.kind!=='residential'||
+      (b.garageAccess!==undefined && (!b.garageAccess||b.kind!=='residential'&&b.typology!=='garage'||
+        (b.garageAccess.decorative!==undefined&&b.garageAccess.decorative!==true)||
         !Number.isInteger(b.garageAccess.edge)||b.garageAccess.edge<0||b.garageAccess.edge>=b.outer.length||
         b.partyWallEdges?.includes(b.garageAccess.edge)||!Number.isFinite(b.garageAccess.fraction)||
         b.garageAccess.fraction<=0||b.garageAccess.fraction>=1))||

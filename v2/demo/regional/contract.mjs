@@ -1,6 +1,6 @@
 export const REGIONAL_MANIFEST = 'zerana-regional-manifest-v1';
 export const REGIONAL_CELL = 'zerana-regional-cell-v1';
-export const REGIONAL_COLLECTIONS = ['buildings', 'landCover', 'trees', 'hedges', 'bridges'];
+export const REGIONAL_COLLECTIONS = ['buildings', 'landCover', 'trees', 'hedges', 'bridges', 'parcels'];
 export const REGIONAL_LIMITS = Object.freeze({
   manifestBytes: 256 * 1024,
   cellBytes: 2 * 1024 * 1024,
@@ -15,6 +15,7 @@ export const REGIONAL_LIMITS = Object.freeze({
 
 const geometries = {
   buildings: ['Polygon', 'MultiPolygon'],
+  parcels: ['Polygon', 'MultiPolygon'],
   landCover: ['Polygon', 'MultiPolygon'],
   trees: ['Point', 'LineString', 'MultiLineString'],
   hedges: ['LineString', 'MultiLineString'],

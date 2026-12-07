@@ -18,6 +18,7 @@ export class PlayerSession {
     this.keys = new Set();
     this.touchMove = { forward: 0, right: 0 };
     this.touchJump = false;
+    this.touchBrake = false;
     this.setBindings(defaultBindings);
     this.active = false;
     this.loading = false;
@@ -73,7 +74,9 @@ export class PlayerSession {
     });
     this.listen(canvas, 'pointermove', event => {
       if (!this.active || !this.drag || this.drag.id !== event.pointerId) return;
-      this.player.look((event.clientX - this.drag.x) * .003, (event.clientY - this.drag.y) * .003, this.firstPerson);
+      const yaw = (event.clientX - this.drag.x) * .003, pitch = (event.clientY - this.drag.y) * .003;
+      if (this.driving?.active) this.driving.look(yaw, pitch);
+      else this.player.look(yaw, pitch, this.firstPerson);
       this.drag.x = event.clientX; this.drag.y = event.clientY;
     });
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) this.listen(canvas, type, () => { this.drag = null; });
@@ -104,8 +107,14 @@ export class PlayerSession {
       this.listen(jump, 'pointerdown', event => {
         if (!this.active) return;
         event.preventDefault();
-        this.touchJump = true;
+        if (this.driving?.active) {
+          jump.setPointerCapture(event.pointerId);
+          this.touchBrake = true;
+        } else this.touchJump = true;
       });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        this.listen(jump, type, () => { this.touchBrake = false; });
+      }
     }
     this.view.onFrame = dt => this.update(dt);
   }
@@ -123,7 +132,7 @@ export class PlayerSession {
     this.$('player-toggle').textContent = this.active ? 'Pause' : 'Marcher';
   }
   discardGround() {
-    this.pause();this.physics?.dispose();this.physics=null;this.player=null;this.requestedOrigin=undefined;this.root.visible=false;this.buttons();this.report();
+    this.pause();this.driving?.reset();this.physics?.dispose();this.physics=null;this.player=null;this.requestedOrigin=undefined;this.root.visible=false;this.buttons();this.report();
   }
   install(packets, frame, origin, allowPreview, prepared, { firstPerson=false,lockWalkCamera=false,spawnLook,walkable,origins=[origin] }={}) {
     this.discardGround();
@@ -171,7 +180,7 @@ export class PlayerSession {
   start({focus=true}={}) {
     if (!this.player || this.loading || this.disposed) return;
     this.keys.clear(); this.clock.reset(); this.player.freezeInterpolation();
-    this.active = true; this.root.visible = !this.firstPerson;
+    this.active = true; this.root.visible = !this.firstPerson && !this.driving?.active;
     this.prepareWalkView();
     if(focus)this.view.renderer.domElement.focus({ preventScroll: true });
     this.buttons(); this.report();
@@ -186,7 +195,7 @@ export class PlayerSession {
     this.touchJump = false;
     if (this.disposed) return;
     if (this.active && this.player && !this.runtimeError) this.draw(1);
-    this.active = false; this.keys.clear(); this.drag = null; this.clock.reset();
+    this.active = false; this.keys.clear(); this.touchBrake = false; this.drag = null; this.clock.reset();
     this.player?.freezeInterpolation();
     this.view.controls.enabled = !this.lockWalkCamera; this.view.controls.enableDamping = !this.lockWalkCamera;
     this.buttons(); this.report();
@@ -194,6 +203,10 @@ export class PlayerSession {
   respawn() {
     if (!this.player || this.loading) return;
     this.pause();
+    if (this.driving?.active && this.driving.exit().action !== 'exited') {
+      this.start();
+      return;
+    }
     try {
       this.beforeRespawn?.();
       this.player = new MetricPlayer(this.origin, this.player.frame, this.physics,this.nearSurfaceOrigin);
@@ -226,10 +239,11 @@ export class PlayerSession {
       const has = action => this.bindings[action].some(key => this.keys.has(key));
       const input = { forward: Math.max(-1, Math.min(1, this.touchMove.forward + Number(has('forward')) - Number(has('back')))),
         right: Math.max(-1, Math.min(1, this.touchMove.right + Number(has('right')) - Number(has('left')))),
-        sprint: has('sprint') || Math.hypot(this.touchMove.forward, this.touchMove.right) > .92, jump: has('jump') || this.touchJump };
+        sprint: has('sprint') || Math.hypot(this.touchMove.forward, this.touchMove.right) > .92, jump: has('jump') || this.touchJump || this.touchBrake };
       const origin=this.onFirstMove && (input.forward || input.right) ? this.player.state.ecefPosition : null;
       this.alpha = this.clock.advance(dt, step => {
-        this.player.step(step, input);
+        if (this.driving?.active) this.driving.step(step, input);
+        else this.player.step(step, input);
         this.touchJump = false;
       });
       if(origin){
@@ -255,6 +269,11 @@ export class PlayerSession {
     this.root.matrixWorldNeedsUpdate = true;
   }
   draw(alpha) {
+    const drivingPose = this.driving?.draw(alpha);
+    if (drivingPose) {
+      this.lastPose = drivingPose;
+      return;
+    }
     const pose = this.firstPerson ? this.player.renderFirstPersonPose(alpha) : this.player.renderPose(alpha);
     this.drawBody(pose);
     const { camera, controls } = this.view;
@@ -292,7 +311,7 @@ export class PlayerSession {
   dispose() {
     if (this.disposed) return;
     this.pause(); this.disposed = true; this.events.abort(); this.view.onFrame = null;
-    this.physics?.dispose(); this.root.removeFromParent(); this.geometry.dispose(); this.material.dispose();
+    this.driving?.reset(); this.physics?.dispose(); this.root.removeFromParent(); this.geometry.dispose(); this.material.dispose();
     this.panel.remove(); window.__ZERANA_PLAYER_DEBUG__ = { disposed: true };
   }
 }

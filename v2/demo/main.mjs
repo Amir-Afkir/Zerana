@@ -32,6 +32,7 @@ import { RoadSession } from './roads/road-session.mjs';
 import { StreamSession } from './streaming/stream-session.mjs';
 import { DistrictScenery } from './streaming/district-scenery.mjs';
 import { STREAM_LIMITS, streamCellKey } from '../src/streaming/selection.ts';
+import { DrivingSession } from './runtime/driving-session.mjs';
 import { PLAYER } from '../src/runtime/metric-player.ts';
 import { PlayerSession } from './runtime/player-session.mjs';
 import { syntheticDistrictStreetStart } from '../src/generation/buildings/synthetic.ts';
@@ -40,7 +41,9 @@ import { canRenderGroundPlants } from './render/ground-plants.mjs';
 import { DistrictAtmosphere } from './render/district-atmosphere.mjs';
 import { RefugeProps } from './render/refuge-props.mjs';
 import { AddressSearch } from './address/search.mjs';
-import { placeArcStreetArrival, spawnOrigins } from './game/spawn.mjs';
+import { spawnOrigins } from './game/spawn.mjs';
+import { placeArcStreetArrival } from './regional/sites/orleans/arrival.mjs';
+import { orleansSiteEnabled } from './regional/sites/orleans/options.mjs';
 import { ShelterLayer } from './game/shelter-layer.mjs';
 import { CYCLE_SECONDS, DAY_SECONDS } from './game/shelter-state.mjs';
 import { BRIDGE_PRESETS, BRIDGE_PRESET_LEVEL, BRIDGE_PRESET_SUBDIVISIONS, bridgeTestPreset, frameBridgePreview } from './bridges/test-preset.mjs';
@@ -433,6 +436,7 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     const nextWorld=createGeoAnchor(markerPosition);
     if(controller.signal.aborted||request!==requestRevision)return;
     details.reset();roadSession?.reset();streamSession?.stop();
+    if(gameMode&&visuals)details.meshQueue.warm();
     replacingWorld=true;playerSession.discardGround();
     landmarks.clear();
     districtScenery?.dispose();districtScenery=null;nextHorizonInstall=0;
@@ -486,6 +490,9 @@ async function build({quickStart=false,hydroFallbackHttp=null,hydroFallbackLimit
     if(gameMode&&playerSession.player){
       playerSession.prepareWalkView();
       atmosphere.update();
+      // Compile the initial terrain while the surrounding cells and their
+      // materials are still in flight.
+      void view.compileCell(next[0].id).catch(()=>{});
     }else if(cameraMode==='map'&&fixture)frameBridgePreview(view,world,fixture);else if(cameraMode==='map')frameMap();else view.overview(site?landmarks.bounds(site,world,flatLandmarkBase):undefined);
     view.render();refreshMetrics();completed=true;
     noteStartup('firstReliefMs');
@@ -657,6 +664,9 @@ try{
     },
   });
   details=new DistrictDetails(view, streamSession, roadSession.surfaceLayer, gameMode);
+  if (gameMode) playerSession.driving=details.driving=new DrivingSession(playerSession,details);
+  window.__ZERANA_FACADE_DEBUG__=id=>details.facadeDiagnostics(id);
+  window.__ZERANA_ROOF_DEBUG__=id=>details.roofDiagnostics(id);
   if(gameMode)streamSession.visualReadiness=gameCellReadiness;
   const terrainFrame=view.onBeforeFrame;
   const nearbyPlace=$('nearby-place');
@@ -770,9 +780,9 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   if(!Number.isFinite(longitude)||Math.abs(longitude)>180||!Number.isFinite(latitude)||Math.abs(latitude)>85.0511287798066){
     throw new Error('Les coordonnées de départ sont invalides.');
   }
-  const streetArrival=source==='mapbox'&&!interior ? placeArcStreetArrival(longitude,latitude) : undefined;
+  const streetArrival=orleansSiteEnabled&&source==='mapbox'&&!interior ? placeArcStreetArrival(longitude,latitude) : undefined;
   const savedHere=continuing&&gameWorldReady&&view.suspended ? gameCheckpoint() : null;
-  const canReuse=!!savedHere&&savedHere.source===source&&savedHere.interior===interior&&
+  const canReuse=!!savedHere&&!playerSession.driving?.active&&savedHere.source===source&&savedHere.interior===interior&&
     shelterLayer?.mission.state.seed===shelter?.seed&&
     savedHere.interiorHeight===interiorHeight&&
     savedHere.altitudeMeters===altitudeMeters&&
@@ -796,7 +806,8 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   details.buildings.shelterEnabled=Boolean(shelterLayer);
   window.__ZERANA_GAME_VIEW_DEBUG__ = null;
   setGameControls(false);
-  if(details.buildings.useModules)details.buildings.loadFacadeAtlas();
+  details.buildings.prepareMaterials();
+  void details.doors?.visuals.prepare().catch(()=>{});
   void details.greenery.loadFurniture();
   view.deferRender=true;
   view.suspended=false;
@@ -1036,6 +1047,15 @@ export function toggleGameDoor(){
   return details.doors?.toggle(details.records,playerSession.lastPose,world) ?? null;
 }
 
+export function gameVehicleStatus(){
+  return gameControls&&playerSession?.active&&!busy ? playerSession.driving?.status() : undefined;
+}
+
+export function interactGameVehicle(){
+  if(!gameControls||!playerSession?.active||busy||document.hidden)return null;
+  return playerSession.driving?.interact()??null;
+}
+
 export function gameDoorSnapshot(){
   return details.doors ? [...details.doors.open] : [];
 }
@@ -1053,7 +1073,7 @@ export function setGameControls(active){
 }
 
 export function gameCheckpoint(){
-  const state=playerSession?.player?.state;
+  const state=playerSession?.driving?.active?.checkpoint??playerSession?.player?.state;
   if(!state?.grounded)return null;
   const position=ecefToGeodetic(state.ecefPosition);
   const interior=details.doors?.interiorAt(state.ecefPosition,details.records);

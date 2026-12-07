@@ -1,7 +1,9 @@
 import { regionalMercator } from './contract.mjs';
 import { normalizeBuildingProperties } from '../buildings/properties.mjs';
 import { fetchSurveyAsset } from './survey-download.mjs';
-import { loadStationSurvey, stationSurveyBounds } from './station-survey.mjs';
+import { loadStationSurvey, stationSurveyBounds } from './sites/orleans/station-survey.mjs';
+import { orleansSiteEnabled } from './sites/orleans/options.mjs';
+import { canFitRoofPlanes } from '../../src/generation/buildings/roof.ts';
 
 export const ROOF_SURVEY_CREDIT='<a href="https://geoservices.ign.fr/lidarhd">© IGN · LiDAR HD et BD TOPO</a>';
 const semoyBounds=surveyBounds([1.943,47.937],[1.959,47.928]);
@@ -9,11 +11,11 @@ const loireBounds=surveyBounds([1.8915,47.9019],[1.9288,47.8918]);
 const combleuxBounds=surveyBounds([1.98301,47.90439],[1.99376,47.89716]);
 const [stationWest,stationSouth,stationEast,stationNorth]=stationSurveyBounds;
 const surveys=[
-  {bounds:semoyBounds,revision:'ign-semoy-roofs-v2',asset:new URL('./catalog/semoy-roofs.json',import.meta.url)},
+  {bounds:semoyBounds,revision:'ign-semoy-roofs-v3',asset:new URL('./catalog/semoy-roofs.json',import.meta.url)},
   {bounds:loireBounds,revision:'ign-orleans-loire-roofs-v1',asset:new URL('./catalog/loire-roofs.json',import.meta.url)},
   {bounds:combleuxBounds,revision:'ign-combleux-roofs-v2',asset:new URL('./catalog/combleux-roofs.json',import.meta.url)},
-  {bounds:surveyBounds([stationWest,stationNorth],[stationEast,stationSouth]),revision:'ign-osm-orleans-station-v3',
-    station:true},
+  ...(orleansSiteEnabled ? [{bounds:surveyBounds([stationWest,stationNorth],[stationEast,stationSouth]),
+    revision:'ign-osm-orleans-station-v3',station:true}] : []),
 ];
 const loads=new Map();
 
@@ -153,7 +155,7 @@ export function applyRoofSurvey(tile,observations,revision) {
   const buildings=tile.buildings.map(building=>{
     const roof=roofs.get(building), observation=roof??shells.get(building);
     let grid;
-    if(!roof&&!building.roofHint&&building.minHeightMeters===undefined&&compound.length){
+    if(!roof&&canFitRoofPlanes(building)&&compound.length){
       const rings=[building.outer,...building.holes], bounds=box(rings[0]);
       let first=.83, second=0;
       for(const row of compound){

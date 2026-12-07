@@ -41,6 +41,8 @@ function startGame() {
   const bagToggle = $('game-bag-toggle');
   const strikeButton = $('game-strike');
   const doorButton = $('game-door');
+  const speedometer = $('game-driving-speed');
+  const brakeButton = $('game-touch-jump');
   const combatStatus = $('game-combat-status');
   const shelterCard = $('game-shelter');
   const inventory = new InventoryView({
@@ -78,11 +80,10 @@ function startGame() {
   const nameIndex = INTRO.findIndex(beat => beat.action === 'name');
   const addressIndex = INTRO.findIndex(beat => beat.action === 'address');
   const token = String(import.meta.env.VITE_MAPBOX_API_KEY || '').trim();
-  const offline = { source: 'district', longitude: 1.949214, latitude: 47.932406 };
   let state, scene, track, timer, deadline, worldModule, runtime, preparation, nextAction, modalAction, modalOtherAction;
   let ambienceScene, handoffTimer, wheelInput, combatTimer;
   let doorAction, shelterAction, shelterActionAfterDoor, previousPhase, completedFirstNight;
-  let skipIntro = false;
+  let skipIntro = false, quickDemo = false;
   let remaining = null;
   let beat = 0, attempt = 0, name = '', homeQuery = '', destination, candidate, record;
   const activeBeat = () => (state === 'arrival' ? ARRIVAL : INTRO)[beat];
@@ -92,7 +93,13 @@ function startGame() {
     status: $('game-address-status'), results: $('game-address-results'),
     getToken: () => token, autoSuggest: isPublicMapboxToken(token),
     onSelect: (result, query) => {
-      candidate = { query, point: { ...result, ...result.arrival, source: 'mapbox' } };
+      const point = { ...result, ...result.arrival, source: 'mapbox' };
+      if (state === 'demo-address') {
+        performance.mark('zerana-demo-requested');
+        setDestination(point, query);
+        return;
+      }
+      candidate = { query, point };
       $('game-confirm-address').hidden = false;
       $('game-confirm-address').focus();
     },
@@ -132,13 +139,14 @@ function startGame() {
     track = nextTrack ?? (state === 'playing' ? 'outdoors' : null);
     game.dataset.state = state;
     menu.hidden = state !== 'menu';
-    dialogue.hidden = !['intro', 'arrival', 'loading', 'error'].includes(state);
+    dialogue.hidden = !['demo-address', 'intro', 'arrival', 'loading', 'error'].includes(state);
     hud.hidden = state !== 'playing';
     $('game-loading-progress').hidden = state !== 'loading';
     clearTimeout(handoffTimer);
     handoffFrame.hidden = true;
     delete handoffFrame.dataset.transition;
     $('game-intro-skip').hidden = true;
+    $('game-intro-start').hidden = nextState !== 'demo-address';
     layout.inert = state !== 'playing';
     $('game-name-form').hidden = true;
     $('game-address-step').hidden = true;
@@ -151,6 +159,7 @@ function startGame() {
 
   function showMenu() {
     ++attempt;
+    quickDemo = false;
     preparation = undefined;
     runtime?.cancelGameLoad();
     runtime?.setGameControls(false);
@@ -161,7 +170,7 @@ function startGame() {
     show('menu');
     const continueButton = $('game-continue');
     const canContinue = Boolean(loadSave());
-    continueButton.disabled = continueButton.hidden = !canContinue;
+    continueButton.disabled = !canContinue;
     (canContinue ? continueButton : $('game-new')).focus();
   }
 
@@ -199,7 +208,7 @@ function startGame() {
     if (item.action === 'address') {
       $('game-address-step').hidden = false;
       $('game-confirm-address').hidden = !candidate;
-      if (!isPublicMapboxToken(token)) search.message('Recherche d’adresse indisponible. Jouez à Semoy hors ligne.');
+      if (!isPublicMapboxToken(token)) search.message('La recherche d’adresse est indisponible pour le moment.', true);
       addressInput.focus();
       return;
     }
@@ -237,7 +246,7 @@ function startGame() {
     modal.close();
     if ($('game-sound').checked) ambience.unlock();
     runtime?.suspendGameWorld();
-    skipIntro = false;
+    skipIntro = quickDemo = false;
     name = homeQuery = '';
     destination = candidate = record = undefined;
     beat = 0;
@@ -245,6 +254,25 @@ function startGame() {
     $('game-name-error').hidden = true;
     search.clear({ resetInput: true });
     renderBeat('intro');
+  }
+
+  function startDemo() {
+    modal.close();
+    if ($('game-sound').checked) ambience.unlock();
+    skipIntro = quickDemo = true;
+    name = 'Camille';
+    homeQuery = '';
+    destination = candidate = record = undefined;
+    search.clear({ resetInput: true });
+    chooseDemoAddress();
+  }
+
+  function chooseDemoAddress() {
+    show('demo-address');
+    setLine('', 'Choisis où commencer la démo.');
+    $('game-address-step').hidden = false;
+    $('game-confirm-address').hidden = true;
+    addressInput.focus();
   }
 
   function observePreparation(revision, promise) {
@@ -278,14 +306,15 @@ function startGame() {
   async function loadWorld(point, continuing, retryView = false) {
     const pending = preparation ?? (retryView ? observePreparation(attempt, runtime.waitForGameView()) : prepareWorld(point, continuing));
     preparation = undefined;
-    show('loading', continuing ? undefined : ARRIVAL[0].scene, continuing ? null : 'arrival');
-    setLine('', 'Chargement des environs…');
+    const showArrival = !continuing && !quickDemo;
+    show('loading', showArrival ? ARRIVAL[0].scene : undefined, showArrival ? 'arrival' : null);
+    setLine('', quickDemo ? 'Ouverture de la démo…' : 'Chargement des environs…');
     $('game-back').textContent = 'Annuler';
     let { view, error } = await pending.outcome;
     if (pending.revision !== attempt) return;
     if (!error && !view?.ready) error = new Error('Le quartier n’est pas encore prêt. Réessayez.');
     if (error) {
-      show('error', continuing ? undefined : ARRIVAL[0].scene);
+      show('error', showArrival ? ARRIVAL[0].scene : undefined);
       setLine('', runtime ? error.message : 'Le moteur de jeu n’a pas pu être chargé.');
       nextButton('Réessayer', () => void loadWorld(point, continuing, view?.canRetryView));
       if (!continuing) $('game-back').textContent = 'Modifier le lieu';
@@ -347,6 +376,10 @@ function startGame() {
     }
     runtime.setGameBindings(bindings);
     runtime.setGameControls(true);
+    if (quickDemo) {
+      performance.mark('zerana-demo-playable');
+      quickDemo = false;
+    }
     updateMinimap();
     save();
   }
@@ -390,9 +423,21 @@ function startGame() {
 
   function refreshInteraction() {
     const doorLabel=doorAction ? doorAction==='open' ? 'Ouvrir la porte' : 'Fermer la porte' : '';
-    const label=shelterActionAfterDoor && doorLabel ? doorLabel : shelterAction || doorLabel;
+    const vehicle=runtime?.gameVehicleStatus();
+    const walkingLabel=shelterActionAfterDoor && doorLabel ? doorLabel : shelterAction || doorLabel;
+    const label=vehicle?.driving ? 'Sortir de la voiture' : walkingLabel || (vehicle?.nearby ? 'Monter en voiture' : '');
     doorButton.hidden=!label || state!=='playing';
     if (label && $('game-door-label').textContent!==label) $('game-door-label').textContent=label;
+    const driving=state==='playing'&&Boolean(vehicle?.driving);
+    if (speedometer.hidden===driving) {
+      speedometer.hidden=!driving;
+      brakeButton?.setAttribute('aria-label',driving ? 'Freiner' : 'Sauter');
+      if (brakeButton) brakeButton.textContent=driving ? 'Frein' : '↑';
+    }
+    if (driving) {
+      const speed=`${vehicle.speedKmh} km/h`;
+      if (speedometer.textContent!==speed) speedometer.textContent=speed;
+    }
   }
 
   function showShelter(status) {
@@ -431,6 +476,13 @@ function startGame() {
 
   function interactDoor() {
     if (state !== 'playing' || bag.open || wheelInput) return;
+    if (runtime.gameVehicleStatus()?.driving) {
+      const vehicle=runtime.interactGameVehicle();
+      if (vehicle?.message) combatMessage(vehicle.message);
+      if (vehicle?.action==='exited') save();
+      refreshInteraction();
+      return;
+    }
     const interaction = runtime.interactShelter();
     const door = interaction ? null : runtime.toggleGameDoor();
     const result = interaction ?? (!door ? runtime.interactShelter(true) : null);
@@ -451,11 +503,21 @@ function startGame() {
     else if (door) {
       if ($('game-sound').checked) ambience.cue('door');
       save();
+    } else {
+      const vehicle=runtime.interactGameVehicle();
+      if (vehicle?.action==='entered') {
+        combatMessage('Accélère et tourne avec les commandes de déplacement. Freine avec la commande de saut.');
+        save();
+        refreshInteraction();
+      }
     }
   }
 
   function updateMinimap() {
-    if (state === 'playing' && !document.hidden) minimap.draw(runtime.gameMapView());
+    if (state === 'playing' && !document.hidden) {
+      minimap.draw(runtime.gameMapView());
+      refreshInteraction();
+    }
   }
 
   function equipItem(id) {
@@ -580,7 +642,7 @@ function startGame() {
   }
 
   function setDestination(point, query) {
-    if (state !== 'intro' || activeBeat()?.action !== 'address') return;
+    if (state !== 'demo-address' && (state !== 'intro' || activeBeat()?.action !== 'address')) return;
     destination = point;
     homeQuery = query;
     preparation = prepareWorld(point);
@@ -590,11 +652,48 @@ function startGame() {
 
   $('game-new').addEventListener('click', () => {
     if (loadSave()) showModal('Nouvelle partie', {
-      description: 'La partie actuelle sera remplacée lorsque la nouvelle partie commencera.',
-      primary: 'Nouvelle partie', action: begin, secondary: 'Annuler', other: () => modal.close(),
+      description: 'La sauvegarde actuelle sera remplacée au début de la nouvelle partie.',
+      primary: 'Choisir une adresse', action: startDemo, secondary: 'Annuler', other: () => modal.close(),
     });
-    else begin();
+    else startDemo();
   });
+  $('game-intro-start').addEventListener('click', begin);
+
+  const shop = $('game-shop-dialog');
+  const shopButton = $('game-shop');
+  let shopOpening = 0;
+
+  async function openShop({ activation = false, returnUrl } = {}) {
+    const opening = ++shopOpening;
+    $('game-shop-title').textContent = activation ? 'Activer le jeu complet' : 'Jeu complet';
+    $('game-shop-offer').hidden = activation;
+    if (!shop.open) shop.showModal();
+    const feedback = $('game-shop-feedback');
+    feedback.textContent = 'Chargement…';
+    $('game-shop-actions').replaceChildren();
+    try {
+      const { showShop } = await import('./commerce.mjs');
+      if (shop.open && opening === shopOpening) {
+        await showShop(shop, {
+          activation, returnUrl,
+          isCurrent: () => opening === shopOpening && shop.open,
+        });
+      }
+    } catch {
+      if (shop.open && opening === shopOpening) feedback.textContent = 'La boutique est momentanément indisponible.';
+    }
+  }
+  function openShopFromLink() {
+    if (state !== 'menu' || !/^#(?:connexion|licence|paiement)=/.test(location.hash)) return;
+    const returnUrl = location.hash;
+    const linkParams = new URLSearchParams(returnUrl.slice(1));
+    const activation = linkParams.has('licence') || linkParams.get('paiement') === 'acces'
+      || linkParams.get('parcours') === 'activation';
+    history.replaceState(history.state, '', location.pathname + location.search);
+    void openShop({ activation, returnUrl });
+  }
+  shopButton.addEventListener('click', () => void openShop());
+  window.addEventListener('hashchange', openShopFromLink);
   $('game-continue').addEventListener('click', () => {
     record = loadSave();
     if (record) {
@@ -641,9 +740,12 @@ function startGame() {
       runtime?.suspendGameWorld();
       layout.hidden = true;
       destination = undefined;
-      skipIntro = false;
-      beat = addressIndex;
-      renderBeat('intro');
+      if (quickDemo) chooseDemoAddress();
+      else {
+        skipIntro = false;
+        beat = addressIndex;
+        renderBeat('intro');
+      }
     } else showMenu();
   });
   nameInput.maxLength = MAX_PLAYER_NAME_LENGTH;
@@ -663,7 +765,6 @@ function startGame() {
     if (!candidate || state !== 'intro' || activeBeat().action !== 'address') return;
     setDestination(candidate.point, candidate.query);
   });
-  $('game-offline').addEventListener('click', () => setDestination(offline, 'Semoy'));
   $('game-pause').addEventListener('click', pause);
   strikeButton.addEventListener('click', strike);
   doorButton.addEventListener('click', interactDoor);
@@ -799,4 +900,5 @@ function startGame() {
   }
   game.hidden = false;
   showMenu();
+  openShopFromLink();
 }

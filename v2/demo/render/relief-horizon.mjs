@@ -11,6 +11,7 @@ import { bankWeathering } from './bank-weathering.mjs';
 import { CANOPY_CARD_BYTES,CANOPY_INSTANCE_BYTES,distantCanopyMesh } from './distant-canopy.mjs';
 import { CANOPY_STRIDE } from '../hydro/canopy-preview.mjs';
 import { BAY_SCALE, GROUND_SCALE, ROW_ORIGIN, ROW_SCALE, STYLE_SCALE } from '../buildings/scenery-grid.mjs';
+import { windowRevealFunctions } from './window-reveal.mjs';
 
 const MAX_MASK_SIDE = 256;
 const MAX_DETAILED_CELLS = 25;
@@ -106,7 +107,7 @@ function addWaterReflection(shader, water, weight) {
 
 function maskMaterial(material, coverage, facades = false, water, quayElevation) {
   material.customProgramCacheKey = () => water ? `scenery-water-cover/${Number(!!water.sky)}` :
-    facades ? 'scenery-window-grid-v3' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
+    facades ? 'scenery-window-grid-v4' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
     shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
@@ -119,7 +120,7 @@ function maskMaterial(material, coverage, facades = false, water, quayElevation)
         .replace('#include <begin_vertex>',`#include <begin_vertex>
           vSceneryFacade=vec4(mod(sceneryFacade.x,${BAY_SCALE}.),(sceneryFacade.y-${ROW_ORIGIN}.)/${ROW_SCALE}.,
             sceneryFacade.z,floor(sceneryFacade.x/${BAY_SCALE}.));`);
-      shader.fragmentShader='varying vec4 vSceneryFacade;\n'+shader.fragmentShader
+      shader.fragmentShader='varying vec4 vSceneryFacade;\n'+windowRevealFunctions+shader.fragmentShader
         .replace('#include <color_fragment>',`#include <color_fragment>
           vec2 grid=vSceneryFacade.xy;
           float style=floor((vSceneryFacade.z+.5)/${STYLE_SCALE}.);
@@ -133,16 +134,27 @@ function maskMaterial(material, coverage, facades = false, water, quayElevation)
           bool shopWindow=style>3.5&&grid.y<1.;
           vec2 halfSize=style<1.5?vec2(.16,.211):traditional?vec2(.14,.245):vec2(.23,.18);
           if(shopWindow)halfSize=vec2(.36,.26);
-          vec2 opening=abs(bay-vec2(.5,shopWindow ? .42 : .51));
           vec2 footprint=fwidth(grid);
           vec2 aa=clamp(footprint,vec2(.007),vec2(.12));
-          vec2 frame=1.-smoothstep(halfSize+vec2(.037,.045),halfSize+vec2(.037,.045)+aa,opening);
-          vec2 glass=1.-smoothstep(halfSize,halfSize+aa,opening);
           float facing=step(.5,style)*step(0.,grid.y)*(1.-smoothstep(.24,.62,max(footprint.x,footprint.y)));
-          if(style>1.5)facing*=.80;
-          vec3 glazing=mix(vec3(.051,.061,.067),vec3(.079,.103,.119),bay.y);
-          diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*1.17,frame.x*frame.y*facing);
-          diffuseColor.rgb=mix(diffuseColor.rgb,glazing,glass.x*glass.y*facing*.87);
+          if(facing>.001){
+            vec2 mouth=bay-vec2(.5,shopWindow ? .42 : .51);
+            float opening=windowOpeningMask(mouth,halfSize,aa);
+            float surround=windowOpeningMask(mouth,halfSize+vec2(.025,.038),aa);
+            float orientation=gl_FrontFacing ? 1. : -1.;
+            vec3 normalView=normalize(vNormal)*orientation;
+            vec3 eye=normalize(vViewPosition);
+            vec2 rear=mouth+windowRecessOffset(normalView,eye,vec2(-.37*orientation,.32),traditional ? .18 : .13);
+            float sash=windowOpeningMask(rear,halfSize,aa);
+            float glass=windowOpeningMask(rear,halfSize-vec2(.021),aa);
+            float skyward=smoothstep(-.16,.22,dot(reflect(-eye,normalView),viewMatrix[1].xyz));
+            vec3 glazing=mix(vec3(.072,.090,.105),vec3(.23,.30,.34),skyward);
+            vec3 wall=diffuseColor.rgb;
+            vec3 joinery=mix(wall*.69,glazing,glass);
+            vec3 inset=mix(windowJambColor(wall,rear,halfSize),joinery,sash);
+            diffuseColor.rgb=mix(wall,wall*1.12,surround*facing);
+            diffuseColor.rgb=mix(diffuseColor.rgb,inset,opening*facing);
+          }
         `);
     }
     if(quayElevation!==undefined){

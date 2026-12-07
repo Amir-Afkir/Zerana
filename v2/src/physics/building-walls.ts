@@ -1,6 +1,6 @@
 import { BUILDING_LIMITS, BUILDING_VERSION, buildingFoundationBottom } from '../generation/buildings/model.js';
 import type { BuildingPacket, BuildingVertex, GeneratedBuilding } from '../generation/buildings/model.js';
-import { upperEdgeRange, wallStationPoint } from '../generation/buildings/storey-step.js';
+import { splitStoreyStep, upperEdgeRange } from '../generation/buildings/storey-step.js';
 import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
 import type { Vec3 } from '../geo/linear.js';
 import { TriangleIndex } from './geometry.js';
@@ -86,7 +86,8 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
           4*BUILDING_LIMITS.maxEntryRisers + BUILDING_LIMITS.maxStairCollisionTrianglesPerCell) ||
         entry.solids.some(point => !point.every(Number.isFinite)))) throw new Error('INVALID_BUILDING_ENTRY');
     openings.sort((a,b)=>a.edge-b.edge||a.left-b.left);
-    if(openings.some((entry,i)=>i>0&&openings[i-1]!.edge===entry.edge&&openings[i-1]!.right>entry.left))
+    if(openings.some((entry,i)=>openings.slice(0,i).some(other=>other.edge===entry.edge&&
+      other.right>entry.left&&other.floor<entry.top&&entry.floor<other.top)))
       throw new Error('INVALID_BUILDING_ENTRY');
     // An enterable building retains an exit even when a saved player is inside.
     if (!openings.length && ((avoidFoot && wouldEncloseCapsule(building, avoidFoot)) ||
@@ -117,23 +118,30 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
         positions.push(x1,Math.min(lowA,high),z1, x1,high,z1, x2,Math.min(lowB,high),z2, x2,high,z2);
         indices.push(offset,offset+2,offset+1,offset+1,offset+2,offset+3);
       };
-      let end=0;
-      if(ringIndex===0)for(const entry of openings)if(entry.edge===i){
-        const {left,right,floor,top:lintel}=entry;
-        panel(end,left,bottom(end),bottom(left),lowerTop);
-        panel(left,right,bottom(left),bottom(right),floor);
-        panel(left,right,lintel,lintel,lowerTop);
-        end=right;
+      const entriesOnEdge=ringIndex===0 ? openings.filter(entry=>entry.edge===i) : [];
+      const stations=[...new Set([0,...entriesOnEdge.flatMap(({left,right})=>[left,right]),1])].sort((a,b)=>a-b);
+      for(let index=0;index<stations.length-1;index++){
+        const from=stations[index]!,to=stations[index+1]!;
+        let lowA=bottom(from),lowB=bottom(to);
+        const cutouts=entriesOnEdge.filter(entry=>entry.left<=from&&entry.right>=to).sort((a,b)=>a.floor-b.floor);
+        for(const cutout of cutouts){
+          panel(from,to,lowA,lowB,cutout.floor);
+          lowA=lowB=cutout.top;
+        }
+        panel(from,to,lowA,lowB,lowerTop);
       }
-      panel(end,1,bottom(end),bottomB,lowerTop);
       const upper=step&&ringIndex===0?upperEdgeRange(step,i,ring.length):null;
       if(upper)panel(upper[0],upper[1],lowerTop,lowerTop,top);
     }
     if(step){
-      const [a,,b]=wallStationPoint(building.outer,step.start),[c,,d]=wallStationPoint(building.outer,step.end);
-      const offset=positions.length/3;
-      positions.push(a,lowerTop,b,a,top,b,c,lowerTop,d,c,top,d);
-      indices.push(offset,offset+2,offset+1,offset+1,offset+2,offset+3);
+      const {upper:{ring,edges}}=splitStoreyStep(building.outer,step);
+      for(const [i,edge] of edges.entries()){
+        if(edge!==-1)continue;
+        const [a,,b]=ring[i]!,[c,,d]=ring[(i+1)%ring.length]!;
+        const offset=positions.length/3;
+        positions.push(a,lowerTop,b,a,top,b,c,lowerTop,d,c,top,d);
+        indices.push(offset,offset+2,offset+1,offset+1,offset+2,offset+3);
+      }
     }
     for (const entry of openings) for(const point of entry.solids) {
       indices.push(positions.length/3);

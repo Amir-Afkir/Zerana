@@ -94,8 +94,18 @@ export class DoorLayer {
     const {meshes,visuals}=this.visuals.stage(plans);
     const handle = { cell, doors:[], meshes, floors:indexFor(plans.flatMap(plan => plan.surfaces)), physics };
     const rooms = new Map(plans.filter(plan=>plan.room).map(plan=>[plan.building,plan]));
+    const savedAliases=new Map();
     handle.doors = plans.map((plan,index) => {
-      const target = this.open.has(plan.id);
+      let target = this.open.has(plan.id);
+      if(plan.building.savedDoorAliases?.length){
+        const base=doorKey(plan.building), suffix=plan.id.slice(base.length);
+        for(const alias of plan.building.savedDoorAliases){
+          const key=alias+suffix;
+          if(!this.open.has(key))continue;
+          savedAliases.set(key,plan.id);
+          target=true;
+        }
+      }
       return {plan,room:rooms.get(plan.building),visual:visuals[index],target,progress:Number(target),handle};
     });
     for (const door of handle.doors) this.render(door);
@@ -103,6 +113,7 @@ export class DoorLayer {
       for (const mesh of handle.meshes) mesh.dispose();
       return null;
     }
+    for(const [alias,id] of savedAliases){this.open.delete(alias);this.open.add(id);}
     cell.root.add(...handle.meshes);
     if(cell.root.visible)this.visuals.invalidateShadows();
     return handle;

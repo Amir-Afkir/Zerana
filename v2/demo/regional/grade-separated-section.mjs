@@ -66,13 +66,17 @@ export function gradeSeparatedLane(segments,{width,clearance,slab,maxGrade,spaci
       previous=along;
     }
   }
-  for(let i=1;i<stations.length;i++)lowerStation(stations[i],stations[i-1],maxGrade);
-  for(let i=stations.length-2;i>=0;i--)lowerStation(stations[i],stations[i+1],maxGrade);
+  limitGrade(stations,maxGrade);
   return stations;
 }
 
 function lowerStation(target,neighbor,grade){
   target.height=Math.min(target.height,neighbor.height+grade*Math.abs(target.distanceMeters-neighbor.distanceMeters));
+}
+
+function limitGrade(stations,grade){
+  for(let i=1;i<stations.length;i++)lowerStation(stations[i],stations[i-1],grade);
+  for(let i=stations.length-2;i>=0;i--)lowerStation(stations[i],stations[i+1],grade);
 }
 
 function sectionLanes(axis,lanes){
@@ -97,24 +101,55 @@ function sectionLanes(axis,lanes){
   return {first,last,at,knots};
 }
 
+/** Where two carriageways converge, bring the upper edge to the lower grade before
+ * the pavements overlap at walking distance from the center of the lower lane. */
+export function alignMergedGrades(axis,lanes,maxGrade){
+  const {first,last,at}=sectionLanes(axis,lanes);
+  const overlapAtMerge=1.55,stepAtMerge=.055;
+  for(const {stations} of lanes){
+    for(const station of stations){
+      const along=axis.along(station.at);
+      if(along<first||along>last)continue;
+      const [a,b]=at(along);
+      const lower=Math.min(a.height,b.height),difference=Math.abs(a.height-b.height);
+      const clearance=Math.abs(a.across-b.across)-a.half-b.half;
+      const separation=clamp(1+clearance/overlapAtMerge);
+      const allowance=stepAtMerge+Math.max(0,difference-stepAtMerge)*separation;
+      station.height=Math.min(station.height,lower+allowance);
+    }
+    limitGrade(stations,maxGrade);
+  }
+}
+
 /** Pave the strips between adjacent surveyed carriageways in the same cut. */
-export function gradeSeparatedDivider(axis,lanes,width){
-  const {first,last,at,knots}=sectionLanes(axis,lanes);
+export function gradeSeparatedDivider(axis,lanes,width,{from=-Infinity,to=Infinity,overlap=.10}={}){
+  const {first:laneStart,last:laneEnd,at,knots}=sectionLanes(axis,lanes);
+  const first=Math.max(from,laneStart),last=Math.min(to,laneEnd);
   if(first>=last)return [];
   const distances=unique([first,last,...knots.filter(d=>d>first&&d<last)]);
+  const section=along=>{
+    const [left,right]=at(along).sort((a,b)=>a.across-b.across);
+    const a=left.across+left.half,b=right.across-right.half;
+    const middle=(a+b)/2;
+    const center=axis.at(along/axis.distance);
+    return {along,gap:b-a,edges:[offset(center,axis.normal,Math.min(a,middle)),offset(center,axis.normal,Math.max(b,middle))],
+      outline:[offset(center,axis.normal,Math.min(a,b)-.12),offset(center,axis.normal,Math.max(a,b)+.12)],
+      heights:[left.height,right.height]};
+  };
+  const sections=distances.map(section);
   const rows=[];
-  for(let i=1;i<distances.length;i++){
-    const edges=distances.slice(i-1,i+1).map(along=>{
-      const [left,right]=at(along).sort((a,b)=>a.across-b.across);
-      return {along,a:left.across+left.half,b:right.across-right.half};
-    });
-    const [a,b]=edges;
-    if(Math.min(a.b-a.a,b.b-b.a)<-.10||Math.max(a.b-a.a,b.b-b.a)>width)continue;
-    const ends=edges.map(({along,a,b})=>{
-      const center=axis.at(along/axis.distance);
-      return [offset(center,axis.normal,a-.08),offset(center,axis.normal,b+.08)];
-    });
-    rows.push([ends[0][0],ends[1][0],ends[1][1],ends[0][1]]);
+  for(let i=1;i<sections.length;i++){
+    let a=sections[i-1],b=sections[i];
+    const min=-overlap;
+    if(Math.min(a.gap,b.gap)>width||Math.max(a.gap,b.gap)<min)continue;
+    const clampGap=(outside,inside)=>{
+      const gap=Math.max(min,Math.min(width,outside.gap));
+      if(outside.gap===gap)return outside;
+      return section(interpolate(outside.along,inside.along,(gap-outside.gap)/(inside.gap-outside.gap)));
+    };
+    a=clampGap(a,b);b=clampGap(b,a);
+    if(b.along-a.along<1e-5)continue;
+    rows.push({a,b,outline:[a.outline[0],b.outline[0],b.outline[1],a.outline[1]]});
   }
   return rows;
 }

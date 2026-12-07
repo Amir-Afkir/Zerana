@@ -98,6 +98,16 @@ def roof_fit(polygon, terrain, coords, heights, to_lon_lat, asymmetric_gables=Fa
     error, kind, eave, rise, downhill, section = min(candidates, key=lambda fit: fit[0])
     if error > .52 or error > flat_error * .76 or error > rise * .29:
         return None
+    axis = int(np.argmax(np.abs(axes @ downhill)))
+    # A steep single plane can be an oversampled side of a gable. Revisit
+    # accepted sheds if the observations support both sides of the ridge.
+    if not asymmetric_gables and kind == 'shed' and rise / lengths[axis] >= .27:
+        sections = (fit for across, width, perpendicular in zip(positions.T, lengths, axes)
+                    for fit in gable_sections(across,heights,width,datum,perpendicular)
+                    if fit[0] < min(error,fit[3]*.29))
+        best = min(sections,key=lambda fit:fit[0],default=None)
+        if best is not None:
+            error, kind, eave, rise, downhill, section = best
     x, y = polygon.centroid.coords[0]
     lon, lat = to_lon_lat(x,y)
     end_lon, end_lat = to_lon_lat(x+100*downhill[0], y+100*downhill[1])

@@ -5,6 +5,10 @@ import { LAND_SURFACE_IDS } from '../generation/environment/land-cover.js';
 import type { LandCoverTexture } from '../generation/environment/land-cover.js';
 import type { TerrainCellPacket } from '../generation/terrain/terrain-builder.js';
 import { sampleTerrainGrid } from '../generation/terrain/surface-query.js';
+import { DISTRICT_GRID } from '../generation/buildings/synthetic.js';
+import { metricAt } from '../generation/roads/footprint.js';
+import { DEFAULT_ROAD_WIDTHS } from '../generation/roads/surface-style.js';
+import { ROAD_SIDEWALK_WIDTH_METERS } from '../generation/roads/street-layout.js';
 import { buildingOccupies } from '../generation/dressing/street-greenery.js';
 import { add, cross, dot, rayTriangle, scale, sub, unit } from './geometry.js';
 import type { TriangleIndex } from './geometry.js';
@@ -138,6 +142,55 @@ function vehicleContains(vehicle:ParkedVehicle, point:Vec3, clearance:number):bo
   const height=dot(local,vehicle.up);
   return height>-.75 && height<roof+.12 && Math.abs(dot(local,vehicle.right))<width*.5+clearance &&
     Math.abs(dot(local,vehicle.forward))<length*.5+clearance;
+}
+
+/** A few parallel bays in the procedural district's setback between the sidewalk
+ * and its parcels. The grid supports one stable car identity across terrain cells. */
+export function districtParkedVehicles(terrain:TerrainCellPacket, options:Options = {}):ParkedVehicle[] {
+  const {id}=terrain, {sourceLevel,extent,step,arterialStep}=DISTRICT_GRID;
+  const period=extent*2**sourceLevel, span=period/2**id.level, west=id.x*span, north=id.y*span;
+  const [east,south]=metricAt([(id.x+.5)/2**id.level,(id.y+.5)/2**id.level]);
+  const unitX=east/period, unitY=south/period;
+  const vehicles:ParkedVehicle[]=[];
+  if(step*unitX<46 || step*unitY<46)return vehicles;
+  for(let y=Math.floor(north/step)*step;y<=north+span+step;y+=step){
+    if(y%arterialStep===0)continue;
+    for(let x=Math.floor(west/step)*step;x<west+span;x+=step){
+      const seed=buildingSeed(`district-parking/${x}/${y}`);
+      if((seed>>>25)%3!==0)continue;
+      const side=(seed>>>22)&1 ? 1 : -1;
+      const setback=(DEFAULT_ROAD_WIDTHS.STREET??5.5)/2+ROAD_SIDEWALK_WIDTH_METERS+.99;
+      const line=y+side*setback/unitY;
+      if(line<=north||line>=north+span)continue;
+      const body=(seed>>>9)%4===0 ? 'estate' : 'hatchback';
+      const {width,length,wheelbase}=VEHICLE_BODY[body];
+      const bays=[.175,.32,.49,.665,.83];
+      for(let i=0;i<bays.length;i++){
+        const center=x+step*bays[(i+(seed>>>5))%bays.length]!;
+        const at=(dx:number,dy:number):Coord=>[(center+dx/unitX-west)/span,1-(line+dy/unitY-north)/span];
+        const box=[-length/2,length/2].flatMap(a=>[-width/2,width/2].map(b=>at(a,b)));
+        if(!box.every(([u,v])=>u>0&&v>0&&u<1&&v<1))continue;
+        const wheels=[-1,1].flatMap(axle=>[-1,1].map(track=>surfacePoint(terrain,
+          at(axle*side*wheelbase/2,track*width*.39),options.ground)));
+        if(!wheels.every((point):point is Vec3=>point!==undefined))continue;
+        const frame=groundFrame(wheels,body);
+        if(!frame)continue;
+        const car:ParkedVehicle={...frame,seed,body};
+        const samples=[car.position,...box.map(p=>surfacePoint(terrain,p,options.ground)).filter((p):p is Vec3=>Boolean(p))];
+        if(options.buildings?.some(b=>samples.some(p=>buildingOccupies(p,.32,b))) ||
+          options.obstacles?.some(p=>vehicleContains(car,p,.4)))continue;
+        if(options.entrances?.some(({hinge,dx,dz,width})=>samples.some(p=>{
+          const x=p[0]-hinge[0],z=p[2]-hinge[2];
+          const ahead=x*dz-z*dx, across=x*dx+z*dz;
+          return ahead>-.3&&ahead<4&&across>-.45&&across<width+.45;
+        })))continue;
+        vehicles.push(car);
+        if(vehicles.length>=PARKED_VEHICLES.maxPerCell)return vehicles;
+        break;
+      }
+    }
+  }
+  return vehicles;
 }
 
 export function vehicleArrival(vehicles:readonly ParkedVehicle[], foot:Vec3):Vec3[] | undefined {

@@ -8,6 +8,14 @@ export class StreamWorkerPool {
   }
   get available(){return this.disposed?0:this.slots.filter(s=>!s.task).length;}
   get sceneryPending(){return this.slots.some(({preview})=>preview&&!preview.signal.aborted);}
+  warm(){
+    if(this.disposed)return;
+    for(const slot of this.slots)if(!slot.worker){
+      slot.worker=this.factory();
+      this.created++;
+      slot.worker.onerror=()=>{if(!slot.task)this.kill(slot);};
+    }
+  }
   kill(slot){slot.preview=null;if(slot.worker){slot.worker.terminate();slot.worker=null;this.terminated++;}}
   run(ticket,job,signal,onRelief) {
     const slot=this.slots.find(s=>!s.task);
