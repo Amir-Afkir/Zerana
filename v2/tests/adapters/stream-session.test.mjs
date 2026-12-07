@@ -126,6 +126,30 @@ test('a terminal outer-cell failure keeps the rest of the window playable and ca
   assert.deepEqual(published.colliders, next.activeKeys);
 });
 
+test('a complete starting 3×3 is playable while the outer 5×5 is prepared', () => {
+  const {session,published,loaded,scheduler,ticket}=fixture();
+  session.config.completeVisuals=true;
+  session.shown=session.supported=new Set([next.centerKey]);
+  const delayed=[...inner].find(key=>key!==next.centerKey);
+  session.visualReadiness=key=>key===delayed?'nearby-details':null;
+  tick(session);
+  assert.equal(session.shown.size,1);
+  session.visualReadiness=()=>null;
+  tick(session);
+  assert.deepEqual(published.visible,inner);
+  assert.deepEqual(published.colliders,inner);
+  assert.deepEqual(session.playableWindow(),inner);
+  assert.equal(session.waiting,true);
+  const bundle={packet:{id:missing.id}};
+  assert.equal(scheduler.complete(ticket,bundle,1),true);
+  scheduler.installed(ticket);
+  loaded.set(missing.key,bundle);
+  tick(session);
+  assert.deepEqual(published.visible,next.activeKeys);
+  assert.deepEqual(session.playableWindow(),next.activeKeys);
+  assert.equal(session.waiting,false);
+});
+
 test('a late outer cell keeps the old full window until the next one can swap once', () => {
   const {session, scheduler, loaded, published, ticket} = fixture();
   tick(session);

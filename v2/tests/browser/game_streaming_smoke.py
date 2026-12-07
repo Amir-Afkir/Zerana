@@ -122,6 +122,7 @@ async def verify_crossing(browser, url):
     try:
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await playing(page)
+        assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.preparation.workerAdoptions > 0')
         await page.wait_for_function('''() => {
           const stream=window.__ZERANA_STREAM_DEBUG__, ready=window.__ZERANA_DISTRICT_DEBUG__.prefetchedKeys;
           return stream.prefetchKeys.length===3 && stream.prefetchKeys.every(key=>ready.includes(key));

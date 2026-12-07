@@ -928,7 +928,7 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
     function inspect(){
       playable = !busy && !view.suspended && !!playerSession.player?.state.grounded;
       if(playable){
-        const nextKeys = streamSession.plan?.activeKeys;
+        const nextKeys = streamSession.playableWindow();
         if(keys!==nextKeys){
           keys = nextKeys;
           settledFrames = 0;

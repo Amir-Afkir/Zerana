@@ -46,6 +46,19 @@ test('cardinal and diagonal recenter request 3 and 5 new cells, not a rebuild',(
   assert.equal(cellWindow(id,1,0).filter(c=>!a.has(key(c))).length,3);
   assert.equal(cellWindow(id,1,1).filter(c=>!a.has(key(c))).length,5);
 });
+test('road-speed lookahead adds bounded speculative rows without admitting their collisions',()=>{
+  const center=cellId(19,2**19-1,2**18);
+  const position=geodeticToEcef(scheme.getCenter(center));
+  const speed=velocity(179.999,0,18,0);
+  const short=selectSlidingWindow(position,speed,19,3);
+  const long=selectSlidingWindow(position,speed,19,3,8);
+  assert.deepEqual(long.activeKeys,short.activeKeys);
+  assert.ok([...short.prefetchKeys].every(id=>long.prefetchKeys.has(id)));
+  const extra=long.wanted.filter(cell=>cell.priority===5);
+  assert.equal(extra.length,3);
+  assert.ok(extra.every(cell=>!cell.visible&&!cell.physics&&cell.id.x===2));
+  assert.ok(long.wanted.length<=15);
+});
 test('a 5×5 window centers 25 visible cells and wraps longitude',()=>{
   const level=19, count=2**level, center=cellId(level,0,183215);
   const position=scheme.getCenter(center);

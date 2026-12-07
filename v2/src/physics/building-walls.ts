@@ -22,6 +22,8 @@ export interface BuildingEntry {
   readonly top: number;
   readonly solids: readonly Vec3[];
 }
+type WallPacket = Pick<BuildingPacket,'schema'|'terrainSourceId'|'buildings'>;
+type WallEntries = ReadonlyMap<string, BuildingEntry | readonly BuildingEntry[]>;
 
 function ringContact([x, , z]: Vec3, ring: readonly BuildingVertex[]): { inside: boolean; near: boolean } {
   let inside = false, near = false;
@@ -48,19 +50,38 @@ function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
   return courtyards.some(contact => contact.near) || (outside.inside && !courtyards.some(contact => contact.inside));
 }
 
+export function buildingWallOmissions(buildings: BuildingPacket['buildings'], entries?: WallEntries,
+  avoidFoot?: Vec3, spawnFoot?: Vec3): string[] {
+  if ([avoidFoot,spawnFoot].some(foot=>foot&&!foot.every(Number.isFinite))) throw new Error('INVALID_BUILDING_WALLS');
+  return buildings.filter(building=>{
+    const entry=entries?.get(building.id);
+    if(entry&&('edge' in entry||entry.length))return false;
+    return (avoidFoot&&wouldEncloseCapsule(building,avoidFoot)) || (spawnFoot&&wouldEncloseCapsule(building,spawnFoot));
+  }).map(building=>building.id);
+}
+
 /** A bounded, double-sided outer/courtyard shell. The building render mesh
  * can add visual detail without changing the movement surface. */
-export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: BuildingPacket, avoidFoot?: Vec3,
-  spawnFoot?: Vec3, entries?: ReadonlyMap<string, BuildingEntry | readonly BuildingEntry[]>,
+export function buildBuildingWallIndex(terrain: Pick<TerrainCellPacket,'sourceId'>, packet: WallPacket, avoidFoot?: Vec3,
+  spawnFoot?: Vec3, entries?: WallEntries,
   gardenWalls: readonly Vec3[] = [], soffits?: ReadonlyMap<string, readonly Vec3[]>, streetProps:readonly Vec3[] = []): TriangleIndex | null {
+  const buffers=buildBuildingWallBuffers(terrain,packet,buildingWallOmissions(packet.buildings,entries,avoidFoot,spawnFoot),
+    entries,gardenWalls,soffits,streetProps);
+  return buffers ? new TriangleIndex(buffers.positions,buffers.indices) : null;
+}
+
+export function buildBuildingWallBuffers(terrain: Pick<TerrainCellPacket,'sourceId'>, packet: WallPacket, omit: readonly string[],
+  entries?: WallEntries, gardenWalls: readonly Vec3[] = [], soffits?: ReadonlyMap<string, readonly Vec3[]>,
+  streetProps: readonly Vec3[] = []): {positions:Float32Array; indices:Uint16Array|Uint32Array}|null {
   if (packet.schema!==BUILDING_VERSION || packet.terrainSourceId!==terrain.sourceId ||
-      packet.buildings.length>BUILDING_LIMITS.maxBuildingsPerCell || [avoidFoot,spawnFoot].some(foot => foot && !foot.every(Number.isFinite)) ||
+      packet.buildings.length>BUILDING_LIMITS.maxBuildingsPerCell ||
       gardenWalls.length%3 || gardenWalls.length>3*packet.buildings.length*BUILDING_LIMITS.maxGardenWallTrianglesPerBuilding ||
       gardenWalls.some(point=>point.length!==3||!point.every(Number.isFinite)) ||
       streetProps.length%3 || streetProps.length>3*MAX_STREET_PROP_TRIANGLES ||
       streetProps.some(point=>point.length!==3||!point.every(Number.isFinite)))
     throw new Error('INVALID_BUILDING_WALLS');
   const positions: number[] = [], indices: number[] = [];
+  const omissions=new Set(omit);
   let points = 0;
   for (const building of packet.buildings) {
     const top = Math.fround(building.baseY+building.height);
@@ -90,8 +111,7 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
       other.right>entry.left&&other.floor<entry.top&&entry.floor<other.top)))
       throw new Error('INVALID_BUILDING_ENTRY');
     // An enterable building retains an exit even when a saved player is inside.
-    if (!openings.length && ((avoidFoot && wouldEncloseCapsule(building, avoidFoot)) ||
-        (spawnFoot && wouldEncloseCapsule(building, spawnFoot)))) continue;
+    if (!openings.length && omissions.has(building.id)) continue;
     const soffit=soffits?.get(building.id);
     if (soffit) {
       // Earcut needs at most N + 2H - 2 planar triangles for N vertices and H holes.
@@ -157,5 +177,6 @@ export function buildBuildingWallIndex(terrain: TerrainCellPacket, packet: Build
     positions.push(...point);
   }
   if (!indices.length) return null;
-  return new TriangleIndex(new Float32Array(positions), new Uint16Array(indices));
+  return {positions:new Float32Array(positions),
+    indices:positions.length/3>65536?new Uint32Array(indices):new Uint16Array(indices)};
 }

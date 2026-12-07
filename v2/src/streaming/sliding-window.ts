@@ -1,6 +1,6 @@
 import type { WorldCellId } from '../geo/cell-scheme.js';
 import type { EcefPosition } from '../geo/geodetic.js';
-import { geodeticRadians } from '../geo/geodetic.js';
+import { ecefPosition, geodeticRadians } from '../geo/geodetic.js';
 import { ecefToGeodetic, geodeticToEcef } from '../geo/ecef.js';
 import { MercatorCellScheme, cellId } from '../geo/mercator-cell-scheme.js';
 import type { Vec3 } from '../geo/linear.js';
@@ -33,8 +33,11 @@ export function cellWindow(center: WorldCellId, dx = 0, dy = 0, side: 3 | 5 = 3)
 /** A topological window is NOT a metre radius. Priorities use WGS84 footprint
  * chord distances; direction uses ECEF velocity rotated to local East/South.
  * No player scale, mesh vertices or global coordinates are modified. */
-export function selectSlidingWindow(position: EcefPosition, velocity: Vec3, level: number, side: 3 | 5 = 3): SlidingWindowPlan {
+export function selectSlidingWindow(position: EcefPosition, velocity: Vec3, level: number, side: 3 | 5 = 3,
+  lookaheadSeconds = 0): SlidingWindowPlan {
   if (!Number.isInteger(level) || level < 15 || level > 21) throw new RangeError('INVALID_WINDOW_LEVEL');
+  if (!Number.isFinite(lookaheadSeconds) || lookaheadSeconds<0 || lookaheadSeconds>8)
+    throw new RangeError('INVALID_WINDOW_LOOKAHEAD');
   if (velocity.length !== 3 || !velocity.every(Number.isFinite) || Math.hypot(...velocity) > 100)
     throw new RangeError('INVALID_STREAM_VELOCITY');
   const p = ecefToGeodetic(position), center = scheme.getCellAt(p, level);
@@ -49,13 +52,33 @@ export function selectSlidingWindow(position: EcefPosition, velocity: Vec3, leve
   const dy = moving && Math.abs(south) >= Math.abs(east) * ratio ? Math.sign(south) : 0;
   const active = cellWindow(center,0,0,side), activeKeys = new Set(active.map(streamCellKey));
   const inner = side===5?new Set(cellWindow(center).map(streamCellKey)):activeKeys;
-  const extra = moving ? cellWindow(center,dx,dy,side).filter(id => !activeKeys.has(streamCellKey(id))) : [];
-  const prefetchKeys = new Set(extra.map(streamCellKey)), centerKey = streamCellKey(center);
-  const wanted: CellInterest[] = [...active, ...extra].map(id => {
+  const extra=new Map<string,{id:WorldCellId;priority:number}>();
+  const prefetch=(cells:readonly WorldCellId[],priority:number)=>{
+    for(const id of cells){
+      const key=streamCellKey(id);
+      if(!activeKeys.has(key)&&!extra.has(key))extra.set(key,{id,priority});
+    }
+  };
+  if(moving)prefetch(cellWindow(center,dx,dy,side),4);
+  if(moving&&lookaheadSeconds>0){
+    const n=2**level;
+    for(const fraction of [.33,.67,1]){
+      const seconds=lookaheadSeconds*fraction;
+      const predicted=scheme.getCellAt(ecefToGeodetic(ecefPosition(
+        meters(position.xMeters+velocity[0]*seconds),meters(position.yMeters+velocity[1]*seconds),
+        meters(position.zMeters+velocity[2]*seconds))),level);
+      const deltaX=((predicted.x-center.x+n/2)%n+n)%n-n/2;
+      const x=(center.x+Math.max(-2,Math.min(2,deltaX))+n)%n;
+      const y=center.y+Math.max(-2,Math.min(2,predicted.y-center.y));
+      prefetch(cellWindow(cellId(level,x,y),0,0,side),5);
+    }
+  }
+  const prefetchKeys = new Set(extra.keys()), centerKey = streamCellKey(center);
+  const wanted: CellInterest[] = [...active,...[...extra.values()].map(({id})=>id)].map(id => {
     const key = streamCellKey(id), visible = activeKeys.has(key), volume = cellFootprintVolume(id);
     const distanceMeters = Math.max(0, Math.hypot(base.xMeters - volume.center.xMeters,
       base.yMeters - volume.center.yMeters, base.zMeters - volume.center.zMeters) - volume.radiusMeters);
-    return { id, key, visible, physics: visible, priority: key===centerKey?0:inner.has(key)?1:visible?2:4, distanceMeters };
+    return { id, key, visible, physics: visible, priority: key===centerKey?0:inner.has(key)?1:visible?2:extra.get(key)!.priority, distanceMeters };
   });
   wanted.sort((a, b) => a.priority - b.priority || a.distanceMeters - b.distanceMeters || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return { wanted, activeKeys, prefetchKeys, retained: new Set(wanted.map(i => i.key)), centerKey, candidates: wanted.length };

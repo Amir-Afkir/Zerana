@@ -142,6 +142,23 @@ Le quadrillage UV est synthétique et répété dans chaque cellule. Couleurs de
 NO rouge, NE bleu, SO jaune, SE blanc. La grille métrique est tangente, pas géodésique.
 `flat` signifie altitude ellipsoïdale nulle : la courbure terrestre reste présente.
 
+## Mesurer le streaming en roulant
+
+Construire la démo, puis lancer le parcours du quartier procédural. Il traverse
+plusieurs fenêtres à la vitesse maximale et produit un rapport JSON avec les
+temps d’image, les tuiles installées, les attentes et le coût de publication des détails.
+
+```sh
+npm --prefix v2 run demo:build
+uv run --with playwright python v2/tests/browser/driving_benchmark.py
+```
+
+Le parcours utilise un tampon de 1 200 × 750 pixels. Pour comparer le rendu sur
+le même GPU, utiliser le même navigateur et le même backend via `CHROMIUM_PATH`
+et `ZERANA_TEST_ANGLE`. Sur macOS, `ZERANA_TEST_ANGLE=metal` sollicite le backend
+Metal de Chromium. Le test fonctionne aussi avec SwiftShader pour contrôler le
+parcours et les raccords.
+
 ## Limites
 
 Le monde réel reconstruit génère les ponts routiers, piétons et ferroviaires

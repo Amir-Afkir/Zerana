@@ -1,6 +1,6 @@
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { streamCellKey } from '../../src/streaming/selection.ts';
-import { buildBuildingWallIndex } from '../buildings/wall-collider.mjs';
+import { buildBuildingWallIndex, buildingWallOmissions } from '../../src/physics/building-walls.ts';
 import { BuildingView } from './building-view.mjs';
 import { BuildingMeshQueue } from './building-mesh-queue.mjs';
 import { StreetGreeneryView } from './street-greenery.mjs';
@@ -13,6 +13,7 @@ import { BUILDING_VERSION } from '../../src/generation/buildings/model.ts';
 import { vehicleArrival, vehicleSolids } from '../../src/physics/parking-vehicles.ts';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { trafficArrival, trafficSolids } from './traffic-fixtures.mjs';
+import { StreamWorkerPool } from '../streaming/worker-pool.mjs';
 
 const MAX_GEOMETRY_BYTES = 12 * 1024 * 1024;
 const MAX_WIDE_GEOMETRY_BYTES = 24 * 1024 * 1024;
@@ -72,16 +73,22 @@ export class DistrictDetails {
 
   reset() {
     this.meshQueue.reset();
+    this.preparationPool?.dispose();
+    this.preparationPool=null;
     this.release(this.pending);
     for (const detail of this.records.values()) this.release(detail);
     this.records.clear();
     this.pending = null;
     this.failedCells = 0;
+    this.preparedCells=0;
+    this.preparationFallbacks=0;
+    this.maxCommitMs=0;
     this.report();
   }
 
   release(detail) {
     if (!detail) return;
+    detail.preparation?.controller.abort();
     if (this.pendingInterior?.detail===detail) this.cancelInterior();
     const terrain = detail.road.bundle.packet;
     detail.shelter?.owner.release(detail.shelter);
@@ -92,6 +99,69 @@ export class DistrictDetails {
     this.buildings.remove(detail.building);
     this.greenery.remove(detail.trees);
     this.bytes -= detail.residentBytes || 0;
+  }
+
+  wallEntries(plans) {
+    const entries=new Map();
+    for (const {building,collision} of plans) {
+      const openings=entries.get(building.id)??[];
+      openings.push(collision);
+      entries.set(building.id,openings);
+    }
+    return entries;
+  }
+
+  prepareDistrict(detail) {
+    if(typeof Worker!=='function')return;
+    const session=this.stream.player;
+    const {id,anchor,sourceId}=detail.road.bundle.packet;
+    const {renderedBuildings=[],doors=[],approaches=[],gardenWalls=[],gardenSolids,soffits}=detail.building??{};
+    const trees=detail.trees?.trees??[];
+    const traffic=detail.trees?.traffic??[];
+    const paint=sourceId==='synthetic-district-v1'&&!detail.road.bundle.landCover;
+    if(!paint&&!renderedBuildings.length&&!traffic.length)return;
+    const entries=this.doors&&session.physics ? this.wallEntries(doors) : undefined;
+    const foot=session.player&&ecefToThreeLocal(session.player.state.ecefPosition,anchor);
+    const spawn=session.origin&&ecefToThreeLocal(session.origin,anchor);
+    const omissions=buildingWallOmissions(renderedBuildings,entries,foot,spawn);
+    const controller=new AbortController();
+    const preparation=detail.preparation={controller,omissions,hasEntries:Boolean(entries?.size),state:'waiting'};
+    this.preparationPool??=new StreamWorkerPool(1,()=>new Worker(new URL('./district-preparation.worker.mjs',import.meta.url),{type:'module'}));
+    const ticket={key:detail.key,revision:this.preparationRevision=(this.preparationRevision??0)+1};
+    this.preparationPool.run(ticket,{
+      terrain:{id,anchor,sourceId},
+      packet:{schema:BUILDING_VERSION,terrainSourceId:sourceId,buildings:renderedBuildings},
+      omissions,entries,gardenSolids,soffits,traffic:trafficSolids(traffic),
+      frontage:paint ? {approaches,gardens:gardenWalls.map(({line,bed})=>({line,bed})),trees} : null,
+    },controller.signal).then(({walls,pixels})=>{
+      if(controller.signal.aborted)return;
+      preparation.pixels=pixels;
+      preparation.validator=walls&&TriangleIndex.adopt(walls.index,walls.positions,walls.indices);
+      preparation.state=walls ? 'validate' : 'ready';
+      preparation.index=null;
+    },()=>{
+      if(!controller.signal.aborted)preparation.state='failed';
+    });
+  }
+
+  districtPrepared(detail,deadline) {
+    const preparation=detail.preparation;
+    if(!preparation)return true;
+    if(preparation.state==='waiting')return false;
+    if(preparation.state==='validate')try {
+      while(performance.now()<deadline) {
+        const result=preparation.validator.next();
+        if(!result.done)continue;
+        preparation.index=result.value;
+        preparation.validator=null;
+        preparation.state='ready';
+        return true;
+      }
+      return false;
+    } catch {
+      preparation.state='failed';
+    }
+    return true;
   }
 
   refreshVehicles(detail) {
@@ -221,15 +291,16 @@ export class DistrictDetails {
       const plans = detail.building?.doors??[];
       if (plans.length) detail.portals = this.doors?.add(detail.building.cell,plans,this.stream.player.physics);
       if(detail.portals)detail.portals.detail=detail;
-      const entries = detail.portals ? new Map() : undefined;
-      if(entries)for(const {building,collision} of plans){
-        const openings=entries.get(building.id)??[];
-        openings.push(collision);
-        entries.set(building.id,openings);
-      }
+      const entries = detail.portals ? this.wallEntries(plans) : undefined;
       const {gardenWalls=[],gardenSolids,soffits}=detail.building??{};
       const packet=detail.road.buildings??{schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId};
-      const walls = buildBuildingWallIndex(terrain,{...packet,buildings:generated},
+      const prepared=detail.preparation;
+      const omissions=buildingWallOmissions(generated,entries,foot,spawn);
+      const usePrepared=prepared?.state==='ready'&&prepared.hasEntries===Boolean(entries?.size)&&
+        prepared.omissions.length===omissions.length&&prepared.omissions.every((id,i)=>id===omissions[i]);
+      if(usePrepared)this.preparedCells++;
+      else if(prepared)this.preparationFallbacks++;
+      const walls = usePrepared ? prepared.index : buildBuildingWallIndex(terrain,{...packet,buildings:generated},
         foot,spawn,entries,gardenSolids,soffits,trafficSolids(traffic));
       if (walls) detail.hasWalls = this.stream.player.physics.setBuildingWalls(terrain, walls);
       const interior = detail.portals && plans.find(plan => plan.storeys && matchesBuildingDoor(plan.building,this.doors.resumeInterior));
@@ -248,7 +319,8 @@ export class DistrictDetails {
     }
     this.buildings.commit(detail.building);
     this.greenery.commit(detail.trees);
-    this.buildings.view.paintDistrictFrontage(detail.road.cell,detail.building,detail.trees);
+    this.buildings.view.paintDistrictFrontage(detail.road.cell,detail.building,detail.trees,detail.preparation?.pixels);
+    detail.preparation=null;
     detail.labels=detail.trees?.furnishings?.filter(item=>item.label);
     detail.stage = 'ready';
     this.records.set(detail.key, detail);
@@ -375,6 +447,7 @@ export class DistrictDetails {
         if (this.bytes + bytes > this.geometryBudget) throw new Error('DISTRICT_GEOMETRY_BUDGET');
         this.bytes += bytes;
         detail.residentBytes = bytes;
+        this.prepareDistrict(detail);
         detail.stage = 'compile';
       } else if (detail.stage === 'compile' && allowUpload) {
         this.didWarmDetails=true;
@@ -392,9 +465,14 @@ export class DistrictDetails {
         this.didWarmDetails=true;
         if(this.greenery.warmNext(detail.trees))detail.stage='commit';
       } else if (detail.stage === 'commit' && allowUpload) {
-        this.finish(detail);
-        this.visibleGeometryChanged=shown.has(detail.key)||this.visibleGeometryChanged;
-        changed = true;
+        if(this.districtPrepared(detail,deadline)){
+          this.didWarmDetails=true;
+          const started=performance.now();
+          this.finish(detail);
+          this.maxCommitMs=Math.max(this.maxCommitMs??0,performance.now()-started);
+          this.visibleGeometryChanged=shown.has(detail.key)||this.visibleGeometryChanged;
+          changed = true;
+        }
       }
     } catch {
       this.meshQueue.cancel(detail.road);
@@ -440,6 +518,7 @@ export class DistrictDetails {
     }));
     window.__ZERANA_DISTRICT_DEBUG__ = { cells, residentBytes: this.bytes, maxGeometryBytes: this.geometryBudget,
       failedCells: this.failedCells,
+      preparation:{workerAdoptions:this.preparedCells??0,fallbacks:this.preparationFallbacks??0,maxCommitMs:this.maxCommitMs??0},
       buildingMeshWorker:{completed:this.meshQueue.completed,maxMs:this.meshQueue.maxMs,fallbacks:this.meshQueue.fallbacks,
         reused:this.meshQueue.reused,retainedBytes:this.meshQueue.retained.bytes},
       importedFurnitureModels:this.greenery.furniture?.size??0,

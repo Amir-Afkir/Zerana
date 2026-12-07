@@ -206,7 +206,10 @@ export class StreamSession {
       const east=Math.sin(headingRad),north=Math.cos(headingRad);
       direction=[east*ex+north*nx,east*ey+north*ny,east*ez+north*nz];
     }
-    return selectSlidingWindow(position,direction,this.config.level,this.windowSide===5?5:3);
+    // At road speed the next row may enter view well before generation and
+    // GPU upload finish. Extend only the speculative corridor, never support.
+    const lookahead=this.player.driving?.active&&Math.hypot(...direction)>7 ? 6 : 0;
+    return selectSlidingWindow(position,direction,this.config.level,this.windowSide===5?5:3,lookahead);
   }
   visibleWindow(position){
     return new Set(terrainPatchCells(ecefToGeodetic(position),this.config.level,this.windowSide,true).map(streamCellKey));
@@ -277,6 +280,16 @@ export class StreamSession {
       }
     }
     this.present(connected);
+  }
+  playableWindow(){
+    const plan=this.plan;
+    if(!plan||!this.sliding||this.windowSide!==5||!this.config.completeVisuals||this.shown.size===25)
+      return plan?.activeKeys;
+    if(this.innerWindow?.plan!==plan.activeKeys){
+      const center=plan.wanted.find(cell=>cell.key===plan.centerKey)?.id;
+      this.innerWindow={plan:plan.activeKeys,keys:center ? new Set(cellWindow(center).map(streamCellKey)) : plan.activeKeys};
+    }
+    return this.innerWindow.keys;
   }
   trimRecycled(reservedBytes=0,reservedCells=0){
     const key=this.recycling.victim(this.protectedKeys(),reservedBytes,reservedCells);
@@ -355,6 +368,11 @@ export class StreamSession {
     const {plan,config,scheduler,warmHydroRegion,player}=this;
     const preparing=config.hydro&&config.completeVisuals&&this.sliding&&this.preparingView?.();
     const eligible=preparing?candidate=>plan.activeKeys.has(candidate.key):undefined;
+    if(preparing&&this.windowSide===5&&this.shown.size<9){
+      const inner=this.playableWindow();
+      const first=scheduler.next(this.now,undefined,candidate=>inner.has(candidate.key));
+      if(first)return first;
+    }
     if(!config.hydro||!config.completeVisuals||!this.sliding||!this.waiting||!warmHydroRegion)
       return scheduler.next(this.now,undefined,eligible);
     // The full view appears atomically. Finish the active cells using the
@@ -525,7 +543,13 @@ export class StreamSession {
         const visible=this.windowSide>=3?this.plan.activeKeys:this.visibleWindow(displayPosition);
         this.presentationBlock=null;
         this.waiting=!this.present(visible,this.plan.activeKeys);
-        if(this.waiting&&this.windowSide===5&&!this.config.completeVisuals)this.presentAvailableWindow();
+        if(this.waiting&&this.windowSide===5){
+          if(!this.config.completeVisuals)this.presentAvailableWindow();
+          else if(this.shown.size<25){
+            const inner=this.playableWindow();
+            this.present(inner,inner);
+          }
+        }
         this.trimRecycled();
       }
       // Generation may not outrun the small byte-bounded CPU-ready/upload queue.
