@@ -80,6 +80,7 @@ interface Street {
   readonly box: Bounds;
   readonly width: number;
   readonly penalty: number;
+  readonly parkingAisle: boolean;
 }
 interface Wall {
   readonly a: Point2;
@@ -97,9 +98,15 @@ interface StreetBand extends Band {
   readonly from: number;
   readonly to: number;
 }
+interface FrontageEnd {
+  readonly wall: Point2;
+  readonly verge: Point2;
+  readonly cost: number;
+}
 
 const MAX_FRONTAGES = 512;
 const MAX_FRONTAGE_GAP = 1.8;
+const MAX_CORNER_GAP = 6;
 const MAX_PARKING_LOTS = 48;
 const MAX_AISLE_SAMPLES = 4096;
 const MAX_SPAN_METERS = 192;
@@ -201,7 +208,8 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
     for(const line of lines)for(let i=1;i<line.length;i++){
       const a=roadPoint(line[i-1]!),b=roadPoint(line[i]!);
       const axis=sub(b,a),length=Math.hypot(...axis);
-      if(length>=1)streets.push({a,axis,length,width:style.widthMeters,box:bounds([a,b]),penalty});
+      if(length>=1)streets.push({a,axis,length,width:style.widthMeters,box:bounds([a,b]),penalty,
+        parkingAisle:PARKING_AISLES.has(attributes.sourceType)});
     }
   }
   if(!streets.length)return [];
@@ -229,12 +237,13 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
     if(!(work||source.neighborhood==='compact'||source.groundFloorUse==='retail'||PUBLIC_FRONTS.has(source.use??source.kind))||
       area<32||max(east-west,south-north)>MAX_SPAN_METERS)continue;
     const reach=work ? 16 : 9;
-    const cover=source.neighborhood==='industrial'||source.regionCode==='US-CA'?'CONCRETE':'PAVERS';
+    const cover:Band['cover']=source.neighborhood==='industrial'||source.regionCode==='US-CA'?'CONCRETE':'PAVERS';
     const margin=reach+12,roads=roadNear([west-margin,north-margin,east+margin,south+margin]);
     const ring=rings[0]!,winding=Math.sign(signedArea(ring));
     if(!winding)continue;
+    const corners=ring.map(()=>({incoming:undefined as FrontageEnd|undefined,outgoing:undefined as FrontageEnd|undefined}));
     for(let i=0;i<ring.length;i++){
-      const a=ring[i]!,b=ring[(i+1)%ring.length]!;
+      const next=(i+1)%ring.length,a=ring[i]!,b=ring[next]!;
       const edge=sub(b,a),length=Math.hypot(...edge);
       if(length<3.6)continue;
       const tangent:Point2=[edge[0]/length,edge[1]/length];
@@ -251,6 +260,31 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
         accepted.set(road,sides);
         emit(band);
         if(result.length>=MAX_FRONTAGES)return result;
+        if(road.parkingAisle)continue;
+        for(const [wall,verge] of [[band.ring[0]!,band.ring[3]!],[band.ring[1]!,band.ring[2]!]] as const){
+          const station=dot(sub(wall,a),tangent),incoming=station>length*.5;
+          const distance=incoming?length-station:station;
+          if(distance>.65)continue;
+          const corner=corners[incoming?next:i]!,key=incoming?'incoming':'outgoing';
+          const cost=Math.hypot(...sub(verge,wall))+road.penalty*.25+distance;
+          if(!corner[key]||cost<corner[key]!.cost)corner[key]={wall,verge,cost};
+        }
+      }
+    }
+    // Both adjoining walls must already reach the corner. Close only the
+    // small exterior wedge between their established paved frontages.
+    for(let i=0;i<ring.length;i++){
+      const {incoming,outgoing}=corners[i]!,corner=ring[i]!;
+      if(!incoming||!outgoing||Math.hypot(...sub(incoming.verge,outgoing.verge))>MAX_CORNER_GAP||
+        winding*cross2(ring[(i+ring.length-1)%ring.length]!,corner,ring[(i+1)%ring.length]!)<=0)continue;
+      const edge=[incoming.wall,incoming.verge,outgoing.verge,outgoing.wall];
+      if(edge.slice(1).some((end,j)=>winding*cross2(corner,edge[j]!,end)<-.001))continue;
+      const joins=edge.slice(1).map((end,j)=>{
+        const ring=[corner,edge[j]!,end];
+        return {ring,box:bounds(ring),cover};
+      }).filter(join=>Math.abs(signedArea(join.ring))>.002);
+      if(joins.length&&joins.every(join=>!obstructed(join,building,buildingNear(join.box)))){
+        for(const join of joins)emit(join);
       }
     }
   }

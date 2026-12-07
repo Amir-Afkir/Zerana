@@ -283,6 +283,16 @@ Sur `8312387`, le banc de démarrage a chargé 25 cellules par site. Les 40 bord
 
 Les 88 tests ciblés de voirie, de contact, d’ingénierie routière et de sol urbain réussissent sur la même révision. À Converse Street, le banc réussit malgré la coupure visible. Le test de continuité des bandes couvre les petits intervalles le long du même tronçon. Le raccord entre deux branches d’un carrefour demande son propre contrôle. Quand la source ne décrit pas le revêtement, le relevé doit l’indiquer pour permettre de confirmer l’écart avec la référence. [Tests de contact route-terrain](../v2/tests/road-terrain-contact.test.mjs) · [Tests des raccords de pont](../v2/tests/bridge-surface-contact.test.mjs) · [Tests du sol urbain](../v2/tests/urban-ground.test.mjs)
 
+### Raccord autour d’une devanture et accès au passage piéton
+
+Quand les deux pans d’une même façade ont chacun une bande revêtue jusqu’à un angle saillant, le moteur comble l’intervalle extérieur si ses bords sont à 6 m au plus. Une emprise bâtie voisine bloque ce raccord. Les reculs plus ouverts et les allées de parking gardent leurs propres règles. Le masque du sol conserve la priorité des revêtements observés et des espaces naturels cartographiés.
+
+Un trottoir cartographié qui débouche sur un passage piéton peut rejoindre le trottoir déduit d’une façade si les deux extrémités se font face à moins de 3,8 m. Le raccord reprend la hauteur des deux trottoirs et abaisse la bordure du côté du passage. La chaussée reste prioritaire dans le découpage des surfaces. [Tests du raccord piéton](../v2/tests/road-surface.test.mjs)
+
+Le relevé des emprises générées à Converse Street retrouve 20 points couverts sur 20 le long de la jonction d’environ 3 m, contre zéro avant le changement. Les points sont tous hors de la chaussée générée. Les quatre cadrages réels gardent le même relevé des toits affichés et les 40 raccords de terrain concordent à chaque départ.
+
+Sur les essais de conduite appariés, les parcours de 125 m à Semoy et de 202 m à Orléans ont un p99 de 16,8 ms avant et après. Les quatre passages relèvent zéro image de plus de 50 ms et zéro attente de terrain. Les résultats portent sur ces deux trajets et la configuration locale du navigateur.
+
 ## Devantures de commerce et rues latérales
 
 Un commerce d’angle peut prolonger ses vitrines sur une voie de service sans usage spécialisé lorsque celle-ci longe la façade à moins de 7 m et que plusieurs points de la façade y sont exposés. L’entrée principale garde sa priorité. Les accès identifiés, les voies signalées comme restreintes et les murs mitoyens conservent leurs propres règles. Le revêtement inféré entre les murs et la chaussée utilise le béton en Californie. Les revêtements observés restent prioritaires.

@@ -191,6 +191,22 @@ test('buffered street frontages on either side of a source seam are trimmed to t
   assert.ok(!includes(right,[seam-.25,25]));
 });
 
+test('paved frontages meet around an exposed building corner and leave wider or obstructed gaps open',()=>{
+  const scale=2**16,tile={z:16,x:scale/2,y:scale/2,extent:4096};
+  const lane=(positions,extra={})=>({lines:[positions.map(position=>point(position).map(p=>(p*scale-scale/2)*tile.extent))],
+    attributes:normalizeMapboxRoad({class:'street',type:'residential',structure:'none',surface:'paved',...extra})});
+  const shop={...building('corner',rectangle(12,12,24,22),'commercial'),groundFloorUse:'retail'};
+  const west=lane([[7,8],[7,28]]),south=lane([[6,27],[30,27]]);
+  const at=[11,23];
+  const areas=(features,buildings=[shop])=>inferStreetFrontages(buildings,{...tile,features});
+  assert.ok(includes(areas([west,south]),at));
+  assert.ok(!includes(areas([west]),at));
+  assert.ok(!includes(areas([west,lane([[6,33],[30,33]])]),at));
+  assert.ok(!includes(areas([west,lane([[6,27],[30,27]],{class:'service',type:'service:parking_aisle'})]),at));
+  const kiosk=building('kiosk',rectangle(10.7,22.5,11.8,23.7),'utility');
+  assert.ok(!includes(areas([west,south],[shop,kiosk]),at));
+});
+
 test('a surface parking estimate needs a ground aisle inside the mapped lot',()=>{
   const tile={z:16,x:2**15,y:2**15,extent:4096,features:[]};
   const ring=[[100,100],[400,100],[400,300],[100,300]];

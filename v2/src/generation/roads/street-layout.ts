@@ -10,6 +10,7 @@ export const CURB_HEIGHT_METERS = .12;
 const CURB_WIDTH_METERS = .16;
 const CROSSING_WIDTH_METERS = 2.8;
 const RAMP_LENGTH_METERS = 1.6;
+const MAX_LANDING_GAP_METERS = 3.8;
 
 export interface StreetDetailsOptions {
   readonly streetDetails: true;
@@ -41,6 +42,11 @@ export interface StreetCrossingMarking extends Crossing {
   readonly projection: NonNullable<RoadFootprint['paintProjection']>;
 }
 interface WalkEnd { readonly points: readonly Point2[]; readonly height: number; }
+interface WalkLanding extends WalkEnd {
+  readonly key: string;
+  readonly center: Point2;
+  readonly outward: Point2;
+}
 interface StreetEnd {
   readonly key: string;
   readonly point: Point2;
@@ -88,8 +94,9 @@ function rampStations(axis: Axis, offset: number, crossings: readonly Crossing[]
 
 function sidewalk(key: string, axis: Axis, low: number, high: number, priority: number,
   crossings: readonly Crossing[], append: Append, overlaps: (a: Point2, b: Point2) => boolean,
-  from = 0, to = axis.length, end?: (at: number, points: readonly Point2[], height: number) => void): void {
-  const middle = (low + high) / 2, crossingsAt = rampStations(axis, middle, crossings);
+  from = 0, to = axis.length, end?: (at: number, points: readonly Point2[], height: number) => void,
+  crossingEnds: readonly number[] = []): void {
+  const middle = (low + high) / 2, crossingsAt = [...rampStations(axis, middle, crossings),...crossingEnds];
   const stationEdges = new Set([from, to]);
   const flat = CROSSING_WIDTH_METERS / 2, fade = flat + RAMP_LENGTH_METERS;
   for (const crossing of crossingsAt) for (const edge of [-fade, -flat, flat, fade]) {
@@ -102,8 +109,7 @@ function sidewalk(key: string, axis: Axis, low: number, high: number, priority: 
   const boundaries = [low, low + CURB_WIDTH_METERS, high - CURB_WIDTH_METERS, high];
   const rise = (s: number): number => crossingsAt.reduce((height, at) =>
     Math.min(height, CURB_HEIGHT_METERS * clamp((Math.abs(s - at) - flat) / RAMP_LENGTH_METERS, 0, 1)), CURB_HEIGHT_METERS);
-  for (const station of [from, to]) if (end && (station === 0 || station === axis.length))
-    end(station, boundaries.map(t => axis.place(station, t)), rise(station));
+  if(end)for (const station of [from, to])end(station, boundaries.map(t => axis.place(station, t)), rise(station));
   for (let i = 1; i < breaks.length; i++) {
     const a = breaks[i - 1]!, b = breaks[i]!;
     const ha = rise(a), hb = rise(b);
@@ -118,6 +124,27 @@ function sidewalk(key: string, axis: Axis, low: number, high: number, priority: 
       };
       append(`walk/${key}/${i}/${strip}`, box(axis, a, b, c, d), strip === 1 ? top : curb,
         pavingProjection, heightAt);
+    }
+  }
+}
+
+function appendWalkStrip(key:string,sections:readonly WalkEnd[],append:Append):void {
+  const triangle=(id:string,points:readonly [Point2,Point2,Point2],height:readonly [number,number,number],curb:boolean)=>{
+    const [p,q,r]=points,determinant=cross2(p,q,r);
+    if(Math.abs(determinant)<1e-18)return;
+    const heightAt=height.some(h=>h>0)?(point:Point2):number=>{
+      const wq=cross2(p,point,r)/determinant,wr=cross2(p,q,point)/determinant;
+      return clamp(height[0]*(1-wq-wr)+height[1]*wq+height[2]*wr,0,CURB_HEIGHT_METERS);
+    }:undefined;
+    append(id,points,pavement(ROAD_SIDEWALK_WIDTH_METERS,1.2,curb),undefined,heightAt);
+  };
+  for(let j=1;j<sections.length;j++){
+    const left=sections[j-1]!,right=sections[j]!;
+    const a=[0,left.height,left.height,0],b=[0,right.height,right.height,0];
+    for(let i=0;i<3;i++){
+      const id=`${key}/${j-1}/${i}`;
+      triangle(`${id}/0`,[left.points[i]!,left.points[i+1]!,right.points[i]!],[a[i]!,a[i+1]!,b[i]!],i!==1);
+      triangle(`${id}/1`,[left.points[i+1]!,right.points[i+1]!,right.points[i]!],[a[i+1]!,b[i+1]!,b[i]!],i!==1);
     }
   }
 }
@@ -139,27 +166,43 @@ function connectSidewalks(before: StreetEnd, after: StreetEnd, metricAt: (p: Poi
       const radius = r1 + (r2 - r1) * progress;
       return [x + radius * Math.cos(angle) / mx, y + radius * Math.sin(angle) / my];
     });
-    const h = a.height + (b.height - a.height) * progress;
-    return {points, heights: [0, h, h, 0]};
+    return {points,height:a.height+(b.height-a.height)*progress};
   });
-  const appendTriangle = (id: string, points: readonly [Point2, Point2, Point2], height: readonly [number, number, number], curb: boolean): void => {
-    const [p, q, r] = points, determinant = cross2(p, q, r);
-    if (Math.abs(determinant) < 1e-18) return;
-    const heightAt = height.some(h => h > 0) ? (point: Point2): number => {
-      const wq = cross2(p, point, r) / determinant, wr = cross2(p, q, point) / determinant;
-      return clamp(height[0] * (1 - wq - wr) + height[1] * wq + height[2] * wr, 0, CURB_HEIGHT_METERS);
-    } : undefined;
-    append(id, points, pavement(ROAD_SIDEWALK_WIDTH_METERS, 1.2, curb), undefined, heightAt);
-  };
-  for (let j = 0; j < count; j++) {
-    const left = sections[j]!, right = sections[j + 1]!;
-    for (let i = 0; i < 3; i++) {
-      const id = `${key}/${j}/${i}`;
-      appendTriangle(`${id}/0`, [left.points[i]!, left.points[i + 1]!, right.points[i]!],
-        [left.heights[i]!, left.heights[i + 1]!, right.heights[i]!], i !== 1);
-      appendTriangle(`${id}/1`, [left.points[i + 1]!, right.points[i + 1]!, right.points[i]!],
-        [left.heights[i + 1]!, right.heights[i + 1]!, right.heights[i]!], i !== 1);
-    }
+  appendWalkStrip(key,sections,append);
+}
+
+function walkLanding(key:string,axis:Axis,direction:number,points:readonly Point2[],height:number):WalkLanding {
+  return {key,points,height,center:[(points[0]![0]+points[3]![0])*.5,(points[0]![1]+points[3]![1])*.5],
+    outward:[axis.along[0]*direction,axis.along[1]*direction]};
+}
+
+function connectLandings(mapped:readonly WalkLanding[], inferred:readonly WalkLanding[],
+  metricAt:(p:Point2)=>Point2,append:Append):void {
+  const candidates=mapped.flatMap(from=>{
+    const [mx,my]=metricAt(from.center);
+    return inferred.flatMap(to=>{
+      const dx=to.center[0]-from.center[0],dy=to.center[1]-from.center[1];
+      const gap=Math.hypot(dx*mx,dy*my);
+      // The short approach must leave each endpoint in the forward half-plane.
+      // Requiring both ends to face the join keeps parallel paths separate.
+      if(gap<.15||gap>MAX_LANDING_GAP_METERS||
+        dx*from.outward[0]+dy*from.outward[1]<gap*.3||
+        -(dx*to.outward[0]+dy*to.outward[1])<gap*.3)return [];
+      const order=(end:WalkEnd)=>cross2(from.center,to.center,end.points[0]!)<
+        cross2(from.center,to.center,end.points[3]!)?end:{...end,points:[...end.points].reverse()};
+      const a=order(from),b=order(to);
+      const perimeter=[a.points[0]!,a.points[3]!,b.points[3]!,b.points[0]!];
+      const turns=perimeter.map((p,i)=>cross2(p,perimeter[(i+1)%4]!,perimeter[(i+2)%4]!));
+      if(!turns.every(t=>t>0)&&!turns.every(t=>t<0))return [];
+      return [{from,to,gap,sections:[a,b]}];
+    });
+  }).sort((a,b)=>a.gap-b.gap||a.from.key.localeCompare(b.from.key)||a.to.key.localeCompare(b.to.key));
+  const used=new Set<string>();
+  for(const {from,to,sections} of candidates){
+    if(used.has(from.key)||used.has(to.key))continue;
+    appendWalkStrip(`walk/landing/${from.key}/${to.key}`,sections,append);
+    used.add(from.key);
+    used.add(to.key);
   }
 }
 
@@ -251,9 +294,21 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
   metricAt: (p: Point2) => Point2, append: Append): void {
   const mappedSidewalks = segments.filter(s => s.edge.attributes.pedestrianRole === 'sidewalk');
   const crossings = options.crossings ?? streetCrossingMarkings(segments, options.crossingPoints ?? [], near, overlaps, metricAt);
+  const crossingEnds=segments.filter(({edge:{attributes}})=>attributes.pedestrianRole==='crossing'&&
+    attributes.structure==='ground'&&attributes.access!=='restricted'&&attributes.surface!=='unpaved')
+    .flatMap(({a,b})=>[a,b]);
+  const mappedLandings:WalkLanding[]=[], inferredLandings:WalkLanding[]=[];
   for (const segment of mappedSidewalks) {
     const axis = axisAt(segment.a, segment.b, metricAt), half = segment.style.widthMeters / 2;
-    sidewalk(segment.edge.key, axis, -half, half, 1.45, crossings, append, overlaps);
+    const publicWalk=segment.edge.attributes.structure==='ground'&&segment.edge.attributes.access!=='restricted'&&
+      segment.style.material==='paved-path';
+    const ends = publicWalk&&crossingEnds.length ? [0,axis.length].filter(end=>crossingEnds.some(point=>{
+      const [station,offset]=axis.measure(point);
+      return Math.hypot(station-end,offset)<=.3;
+    })) : [];
+    sidewalk(segment.edge.key,axis,-half,half,1.45,crossings,append,overlaps,0,axis.length,(at,points,height)=>{
+      if(ends.includes(at))mappedLandings.push(walkLanding(`${segment.edge.key}/${at}`,axis,at===0?-1:1,points,height));
+    },ends);
   }
   if (options.inferSidewalks === false) return;
   const frontages=(options.frontageAreas??[]).flatMap(area=>{
@@ -283,6 +338,7 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
       const inner = half * sign, outer = (half + ROAD_SIDEWALK_WIDTH_METERS) * sign;
       const low = Math.min(inner, outer), high = Math.max(inner, outer), key = `${segment.edge.key}/${sign}`;
       const collectEnd = (at: number, points: readonly Point2[], height: number): void => {
+        if(at!==0&&at!==axis.length)return;
         const direction = at === 0 ? 1 : -1, point = at === 0 ? segment.a : segment.b;
         if (!overlaps(point, point)) return;
         const node = point.join(','), ends = junctions.get(node) ?? new Map<string, StreetEnd>();
@@ -302,7 +358,11 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
         return to>from+.2?[{from,to}]:[];
       });
       emitUnmappedWalks(supported,mappedSpans,(from,to)=>
-        sidewalk(`${key}/${from}`,axis,low,high,1.25,crossings,append,overlaps,from,to,collectEnd));
+        sidewalk(`${key}/${from}`,axis,low,high,1.25,crossings,append,overlaps,from,to,(at,points,height)=>{
+          collectEnd(at,points,height);
+          if(eligibleFrontage&&mappedLandings.length)inferredLandings.push(walkLanding(
+            `${key}/${at}`,axis,at===from?-1:1,points,height));
+        }));
     }
   }
   for (const ends of junctions.values()) {
@@ -310,4 +370,5 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
     if (sorted.length < 2) continue;
     for (let i = 0; i < sorted.length; i++) connectSidewalks(sorted[i]!, sorted[(i + 1) % sorted.length]!, metricAt, append);
   }
+  connectLandings(mappedLandings,inferredLandings,metricAt,append);
 }

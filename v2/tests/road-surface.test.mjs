@@ -329,6 +329,33 @@ test('a secondary road gains a walkable curb only where the frontage reaches the
  assert.equal(buildRoadSurface(g,t,undefined,{streetDetails:true,frontageAreas:[narrow]}).walkableIndices.length,0);
 });
 
+test('a mapped crossing landing connects to a nearby supported walk and lowers the curb',()=>{
+ const t=terrain(),coord=(x,y)=>[.5+x/(4096*2**16),.5+y/(4096*2**16)];
+ const feature=(line,attributes)=>({attributes:props(attributes),lines:[line]});
+ const street=feature([[100,1024],[3900,1024]],{class:'service',type:'service'});
+ const walk=feature([[915,950],[915,994]],{class:'path',type:'sidewalk'});
+ const crossing=feature([[915,994],[915,1060]],{class:'path',type:'crossing'});
+ const g=buildRoadGraph([tile([],{features:[street,walk,crossing]})]);
+ const area=[[400,996],[900,996],[900,1014],[400,1014]].map(([x,y])=>coord(x,y));
+ const options={streetDetails:true,frontageAreas:[area]};
+ const landings=primitives=>primitives.filter(f=>f.key.startsWith('walk/landing/'));
+ const footprints=roadFootprints(g,t.id,options), joins=landings(footprints);
+ assert.equal(joins.length,6);
+ assert.ok(joins.some(join=>join.heightAt));
+ const mouth=coord(915,994);
+ for(const f of footprints.filter(f=>f.key.startsWith('walk/')&&!f.key.startsWith('walk/landing/')&&f.style.priority===1.45)){
+  if(f.polygon.some(point=>Math.abs(point[1]-mouth[1])<1e-12))assert.equal(f.heightAt?.(mouth)??0,0);
+ }
+ assert.equal(landings(roadFootprints(g,t.id,{streetDetails:true})).length,0);
+ const unmapped=buildRoadGraph([tile([],{features:[street,walk]})]);
+ assert.equal(landings(roadFootprints(unmapped,t.id,options)).length,0);
+ const wrongWay=buildRoadGraph([tile([],{features:[street,crossing,feature([[915,994],[875,994]],{class:'path',type:'sidewalk'})]})]);
+ assert.equal(landings(roadFootprints(wrongWay,t.id,options)).length,0);
+ const road=buildRoadSurface(g,t,undefined,options);
+ validateRoadSurface(road,t);
+ assert.ok(road.walkableIndices.length>0);
+});
+
 test('raised sidewalk joins its outer bend and keeps a matched curb through a cell boundary',()=>{
  const details={streetDetails:true},west=terrain(),east=terrain(65537);
  const turn=buildRoadSurface(graph([[[100,1024],[1024,1024],[1024,1800]]]),west,undefined,details);
