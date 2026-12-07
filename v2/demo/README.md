@@ -163,6 +163,8 @@ Le parcours active `?render-profile=1`. Quand le navigateur propose un compteur
 GPU WebGL, le rapport donne séparément le coût de la scène sur le CPU et le GPU,
 avec et sans rafraîchissement des ombres. Le temps GPU de la scène exclut la
 passe de réflexion de l’eau, qui la précède.
+Les images longues indiquent également le temps CPU passé dans l’intégration
+des tuiles, la simulation et le rendu complet, reflets compris.
 
 ### Conduire dans les secteurs réels
 

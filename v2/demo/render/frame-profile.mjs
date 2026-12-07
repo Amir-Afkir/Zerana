@@ -1,6 +1,7 @@
 const SAMPLE_EVERY=8;
 const MAX_PENDING=6;
 const MAX_SAMPLES=256;
+const MAX_SLOW_CPU_FRAMES=12;
 
 /** Sample asynchronously so measuring the GPU never forces the browser to flush it. */
 export class FrameProfile {
@@ -9,6 +10,7 @@ export class FrameProfile {
     this.timer=this.gl.getExtension('EXT_disjoint_timer_query_webgl2');
     this.pending=[];
     this.samples=[];
+    this.slowCpuFrames=[];
     this.frames=0;
     this.disjointSamples=0;
   }
@@ -44,6 +46,17 @@ export class FrameProfile {
     this.samples.push(result);
   }
 
+  recordCpuFrame(start,prepared,simulated,end) {
+    const totalMs=end-start;
+    if(totalMs<16)return;
+    const frames=this.slowCpuFrames;
+    if(frames.length===MAX_SLOW_CPU_FRAMES&&totalMs<=frames.at(-1).totalMs)return;
+    frames.push({startTime:start,totalMs,preparationMs:prepared-start,
+      simulationMs:simulated-prepared,renderMs:end-simulated});
+    frames.sort((a,b)=>b.totalMs-a.totalMs);
+    if(frames.length>MAX_SLOW_CPU_FRAMES)frames.pop();
+  }
+
   snapshot() {
     const stats=values=>{
       const sorted=values.sort((a,b)=>a-b);
@@ -58,6 +71,7 @@ export class FrameProfile {
       cpuMs:stats(this.samples.map(sample=>sample.cpuMs)),gpuMs:gpu(this.samples),
       gpuWithShadowRefreshMs:gpu(subset(true)),gpuWithoutShadowRefreshMs:gpu(subset(false)),
       calls:stats(this.samples.map(sample=>sample.calls)),triangles:stats(this.samples.map(sample=>sample.triangles)),
+      slowCpuFrames:[...this.slowCpuFrames],
     };
   }
 
@@ -65,6 +79,7 @@ export class FrameProfile {
     for(const {query} of this.pending)this.gl.deleteQuery(query);
     this.pending.length=0;
     this.samples.length=0;
+    this.slowCpuFrames.length=0;
     this.frames=0;
     this.disjointSamples=0;
   }
