@@ -166,7 +166,7 @@ export class HydroSource {
     if(orleansSiteEnabled)preloadStationSurvey(context);
     const controller=new AbortController(),providerSignal=AbortSignal.any([signal,controller.signal]);
     const vectors=(async()=>{
-      const data=await this.roads.load([regionId],token,providerSignal,32,consume,includeBuildings);
+      const data=await this.roads.load([regionId],token,providerSignal,32,consume,includeBuildings,2);
       if(data.sourceZoom!==z||data.tiles.some(t=>!t.environment||t.environmentError))throw new Error('HYDRO_VECTOR_CONTEXT_INVALID');
       const completeTiles=data.tiles.map(t=>t.environment).sort((a,b)=>a.sourceKey.localeCompare(b.sourceKey));
       const expected=new Set(context.map(sourceTileKey));
@@ -177,7 +177,7 @@ export class HydroSource {
     // DEM independently, then verify the vectors cover that same context.
     const elevations=(async()=>{
       const loaded=await this.raster({cells:context.map(t=>cellId(t.z,t.x,t.y)),subdivisions:32,token,
-        allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,
+        allowPreview:true,signal:providerSignal,byteCache:this.bytes,layers:'terrain',focus:id,onHttpAttempt:consume,concurrency:2,
         onFirstRelief:earlyRelief&&onRelief?preview=>{
           if(!pasteurReliefTouches(preview.evidence)&&!loireReliefTouches(preview.evidence)&&
             !ivoirieReliefTouches(preview.evidence)&&!(orleansSiteEnabled&&stationReliefTouches(preview.evidence)))

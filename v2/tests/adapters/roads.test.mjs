@@ -78,6 +78,46 @@ test('identical source tiles reused without another download or decode',async()=
  const second=await source.load(cells,'pk.fixture',new AbortController().signal,22);assert.equal(second.attempts,0);assert.ok(second.cacheHits>=9);
  assert.equal(requests.length,10);assert.strictEqual(first.tiles[0],second.tiles[0]);
 });
+test('hydro downloads two vector tiles together and still admits the ordered snapshot',async()=>{
+ const signal=new AbortController().signal;
+ const serial=new RoadSource(async url=>url.includes('.json?')?Response.json(json):new Response(encode()));
+ const expected=await serial.load(cells,'pk.fixture',signal,32,()=>{},true);
+ const requests=[];
+ let secondStarted;
+ const ready=new Promise(resolve=>{secondStarted=resolve;});
+ let releaseFirst;
+ const hold=new Promise(resolve=>{releaseFirst=resolve;});
+ const pipelined=new RoadSource(async url=>{
+   if(url.includes('.json?'))return Response.json(json);
+   requests.push(url);
+   if(requests.length===1)await hold;
+   else if(requests.length===2)secondStarted();
+   return new Response(encode());
+ });
+ const result=pipelined.load(cells,'pk.fixture',signal,32,()=>{},true,2);
+ await ready;
+ assert.equal(requests.length,2);
+ releaseFirst();
+ const snapshot=await result;
+ assert.equal(snapshot.attempts,expected.attempts);
+ assert.deepEqual(snapshot.tiles,expected.tiles);
+});
+test('a failed vector tile cancels the other download before returning the final attempt count',async()=>{
+ const attempts=[];
+ let failFirst, pendingCancelled=false;
+ const waitToFail=new Promise(resolve=>{failFirst=resolve;});
+ const source=new RoadSource(async(url,{signal})=>{
+   if(url.includes('.json?'))return Response.json(json);
+   if(attempts.length===2){await waitToFail;return new Response(null,{status:503});}
+   return new Promise((resolve,reject)=>{
+     signal.addEventListener('abort',()=>{pendingCancelled=true;reject(signal.reason);},{once:true});
+     failFirst();
+   });
+ });
+ await assert.rejects(source.load(cells,'pk.fixture',new AbortController().signal,32,()=>attempts.push(1),true,2),
+   error=>error.message==='ROAD_PROVIDER_HTTP'&&error.attempts===3);
+ assert.equal(pendingCancelled,true);
+});
 test('a shifting source halo reuses all warm tiles under cache pressure',async()=>{
  const source=new RoadSource(async url=>url.includes('.json?')?new Response(JSON.stringify(json)):new Response(encode()));
  source.cache=new WeightedLru(16*1048576,9);

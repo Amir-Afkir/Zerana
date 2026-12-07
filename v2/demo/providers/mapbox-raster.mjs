@@ -132,8 +132,9 @@ export function planMapboxElevationTiles(cells, zoom, subdivisions) {
 }
 
 /** Session-scoped, bounded parallel loading. No persistence, token storage or background prefetch. */
-export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, onHttpAttempt = () => {}, layers = 'terrain', focus, onFirstRelief }) {
+export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, onHttpAttempt = () => {}, layers = 'terrain', focus, onFirstRelief, concurrency = CONCURRENCY }) {
   if (!['all','terrain','imagery'].includes(layers)) throw new Error('INVALID_RASTER_LAYERS');
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > CONCURRENCY) throw new Error('INVALID_RASTER_CONCURRENCY');
   if (allowPreview !== true) throw new Error('VERTICAL_DATUM_UNRESOLVED — active explicitement l’aperçu approximatif.');
   aborted(signal);
   if (!cells.length || cells.some(cell => cell.level !== cells[0].level)) throw new Error('One patch level required');
@@ -190,7 +191,7 @@ export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview
         }
       } catch (error) { if (!failure) failure = error; session.abort(); }
     };
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tasks.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
     if (failure) throw failure; aborted(signal);
     evidence.sort((a,b) => a.layer.localeCompare(b.layer) || a.tile.localeCompare(b.tile));
     const snapshotId = await evidenceDigest(evidence);

@@ -64,13 +64,16 @@ export class RoadSource {
     this.token=null;this.metadata=null;this.decodedSnapshots=0;
   }
   get accountedBytes(){return this.cache.bytes+this.encoded.bytes;}
-  async load(cells,token,signal,grant,onHttpAttempt=()=>{},includeBuildings=false){
-    if(!isPublicMapboxToken(token)||!Number.isInteger(grant)||grant<0||grant>ROAD_HTTP_LIMIT)throw new Error('ROAD_REQUEST_CONTRACT');
+  async load(cells,token,signal,grant,onHttpAttempt=()=>{},includeBuildings=false,concurrency=1){
+    if(!isPublicMapboxToken(token)||!Number.isInteger(grant)||grant<0||grant>ROAD_HTTP_LIMIT||
+      ![1,2].includes(concurrency))throw new Error('ROAD_REQUEST_CONTRACT');
     if(this.token!==token){this.cache.clear();this.encoded.clear();this.metadata=null;this.token=token;this.decodedSnapshots=0;}
     let attempts=0;
+    const batch=new AbortController(),batchSignal=AbortSignal.any([signal,batch.signal]);
+    const pending=new Map();
     const request=async path=>{
-      aborted(signal);if(attempts>=grant)throw new Error('ROAD_HTTP_BUDGET');onHttpAttempt();attempts++;
-      const controller=new AbortController(),abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});
+      aborted(batchSignal);if(attempts>=grant)throw new Error('ROAD_HTTP_BUDGET');onHttpAttempt();attempts++;
+      const controller=new AbortController(),abort=()=>controller.abort();batchSignal.addEventListener('abort',abort,{once:true});
       let timedOut=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},12000);
       try{
         const response=await this.fetcher(`https://api.mapbox.com/v4/${path}?access_token=${encodeURIComponent(token)}`,{signal:controller.signal,credentials:'omit',redirect:'error'});
@@ -80,8 +83,12 @@ export class RoadSource {
         try{while(true){aborted(controller.signal);const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>MAX_MVT_BYTES)throw new Error('ROAD_RESPONSE_BUDGET');parts.push(value);}}
         catch(error){await reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}
         const bytes=new Uint8Array(size);let offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length;}return bytes;
-      }catch(error){if(signal.aborted)throw new DOMException('Cancelled','AbortError');if(timedOut)throw new Error('ROAD_TIMEOUT');if(error instanceof TypeError)throw new Error('ROAD_NETWORK_OR_CORS');throw error;}
-      finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
+      }catch(error){if(batchSignal.aborted)throw new DOMException('Cancelled','AbortError');if(timedOut)throw new Error('ROAD_TIMEOUT');if(error instanceof TypeError)throw new Error('ROAD_NETWORK_OR_CORS');throw error;}
+      finally{clearTimeout(timer);batchSignal.removeEventListener('abort',abort);}
+    };
+    const download=async key=>{
+      const bytes=await request(`${TILESET}/${key}.vector.pbf`);
+      return {bytes,digest:await sha(bytes)};
     };
     try{
       if(!this.metadata){const bytes=await request(`${TILESET}.json`);this.metadata=parseRoadMetadata(JSON.parse(new TextDecoder().decode(bytes)));}
@@ -105,15 +112,24 @@ export class RoadSource {
         if(survey)roofs.set(key,survey);
       }
       let payload=0,environmentDropped=false,buildingBytes=0;
-      for(const id of ordered){
+      const prefetch=index=>{
+        const key=tileKey(ordered[index]);
+        if(warm.has(`${key}:${Number(includeBuildings)}`)||this.encoded.peek(key))return;
+        const task=download(key);
+        task.catch(()=>{});
+        pending.set(key,task);
+      };
+      if(concurrency===2)prefetch(0);
+      for(const [index,id] of ordered.entries()){
         aborted(signal);const key=tileKey(id),cacheKey=`${key}:${Number(includeBuildings)}`;let tile=warm.get(cacheKey);
         warm.delete(cacheKey);
+        if(concurrency===2&&index+1<ordered.length&&attempts<grant)prefetch(index+1);
         if(!tile){
           let encoded=this.encoded.get(key);
           const needsDownload=!encoded;
           if(needsDownload){
-            const bytes=await request(`${TILESET}/${key}.vector.pbf`);
-            encoded={bytes,digest:await sha(bytes)};
+            encoded=await (pending.get(key)??download(key));
+            pending.delete(key);
           }
           tile=applyLoireTrailSurvey(decodeVectorSnapshot(encoded.bytes,id,{providerId:TILESET,
             version:this.metadata.version,digest:encoded.digest},includeBuildings));
@@ -164,7 +180,11 @@ export class RoadSource {
         ...(tiles.some(tile=>tile.trailSurveyRevision)?[LOIRE_TRAIL_CREDIT]:[])].join(' · ');
       return {tiles:includeBuildings?stitchBuildingTiles(tiles):tiles,attribution,attempts,sourceZoom:z,
         cacheBytes:this.accountedBytes,cacheHits:this.cache.hits,decodedSnapshots:this.decodedSnapshots};
-    }catch(error){error.attempts=attempts;throw error;}
+    }catch(error){
+      batch.abort();
+      await Promise.allSettled(pending.values());
+      error.attempts=attempts;throw error;
+    }
   }
 }
 /** Deterministic, explicitly fictitious centerlines for geometry regression. */
