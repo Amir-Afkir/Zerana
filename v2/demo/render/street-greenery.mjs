@@ -9,7 +9,7 @@ import { STREET_TRAFFIC_MODELS } from '../../src/generation/roads/traffic-layout
 import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 import { treeInstanceAppearance } from './woodland-canopy.mjs';
 import { clearHedgeEntrances } from './district-frontage.mjs';
-import { buildGroundPlants, canRenderGroundPlants, groundPlantGeometry, groundPlantMaterial } from './ground-plants.mjs';
+import { buildGroundPlants, canRenderGroundPlants, groundPlantGeometry, groundPlantMaterial, prepareGroundPlantPlots } from './ground-plants.mjs';
 
 const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
@@ -338,7 +338,12 @@ export class StreetGreeneryView {
     this.windTime = {value:0};
   }
 
-  stage(cell, bundle, gardenPlants = [], building) {
+  stage(cell, bundle, gardenPlants = [], building, plots) {
+    const work=this.prepare(cell,bundle,gardenPlants,building,plots);
+    for(let result=work.next();;result=work.next())if(result.done)return result.value;
+  }
+
+  *prepare(cell, bundle, gardenPlants = [], building, plots) {
     const dressing = bundle.dressing ?? (bundle.buildings && districtStreetDressing(cell.packet, bundle.buildings,
       [bundle.roadSurface, bundle.water].filter(Boolean)));
     const { trees=[], lamps=[], furnishings: streetFurniture=[], ferns=[], traffic:signs=[] } = dressing??{};
@@ -382,7 +387,7 @@ export class StreetGreeneryView {
         mesh.userData.hedge = true;
       }
       attach(mesh);
-      if (!distantBuild) return;
+      if (!distantBuild) return true;
       const distant = new THREE.InstancedMesh(geometryFor(name + '-distance', distantBuild), mesh.material, mesh.count);
       distant.name = name + '-distance';
       distant.instanceMatrix = mesh.instanceMatrix;
@@ -391,6 +396,7 @@ export class StreetGreeneryView {
       distant.visible = false;
       attach(distant);
       loadLevels.push({ near: mesh, distant });
+      return true;
     };
     const appendPlant = (species, entries, fallback, shadows) => {
       if (!entries.length) return;
@@ -406,7 +412,9 @@ export class StreetGreeneryView {
       });
       plants.push({ entries, levels, range: PLANT_LOD[species], bands: new Uint8Array(entries.length),
         matrices: levels[0].instanceMatrix.array.slice(), colors: levels[0].instanceColor?.array.slice() });
+      return true;
     };
+    let committed=false;
     try {
       let groundPlants=null;
       if (canRenderGroundPlants(cell.packet,bundle.landCover)) {
@@ -415,30 +423,35 @@ export class StreetGreeneryView {
           this.view.haze?.apply(material);
           this.materials.set('ground-plants',material);
         }
-        groundPlants=buildGroundPlants(cell,bundle,building,geometryFor('ground-plants',groundPlantGeometry),
+        const roots=plots??prepareGroundPlantPlots(cell.packet,bundle.landCover,bundle.buildings,
+          [bundle.roadSurface,bundle.water].filter(Boolean),building?.approaches);
+        groundPlants=buildGroundPlants(roots,geometryFor('ground-plants',groundPlantGeometry),
           this.materials.get('ground-plants'));
         if (groundPlants) {
           group.add(groundPlants);
           meshes.push(groundPlants);
           resources.push(groundPlants.geometry);
+          yield;
         }
       }
-      appendPlant('oak', trees.filter(tree => !tree.variant || tree.variant === 'woodland' || tree.variant === 'street' ||
+      if(appendPlant('oak', trees.filter(tree => !tree.variant || tree.variant === 'woodland' || tree.variant === 'street' ||
         (!bundle.dressing && tree.variant==='orchard')),
-        band => band ? woodlandTreeGeometry(0) : treeGeometry('woodland', true), true);
-      appendPlant('pine', trees.filter(tree => tree.variant === 'conifer'), band => treeGeometry('conifer', !band), true);
-      appendPlant('fern', ferns, () => treeGeometry('scrub', true), false);
+        band => band ? woodlandTreeGeometry(0) : treeGeometry('woodland', true), true))yield;
+      if(appendPlant('pine', trees.filter(tree => tree.variant === 'conifer'), band => treeGeometry('conifer', !band), true))yield;
+      if(appendPlant('fern', ferns, () => treeGeometry('scrub', true), false))yield;
       if (bundle.dressing) {
         for (const variant of ['scrub','orchard']) {
           for (const batch of treeBatches(trees.filter(tree => tree.variant === variant), cell.packet.bounds)) {
-            append('procedural-trees-' + variant, () => treeGeometry(variant), batch, 'tree', false,
-              () => treeGeometry(variant, true));
+            if(append('procedural-trees-' + variant, () => treeGeometry(variant), batch, 'tree', false,
+              () => treeGeometry(variant, true)))yield;
           }
         }
       }
-      append('procedural-street-lamps', lampGeometry, lamps, 'lamp');
-      for (const model of STREET_TRAFFIC_MODELS) append('procedural-traffic-'+model,()=>paintedGeometry(trafficModelParts(model)),
-        traffic.filter(item=>item.model===model),'traffic');
+      if(append('procedural-street-lamps', lampGeometry, lamps, 'lamp'))yield;
+      for (const model of STREET_TRAFFIC_MODELS){
+        if(append('procedural-traffic-'+model,()=>paintedGeometry(trafficModelParts(model)),
+          traffic.filter(item=>item.model===model),'traffic'))yield;
+      }
       if (vehicles.length) {
         this.loadVehicles();
         for(const body of ['hatchback','estate']){
@@ -459,11 +472,12 @@ export class StreetGreeneryView {
           attach(near);
           attach(distant);
           loadLevels.push({near,distant,body,vehicles:batch});
+          yield;
         }
       }
       for (const kind of ['hedge','bench','bin','bollard','bus_shelter','bus_stop','memorial','fence','wood_fence','stump','boulder','vine','soccer_goal','basket','swing']) {
-        append('procedural-furniture-' + kind, () => furnitureGeometry(kind),
-          furnishings.filter(item => item.kind === kind), kind, kind !== 'hedge');
+        if(append('procedural-furniture-' + kind, () => furnitureGeometry(kind),
+          furnishings.filter(item => item.kind === kind), kind, kind !== 'hedge'))yield;
       }
       if (!meshes.length) return null;
       cell.root.add(group);
@@ -480,12 +494,18 @@ export class StreetGreeneryView {
       const groundGeometry=groundPlants?.geometry;
       const groundBytes=groundGeometry ? [groundGeometry.index,...Object.values(groundGeometry.attributes)]
         .reduce((sum,attribute)=>sum+attribute.array.byteLength,groundPlants.userData.selection.plots.byteLength) : 0;
+      committed=true;
       return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, vehicles, traffic, loadLevels, plants, groundPlants,
         lastLodUpdate: -Infinity, uploadCursor: 0, stats: { bytes: bytes + plantBytes + groundBytes }, disposed: false };
-    } catch (error) {
-      group.removeFromParent();
-      for (const resource of resources) resource.dispose();
-      throw error;
+    } finally {
+      if(!committed){
+        group.removeFromParent();
+        for(const resource of resources){
+          cell.resources.delete(resource);
+          this.view.resources?.delete(resource);
+          resource.dispose();
+        }
+      }
     }
   }
 

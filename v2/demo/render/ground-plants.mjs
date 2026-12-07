@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { groundPlantPlots, supportsGroundPlants } from '../../src/generation/dressing/street-greenery.ts';
-import { districtApproach } from './district-paving.mjs';
+import { districtApproach } from './district-approaches.mjs';
 
 const FADE_START = 13;
 export const GROUND_PLANT_RANGE = 24;
@@ -105,10 +105,9 @@ export function groundPlantMaterial(windTime) {
   return material;
 }
 
-export function buildGroundPlants(cell,bundle,building,base,material) {
-  const packet=cell.packet;
+export function prepareGroundPlantPlots(packet,cover,buildings,surfaces,approaches=[]) {
   // Synthetic footpaths are drawn by the ground shader. Reserve their exact runs at the same thresholds.
-  const paths=(building?.approaches??[]).map(approach=>({ ...approach,distance:districtApproach(packet,approach).distance }))
+  const paths=approaches.map(approach=>({ ...approach,distance:districtApproach(packet,approach).distance }))
     .filter(({distance})=>distance>.08&&distance<=14);
   const clear=([x,,z],radius)=>!paths.some(({center,outward,width,distance})=>{
     const dx=x-center[0], dz=z-center[2];
@@ -117,8 +116,10 @@ export function buildGroundPlants(cell,bundle,building,base,material) {
     const extra=Math.max(0,radius-.17);
     return along>=-.14-extra && along<=distance+.16+extra && Math.abs(side)<=Math.max(.56,width*.5+.12)+.12+extra;
   });
-  const plots=groundPlantPlots(packet,bundle.landCover,bundle.buildings,
-    [bundle.roadSurface,bundle.water].filter(Boolean),clear);
+  return groundPlantPlots(packet,cover,buildings,surfaces,clear);
+}
+
+export function buildGroundPlants(plots,base,material) {
   if (!plots.length) return null;
   const geometry=new THREE.InstancedBufferGeometry().copy(base);
   geometry.instanceCount=0;

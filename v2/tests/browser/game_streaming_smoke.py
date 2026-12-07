@@ -25,12 +25,13 @@ STREET = dict(longitude=1.9493645966796875, latitude=47.9324465364409, heading=m
 PARKING = dict(longitude=1.949271205219017, latitude=47.93241164169907, heading=math.pi / 2)
 
 
-async def setup(browser, url, location, delay_material=None, *, extra_save=None):
+async def setup(browser, url, location, delay_material=None, *, extra_save=None, allow_provider=False):
     context = await browser.new_context(viewport={'width': 800, 'height': 540})
     save = dict(version=1, introComplete=True, name='Camille', homeQuery='Quartier de test', health=100,
                 checkpoint={'source':'district','pitch':0,**location}, **(extra_save or {}))
     await context.add_init_script(f'localStorage.setItem("zerana.save",{json.dumps(json.dumps(save))})')
-    await context.route('https://api.mapbox.com/**', lambda route: route.abort())
+    if not allow_provider:
+        await context.route('https://api.mapbox.com/**', lambda route: route.abort())
     if delay_material:
         await context.route('**/assets/street-materials-*.webp', delay_material)
     page = await context.new_page()
@@ -124,6 +125,7 @@ async def verify_crossing(browser, url):
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await playing(page)
         assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.preparation.workerAdoptions > 0')
+        assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.preparation.workerPlantCells > 0')
         assert await page.evaluate('window.__ZERANA_TERRAIN_DEBUG__.scanWorkerDecodes > 0')
         await page.wait_for_function('''() => {
           const stream=window.__ZERANA_STREAM_DEBUG__, ready=window.__ZERANA_DISTRICT_DEBUG__.prefetchedKeys;
@@ -168,12 +170,20 @@ async def verify_lazy_door(browser, url):
         prompt = page.get_by_role('button', name='Ouvrir la porte', exact=True)
         actor = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
         start = await page.evaluate(actor)
-        await page.keyboard.down('ArrowUp')
-        try:
-            await page.wait_for_function(f'origin=>Math.hypot(...Object.keys(origin).map(k=>origin[k]-{actor}[k]))>1.3',
-                                         arg=start, timeout=8000, polling='raf')
-        finally:
-            await page.keyboard.up('ArrowUp')
+        # Stop on the same animation frame as the distance check to avoid
+        # overshooting into interaction range while the browser returns to Python.
+        await page.evaluate(f"""origin => new Promise((resolve,reject) => {{
+            const input=kind=>window.dispatchEvent(new KeyboardEvent(kind,{{code:'ArrowUp',bubbles:true}}));
+            const deadline=performance.now()+8000;
+            input('keydown');
+            const next=now=>{{
+                const distance=Math.hypot(...Object.keys(origin).map(key=>origin[key]-{actor}[key]));
+                if(distance>1.3){{input('keyup');resolve();}}
+                else if(now>=deadline){{input('keyup');reject(new Error('Door approach did not advance'));}}
+                else requestAnimationFrame(next);
+            }};
+            requestAnimationFrame(next);
+        }})""", start)
         await page.wait_for_function(loaded + ' === 1', timeout=9000)
         assert not await prompt.is_visible()
         assert not await page.evaluate('JSON.parse(localStorage.getItem("zerana.save")).doors?.length')

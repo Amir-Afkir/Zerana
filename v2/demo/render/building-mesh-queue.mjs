@@ -2,6 +2,7 @@ import { streamCellKey } from '../../src/streaming/selection.ts';
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { StreamWorkerPool } from '../streaming/worker-pool.mjs';
 import { districtMapPoint } from './district-paving.mjs';
+import { canRenderGroundPlants } from './ground-plants.mjs';
 
 const QUEUE_LIMIT=2;
 
@@ -14,6 +15,16 @@ function street(road) {
   if(!index)return;
   const {positions,walkableIndices:indices}=road.packet;
   return {positions,indices,collider:road.streetCollider??road.bundle.streetCollider};
+}
+
+function plantInput(road,packet) {
+  const {landCover,water}=road.bundle;
+  if(!canRenderGroundPlants(packet,landCover))return;
+  const {bounds,wallStart,uvs,indices,shoreMaterial}=packet;
+  const surface=({positions,indices})=>({positions,indices});
+  const cover=landCover&&{cellKey:landCover.cellKey,size:landCover.size,materialIds:landCover.materialIds,rgba:landCover.rgba};
+  return {terrain:{...ground(packet),bounds,wallStart,uvs,indices,shoreMaterial},cover,
+    surfaces:[surface(road.packet),...(water?[surface(water)]:[])]};
 }
 
 function neighbourBounds(packet,buildings) {
@@ -46,6 +57,10 @@ export class BuildingMeshQueue {
   get enabled(){return typeof Worker==='function'&&Boolean(this.view.renderer);}
   get available(){return this.enabled&&this.requests.size<QUEUE_LIMIT&&this.pool?.available!==0;}
 
+  needsPreparation(road){
+    return !!road&&(!!road.buildings?.buildings.length||canRenderGroundPlants(road.cell.packet,road.bundle.landCover));
+  }
+
   workerPool(){
     return this.pool??=new StreamWorkerPool(1,()=>new Worker(new URL('./building-mesh.worker.mjs',import.meta.url),{type:'module'}));
   }
@@ -71,25 +86,27 @@ export class BuildingMeshQueue {
     const pool=this.workerPool();
     const {packet}=road.cell;
     const {level}=packet.id;
-    const {scale,west,north,east,south}=neighbourBounds(packet,road.buildings.buildings);
     const dependencies=[];
-    for(let cy=Math.max(0,north);cy<=Math.min(scale-1,south);cy++)for(let cx=west;cx<=east;cx++){
-      const id={scheme:'web-mercator',level,x:(cx+scale)%scale,y:cy};
-      if(id.x===packet.id.x&&id.y===packet.id.y)continue;
-      const key=streamCellKey(id);
-      dependencies.push({id,key,cell:this.view.findCell(id),road:this.roads.records.get(key)});
+    if(road.buildings?.buildings.length){
+      const {scale,west,north,east,south}=neighbourBounds(packet,road.buildings.buildings);
+      for(let cy=Math.max(0,north);cy<=Math.min(scale-1,south);cy++)for(let cx=west;cx<=east;cx++){
+        const id={scheme:'web-mercator',level,x:(cx+scale)%scale,y:cy};
+        if(id.x===packet.id.x&&id.y===packet.id.y)continue;
+        const key=streamCellKey(id);
+        dependencies.push({id,key,cell:this.view.findCell(id),road:this.roads.records.get(key)});
+      }
     }
     const key=streamCellKey(packet.id);
     // Include the actual road, survey/footprint packet and every adjacent
     // surface queried by the approaches. The cache retains no source packets.
     const mode=Object.values(options).map(Boolean).join('/');
     const revision=[this.identity(packet),this.identity(road.buildings),this.identity(road.packet),
-      mode,...dependencies.flatMap(dep=>[dep.key,
+      this.identity(road.bundle.landCover),this.identity(road.bundle.water),mode,...dependencies.flatMap(dep=>[dep.key,
         this.identity(dep.cell?.packet),this.identity(dep.road?.packet)])].join('/');
     const cached=this.retained.get(key);
     if(cached?.revision===revision){
       this.requests.set(road,{state:'ready',dependencies:dependencies.filter(dep=>cached.read.has(dep.key)),
-        mode,prepared:cached.prepared});
+        mode,prepared:cached.prepared,plots:cached.plots});
       this.reused++;
       return;
     }
@@ -98,15 +115,17 @@ export class BuildingMeshQueue {
     const controller=new AbortController(),request={controller,dependencies,mode,state:'waiting'};
     this.requests.set(road,request);
     pool.run({key,revision:++this.serial},
-      {buildings:road.buildings,terrain:ground(packet),options,street:street(road),neighbours},controller.signal).then(result=>{
+      {buildings:road.buildings,terrain:ground(packet),options,street:street(road),neighbours,
+        plants:plantInput(road,packet)},controller.signal).then(result=>{
       if(controller.signal.aborted)return;
       request.state='ready';
       request.prepared=result.prepared;
+      request.plots=result.plots;
       const read=new Set(result.neighboursRead);
       request.dependencies=dependencies.filter(dep=>read.has(dep.key));
       const prepared=result.prepared;
-      const bytes=prepared?prepared.stats.bytes+prepared.doors.length*16384+4096:256;
-      this.retained.set(key,{revision,prepared,read},bytes);
+      const bytes=(prepared?prepared.stats.bytes+prepared.doors.length*16384+4096:256)+(result.plots?.byteLength??0);
+      this.retained.set(key,{revision,prepared,read,plots:result.plots},bytes);
       this.completed++;
       this.maxMs=Math.max(this.maxMs,result.meshMs);
     },()=>{

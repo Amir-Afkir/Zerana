@@ -83,12 +83,15 @@ export class DistrictDetails {
     this.preparedCells=0;
     this.preparationFallbacks=0;
     this.maxCommitMs=0;
+    this.maxGreeneryStageMs=0;
+    this.workerPlantCells=0;
     this.report();
   }
 
   release(detail) {
     if (!detail) return;
     detail.preparation?.controller.abort();
+    detail.greeneryWork?.return();
     if (this.pendingInterior?.detail===detail) this.cancelInterior();
     const terrain = detail.road.bundle.packet;
     detail.shelter?.owner.release(detail.shelter);
@@ -385,13 +388,13 @@ export class DistrictDetails {
       if (key) this.pending = { key, road: this.roads.records.get(key), stage: 'building-mesh' };
     }
     const detail = this.pending;
-    if(this.meshQueue.enabled&&detail?.stage==='building-mesh'&&detail.road.buildings?.buildings.length&&
+    if(this.meshQueue.enabled&&detail?.stage==='building-mesh'&&this.meshQueue.needsPreparation(detail.road)&&
       !this.meshQueue.requests.has(detail.road)){
       this.meshQueue.start(detail.road,this.buildings.meshOptions(),true);
     }else if(this.meshQueue.available&&detail){
       for(const key of candidates){
         const road=availableRoad(key);
-        if(!road?.buildings?.buildings.length||this.meshQueue.requests.has(road)||
+        if(!this.meshQueue.needsPreparation(road)||this.meshQueue.requests.has(road)||
           road===detail.road&&detail.stage!=='building-mesh')continue;
         this.meshQueue.start(road,this.buildings.meshOptions());
         break;
@@ -399,7 +402,7 @@ export class DistrictDetails {
     }
     if (detail) try {
       if (detail.stage === 'failed') throw new Error('DISTRICT_SHADER');
-      if (detail.stage === 'building-mesh' && detail.road.buildings?.buildings.length) {
+      if (detail.stage === 'building-mesh' && this.meshQueue.needsPreparation(detail.road)) {
         const road = detail.road;
         const job=this.meshQueue.get(road,this.buildings.meshOptions());
         if(this.meshQueue.enabled&&(!job||job.state==='waiting')){
@@ -415,10 +418,12 @@ export class DistrictDetails {
           if (changed) this.report();
           return changed;
         }
-        if(job?.state==='ready')detail.building=this.buildings.stagePrepared(road.cell,road.buildings,job.prepared);
-        else{
+        if(job?.state==='ready'){
+          detail.plots=job.plots;
+          if(job.prepared)detail.building=this.buildings.stagePrepared(road.cell,road.buildings,job.prepared);
+        }else{
           if(job)this.meshQueue.fallbacks++;
-          detail.building=this.buildings.stage(road.cell, road.buildings, road.streetIndex??road.bundle.streetIndex,id=>{
+          if(road.buildings?.buildings.length)detail.building=this.buildings.stage(road.cell, road.buildings, road.streetIndex??road.bundle.streetIndex,id=>{
             const neighbour=this.roads.records.get(streamCellKey(id));
             return neighbour?.streetIndex??neighbour?.bundle.streetIndex;
           });
@@ -426,12 +431,28 @@ export class DistrictDetails {
         this.meshQueue.cancel(road);
         detail.stage = 'greenery-mesh';
       } else if (detail.stage === 'greenery-mesh' || detail.stage === 'building-mesh') {
+        const started=performance.now();
         const road = detail.road;
-        const gardenPlants=detail.building?.gardenWalls.flatMap(wall=>wall.plant?[wall.plant]:[]);
-        if (this.stream.config.profile === 'district'||road.bundle.dressing||road.bundle.landCover?.parkingPaint||
-          canRenderGroundPlants(road.bundle.packet,road.bundle.landCover)) detail.trees = this.greenery.stage(road.cell,
-          { ...road.bundle, buildings: road.buildings, roadSurface: road.packet, streetIndex:road.streetIndex??road.bundle.streetIndex,
-            districtParking:Boolean(this.driving && this.stream.config.profile==='district') },gardenPlants,detail.building);
+        if(!detail.greeneryWork&&(this.stream.config.profile==='district'||road.bundle.dressing||
+          road.bundle.landCover?.parkingPaint||canRenderGroundPlants(road.bundle.packet,road.bundle.landCover))){
+          const gardenPlants=detail.building?.gardenWalls.flatMap(wall=>wall.plant?[wall.plant]:[]);
+          detail.greeneryWork=this.greenery.prepare(road.cell,{...road.bundle,buildings:road.buildings,roadSurface:road.packet,
+            streetIndex:road.streetIndex??road.bundle.streetIndex,districtParking:Boolean(this.driving&&this.stream.config.profile==='district')},
+            gardenPlants,detail.building,detail.plots);
+        }
+        let next;
+        if(detail.greeneryWork){
+          do{next=detail.greeneryWork.next();}while(!next.done&&performance.now()<deadline);
+        }
+        this.maxGreeneryStageMs=Math.max(this.maxGreeneryStageMs??0,performance.now()-started);
+        if(next&&!next.done){
+          if(changed)this.report();
+          return changed;
+        }
+        detail.trees=next?.value;
+        detail.greeneryWork=null;
+        if(detail.plots)this.workerPlantCells++;
+        detail.plots=null;
         const bytes = (detail.building?.stats.bytes || 0) + (detail.trees?.stats.bytes || 0);
         for (const [key, record] of this.records) if (this.bytes + bytes > this.geometryBudget && !shown.has(key) &&
           !active?.has(key) && (!wanted?.has(key) || active?.has(detail.key))) {
@@ -527,7 +548,8 @@ export class DistrictDetails {
     }));
     window.__ZERANA_DISTRICT_DEBUG__ = { cells, residentBytes: this.bytes, maxGeometryBytes: this.geometryBudget,
       failedCells: this.failedCells,
-      preparation:{workerAdoptions:this.preparedCells??0,fallbacks:this.preparationFallbacks??0,maxCommitMs:this.maxCommitMs??0},
+      preparation:{workerAdoptions:this.preparedCells??0,fallbacks:this.preparationFallbacks??0,maxCommitMs:this.maxCommitMs??0,
+        workerPlantCells:this.workerPlantCells??0,maxGreeneryStageMs:this.maxGreeneryStageMs??0},
       buildingMeshWorker:{completed:this.meshQueue.completed,maxMs:this.meshQueue.maxMs,fallbacks:this.meshQueue.fallbacks,
         reused:this.meshQueue.reused,retainedBytes:this.meshQueue.retained.bytes},
       importedFurnitureModels:this.greenery.furniture?.size??0,

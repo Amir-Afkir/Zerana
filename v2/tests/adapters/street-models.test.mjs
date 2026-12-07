@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { Group, Vector3, Matrix4, PerspectiveCamera, Texture, TextureLoader } from 'three';
+import { Group, InstancedMesh, Vector3, Matrix4, PerspectiveCamera, Texture, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeStreetModel, loadStreetFoliage, prepareStreetFurniture, STREET_FURNITURE_MODELS } from '../../demo/render/street-models.mjs';
 import { StreetGreeneryView } from '../../demo/render/street-greenery.mjs';
@@ -85,6 +85,34 @@ test('imported vegetation selects exactly one level per plant and retains its me
   view.remove(handle);
   view.dispose();
   assert.equal(resources.size, 0);
+});
+
+test('budgeted street greenery keeps the same ordered instances and releases unfinished cells',t=>{
+  const resources=new Set();
+  const view=new StreetGreeneryView({resources,own(resource){resources.add(resource);}});
+  const cell=()=>({packet:{bounds:{min:[0,0,0],max:[30,0,30]}},root:new Group(),resources:new Set()});
+  const tree={position:[4,0,6],bearingRad:0,radiusMeters:1,heightMeters:4,variant:'conifer',leafTint:0};
+  const fern={...tree,position:[1,0,2],radiusMeters:.5,heightMeters:.6};
+  const bundle={dressing:{trees:[tree],ferns:[fern],lamps:[]}};
+  const abandoned=cell(),work=view.prepare(abandoned,bundle);
+  const disposed=t.mock.method(InstancedMesh.prototype,'dispose');
+  assert.equal(work.next().done,false);
+  assert.equal(abandoned.root.children.length,0);
+  work.return();
+  assert.equal(disposed.mock.callCount(),2);
+  assert.equal(resources.size,0);
+
+  const whole=view.stage(cell(),bundle),parts=view.prepare(cell(),bundle);
+  let step=parts.next(),yields=0;
+  while(!step.done){yields++;step=parts.next();}
+  assert.ok(yields>=2);
+  const instances=handle=>handle.meshes.map(mesh=>[mesh.name,mesh.instanceMatrix.array,mesh.instanceColor?.array]);
+  assert.deepEqual(instances(step.value),instances(whole));
+  assert.deepEqual(step.value.stats,whole.stats);
+  view.remove(whole);
+  view.remove(step.value);
+  view.dispose();
+  assert.equal(resources.size,0);
 });
 
 test('the distant and street canopies borrow one atlas with a shared lifetime',async t=>{

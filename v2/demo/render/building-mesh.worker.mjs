@@ -1,6 +1,7 @@
 import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { streamCellKey } from '../../src/streaming/selection.ts';
 import { exportBuildingMeshes, prepareBuildingMeshes } from './building-view.mjs';
+import { prepareGroundPlantPlots } from './ground-plants.mjs';
 
 function streetIndex(source) {
   if(!source)return;
@@ -23,8 +24,12 @@ self.onmessage=({data})=>{
       if(neighbour)return {packet:neighbour.packet,street:streetIndex(neighbour.street)};
     };
     const started=performance.now();
-    const {prepared,buffers}=exportBuildingMeshes(prepareBuildingMeshes(job.buildings,job.terrain,job.options,streetIndex(job.street),findNeighbour));
-    self.postMessage({kind:'result',ticket,prepared,neighboursRead:[...read],meshMs:performance.now()-started},buffers);
+    const result=job.buildings?.buildings.length
+      ? prepareBuildingMeshes(job.buildings,job.terrain,job.options,streetIndex(job.street),findNeighbour) : null;
+    const {prepared,buffers}=exportBuildingMeshes(result);
+    const plots=job.plants && prepareGroundPlantPlots(job.plants.terrain,job.plants.cover,job.buildings,job.plants.surfaces,prepared?.approaches);
+    if(plots)buffers.push(plots.buffer);
+    self.postMessage({kind:'result',ticket,prepared,plots,neighboursRead:[...read],meshMs:performance.now()-started},buffers);
   }catch{
     self.postMessage({kind:'error',ticket,code:'BUILDING_MESH_WORKER'});
   }
