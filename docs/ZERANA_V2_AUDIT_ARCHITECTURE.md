@@ -337,7 +337,11 @@ Sur un toit partagé entre deux cellules, les mesures synthétiques concordent �
 
 Le budget des tuiles peut supprimer les bâtiments détaillés de tuiles périphériques. Les fragments de bord nécessaires aux grandes emprises sont conservés dans un budget temporaire de 256 Kio. Dans la vue aérienne de Place d’Arc, l’enveloppe se répartit sur 17 cellules et ajoute 586 triangles en collision. Trois tronçons de tunnel restent présents dans la même fenêtre. Les trajectoires souterraines et les finitions du centre commercial demandent encore une validation dédiée.
 
-Les parcours de conduite de 125 m à Semoy et 202 m à Orléans ont un 99e centile de 16,8 ms et zéro attente de terrain. Une image dépasse 50 ms à Orléans. Les quatre cadrages fixes conservent les mêmes toitures du générateur de proximité et les 40 raccords de relief concordent sur chaque site.
+Les tunnels cartographiés peuvent comporter une bifurcation interne. Si exactement deux extrémités de la composante rejoignent une voie de surface compatible, le générateur retient un tracé entre elles en tenant compte de la longueur et des changements de direction. Les tracés restent sur les segments cartographiés. Les cas à plus de deux débouchés demandent une reconstruction de leur carrefour souterrain. [Générateur de profils routiers](../v2/src/generation/bridges/profiles.ts)
+
+À Place d’Arc, cette règle ajoute le passage Copernic sur environ 100 m entre ses deux portails. Les sondes du moteur physique sur le passage relèvent une baisse de 0,47 à 2,80 m par rapport à la surface précédente aux points comparés. La vérification des quatre cadrages retrouve les mêmes signatures de toiture et aucun écart sur les 160 raccords de terrain comparés. Sur les parcours distincts en surface de 125 m à Semoy et de 202 m à Orléans, le 99e centile est de 16,8 ms et le véhicule n’attend jamais le terrain sur ces deux essais.
+
+La traversée complète de Copernic reste à valider. Sur le trajet de 123 m qui inclut les approches, la voiture s’arrête après 102 m depuis le sud et 9 m depuis le nord. Les deux arrêts surviennent près du débouché nord, où le relief empiète visiblement sur la chaussée, sans attente de chargement du terrain.
 
 ## Géométrie lointaine pendant le passage au décor détaillé
 

@@ -61,6 +61,9 @@ const SAMPLE_METERS=3;
 const MAX_CHAIN_EDGES=64;
 const RAIL_DECK_WIDTH_METERS=3.05;
 const RAIL_APPROACH_METERS=112;
+// Surveyed service tunnels include right-angle junctions. Keep rejecting
+// reversals that would make adjacent cross-sections overlap.
+const TUNNEL_MIN_ALIGNMENT=-.12;
 
 interface Node {
   readonly key: string;
@@ -143,7 +146,59 @@ function joinSourcePorts(nodes:ReadonlyMap<string,Node>,level:number):ReadonlyMa
   return partners;
 }
 
-function traces(edges:readonly RoadEdge[],level:number,keyPrefix='bridge-v1'):Trace[] {
+function branchedTunnelTraces(nodes:ReadonlyMap<string,Node>,partners:ReadonlyMap<string,Node>,keyPrefix:string,
+  hasPortal:(node:Node)=>boolean):Trace[] {
+  const visited=new Set<string>(),result:Trace[]=[];
+  const next=(node:Node,edge:RoadEdge)=>nodes.get(bridgeNodeKey(edge,other(edge,node.point)))!;
+  for(const junction of nodes.values()){
+    if(junction.edges.length<3||visited.has(junction.key))continue;
+    const component=[junction],portals:Node[]=[];
+    visited.add(junction.key);
+    for(let i=0;i<component.length;i++){
+      const node=component[i]!,partner=partners.get(node.key);
+      if(node.edges.length===1&&!partner&&hasPortal(node))portals.push(node);
+      for(const adjacent of [...node.edges.map(edge=>next(node,edge)),...(partner?[partner]:[])]){
+        if(visited.has(adjacent.key))continue;
+        visited.add(adjacent.key);component.push(adjacent);
+      }
+    }
+    if(portals.length!==2||component.length>MAX_CHAIN_EDGES)continue;
+    portals.sort((a,b)=>a.key.localeCompare(b.key));
+    const [start,end]=portals as [Node,Node];
+    const attributes=start.edges[0]!.attributes,width=bridgeWidth(attributes);
+    if(width===undefined)continue;
+    const key=`${keyPrefix}/${stratum(attributes)}/${pointKey(start.point)}/${pointKey(end.point)}`;
+    if(key.length>LIMITS.maxKeyLength)continue;
+    type Candidate={node:Node; edge:string; cost:number; points:Point2[]};
+    const queue:Candidate[]=[{node:start,edge:'',cost:0,points:[xy(start.point)]}];
+    const settled=new Set<string>();
+    while(queue.length){
+      queue.sort((a,b)=>b.cost-a.cost||b.node.key.localeCompare(a.node.key)||b.edge.localeCompare(a.edge));
+      const current=queue.pop()!;
+      const state=`${current.node.key}/${current.edge}`;
+      if(settled.has(state))continue;
+      settled.add(state);
+      if(current.node===end){
+        result.push({key,attributes,width,points:current.points,ends:[start.point,end.point]});
+        break;
+      }
+      const previous=current.points.at(-2),point=current.points.at(-1)!;
+      for(const edge of current.node.edges){
+        if(edge.key===current.edge)continue;
+        const reached=next(current.node,edge),partner=partners.get(reached.key);
+        let target=near(xy(reached.point),point[0]);
+        if(partner)target=mix(target,near(xy(partner.point),target[0]),.5);
+        const run=distance(point,target),alignment=previous?cosine(delta(previous,point),delta(point,target)):1;
+        if(run<.03||alignment<TUNNEL_MIN_ALIGNMENT)continue;
+        queue.push({node:partner??reached,edge:edge.key,cost:current.cost+run+(1-alignment)*width,
+          points:[...current.points,target]});
+      }
+    }
+  }
+  return result;
+}
+
+function traces(edges:readonly RoadEdge[],level:number,keyPrefix='bridge-v1',hasTunnelPortal?:(node:Node)=>boolean):Trace[] {
   const nodes=new Map<string,Node>();
   for(const edge of edges)for(const point of [edge.a,edge.b]){
     const key=bridgeNodeKey(edge,point),node=nodes.get(key)??{key,point,edges:[]};
@@ -165,7 +220,7 @@ function traces(edges:readonly RoadEdge[],level:number,keyPrefix='bridge-v1'):Tr
       let p=near(xy(end),points.at(-1)![0]);
       if(partner)p=mix(p,near(xy(partner.point),p[0]),.5);
       const previous=points.at(-1)!, before=points.at(-2);
-      if(distance(previous,p)<.03||(before&&cosine(delta(before,previous),delta(previous,p))<.25))break;
+      if(distance(previous,p)<.03||(before&&cosine(delta(before,previous),delta(previous,p))<(hasTunnelPortal?TUNNEL_MIN_ALIGNMENT:.25)))break;
       points.push(p);
       if(next.edges.length===1&&!partner){ node=next;complete=true;break; }
       const choices=partner?.edges??next.edges.filter(candidate=>candidate.key!==edge.key);
@@ -177,7 +232,7 @@ function traces(edges:readonly RoadEdge[],level:number,keyPrefix='bridge-v1'):Tr
     const key=`${keyPrefix}/${stratum(attributes)}/${pointKey(start.point)}/${pointKey(node.point)}`;
     if(complete&&key.length<=LIMITS.maxKeyLength)result.push({key,attributes,width,points,ends:[start.point,node.point]});
   }
-  return result;
+  return hasTunnelPortal ? [...result,...branchedTunnelTraces(nodes,partners,keyPrefix,hasTunnelPortal)] : result;
 }
 
 function approachPath(trace:Trace,fromStart:boolean,ground:ReadonlyMap<string,readonly RoadEdge[]>,limit:number,
@@ -288,7 +343,8 @@ export function buildMappedUnderpasses(graph:RoadGraph,terrain:TerrainHeightSour
     }
   }
   const levelAt=waterAt(water),kept:BridgeProfile[]=[],ownership=new Map<string,number>(),n=2**level;
-  for(const trace of traces(tunnels,level,'ramp-v1/underpass')){
+  const hasPortal=(node:Node)=>ground.get(pointKey(node.point))?.some(edge=>sameUse(edge.attributes,node.edges[0]!.attributes))??false;
+  for(const trace of traces(tunnels,level,'ramp-v1/underpass',hasPortal)){
     if(!intersectsOwner(trace,owner)||observations?.excludes(trace.points))continue;
     const spanLength=length(trace.points);
     if(spanLength<8||spanLength>MAX_UNDERPASS_SPAN_METERS||

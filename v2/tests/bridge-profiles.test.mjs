@@ -46,6 +46,27 @@ test('a mapped road underpass follows its joined portals across a vector seam',(
   assert.deepEqual(buildMappedUnderpasses(buildRoadGraph([a,b]),surface,river(3950,4150,9),cellId(16,32768,32768)),[]);
 });
 
+test('a branching mapped tunnel connects its two public approaches along a continuous route',()=>{
+  const ground=attributes('ground');
+  const tunnel=attributes('tunnel',-1);
+  const features=[line([[800,200],[1000,200]],ground),line([[1000,200],[1160,200],[1320,200],[1510,200]],tunnel),
+    line([[1160,200],[1240,270],[1320,200]],tunnel),line([[1510,200],[1740,200]],ground)];
+  const owner=cellId(16,32768,32768),water={...river(0,0,0),footprints:[]};
+  const surface={...terrain,heightAt:p=>p.longitudeRad>1010/scale*2*Math.PI&&p.longitudeRad<1500/scale*2*Math.PI?14.8:10};
+  const underpasses=rows=>buildMappedUnderpasses(buildRoadGraph([tile(32768,rows)]),surface,water,owner);
+  const result=underpasses(features);
+  assert.equal(result.length,1);
+  assert.deepEqual(result,underpasses([...features].reverse()));
+  assert.ok(result[0].stations.every(station=>Math.abs(station.v-mercator(0,200)[1])<1e-10));
+  assert.equal(result[0].coveredClearanceMeters,3.65);
+  const thirdPortal=[...features,line([[1240,270],[1320,370]],tunnel),line([[1320,370],[1440,480]],ground)];
+  assert.deepEqual(underpasses(thirdPortal),[]);
+  const corner=[line([[800,200],[1000,200]],ground),line([[1000,200],[1200,200],[1200,410]],tunnel),
+    line([[1200,200],[1300,200]],tunnel),line([[1200,410],[1200,620]],ground)];
+  const [bent]=underpasses(corner);
+  assert.ok(bent.stations.some(station=>Math.abs(station.u-mercator(1200,410)[0])<1e-10&&station.v>mercator(1200,410)[1]));
+});
+
 test('a quantized river bridge joins deterministically across source tiles',()=>{
   const graph=buildRoadGraph([west,east]),water=river(3600,4600,5);
   const a=buildBridgeProfiles(graph,terrain,water,cellId(16,32768,32768));
