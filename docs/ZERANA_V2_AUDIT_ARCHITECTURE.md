@@ -325,6 +325,10 @@ Sur une fenêtre de 25 cellules rejouée avec les tuiles sources d’Orléans et
 
 Les cadrages fixes de Semoy, Orléans, Converse Street et Tétouan conservent leurs signatures de toiture respectives et leurs 40 raccords de terrain concordent. La vue détaillée d’Orléans retrouve le même total de 98 bâtiments. Elle passe de 1 176 à 1 512 travées détaillées dans les 25 cellules chargées.
 
+Les 247 m étaient la dimension d’un fragment. Les quatre tuiles sources adjacentes réunissent une emprise de 199 × 298 m, avec 61 sommets après simplification. Quatre chargements centrés chacun sur une tuile différente retrouvent la même emprise, le même identifiant et la même tuile propriétaire. La fusion d’une grande emprise attend que toutes les tuiles qui la couvrent aient une couche bâtie disponible pour la même version de la source.
+
+L’assemblage rétablit l’enveloppe dans les données géographiques. La construction du volume principal dans le générateur courant demande encore une géométrie répartie entre les cellules et des ouvertures qui respectent les passages cartographiés en tunnel. Dans le rejeu de douze tuiles d’Orléans, la médiane de l’assemblage est d’environ 148 ms pour chaque version. [Assemblage des tuiles de bâtiments](../v2/demo/buildings/building-seams.mjs)
+
 ## Géométrie lointaine pendant le passage au décor détaillé
 
 Lorsqu’une cellule détaillée reprend l’affichage des bâtiments, le moteur écarte les triangles du décor lointain entièrement inclus dans un texel couvert. Les triangles à cheval sur un bord gardent le masque déjà utilisé par le shader. La même géométrie lointaine reprend le relais lorsque la cellule est libérée. La copie des indices dispose d’un budget séparé de 768 Kio sur le CPU et réutilise le tampon d’indices GPU.

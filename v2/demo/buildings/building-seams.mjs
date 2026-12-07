@@ -12,6 +12,16 @@ const area = polygon => Math.max(0,Math.abs(signedArea(polygon[0]))-
 const points = building => building.outer.length+building.holes.reduce((total,hole)=>total+hole.length,0);
 const intersects = (a,b) => a[0]<b[2]&&b[0]<a[2]&&a[1]<b[3]&&b[1]<a[3];
 
+function hasTileCoverage(box,origin,period,tiles) {
+  const [west,north,east,south]=box.map((value,index)=>
+    (index%2===0 ? origin.x : origin.y)+Math.floor(value/UNITS));
+  for(let y=north;y<=south;y++)for(let x=west;x<=east;x++){
+    const tile=tiles.get(TILE_KEY({x:((x%period)+period)%period,y}));
+    if(!tile?.buildingBytes||tile.buildingError||tile.providerId!==origin.providerId||tile.version!==origin.version)return false;
+  }
+  return true;
+}
+
 /** Reconstruct only contiguous copies of the same provider feature, at the same
  * vertical level. Tile caches remain immutable, so the load order cannot change
  * the owner or the geometry chosen for a boundary building. */
@@ -71,8 +81,12 @@ export function stitchBuildingTiles(tiles) {
       if(!owner) continue;
       const metresPerUnit=2*Math.PI*6378137/(scale*Math.cosh(Math.PI*(1-2*(y+.5)/period)));
       const width=(box[2]-box[0])*metresPerUnit, depth=(box[3]-box[1])*metresPerUnit;
-      if(Math.max(width,depth)>BUILDING_LIMITS.maxFootprintSpanMeters||
-        Math.min(width,depth)<BUILDING_LIMITS.minFootprintSpanMeters) continue;
+      if(Math.min(width,depth)<BUILDING_LIMITS.minFootprintSpanMeters) continue;
+      // Source reconstruction keeps the whole measured outline even when it
+      // exceeds the span of a playable building. Require its full tile context
+      // before replacing fragments that otherwise could be drawn as buildings.
+      if(Math.max(width,depth)>BUILDING_LIMITS.maxFootprintSpanMeters&&
+        !hasTileCoverage(box,origin,period,byKey))continue;
       const polygon=component.map((ring,index)=>{
         const path=ring.slice(0,-1);
         return (signedArea(path)>0)===(index===0)?path:path.reverse();

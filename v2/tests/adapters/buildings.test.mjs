@@ -1089,6 +1089,29 @@ test('assemble a courtyard split on the tile core even when neither fragment was
   assert.equal(buildings[0].holes.length,1);
 });
 
+test('a large source envelope replaces its buffered fragments only with a complete tile context',()=>{
+  const northWest=rect(3200,3100,4129,4129);
+  const northEast=rect(-33,3100,904,4129);
+  const southWest=rect(3200,-33,4129,1004);
+  const southEast=rect(-33,-33,904,1004);
+  const tiles=[northWest,northEast,southWest,southEast].map((ring,index)=>decodeVectorSnapshot(
+    encodeMvt([ring],{properties:{type:'retail',height:12}}),
+    {...id,x:id.x+index%2,y:id.y+Math.floor(index/2)},metadata,true));
+  assert.equal(tiles.flatMap(tile=>tile.buildings).length,4);
+  assert.deepEqual(stitchBuildingTiles(tiles.slice(0,3)),tiles.slice(0,3));
+  const dropped={...tiles[3],buildingBytes:0,buildings:[],buildingFragments:undefined};
+  const incomplete=[...tiles.slice(0,3),dropped];
+  assert.deepEqual(stitchBuildingTiles(incomplete),incomplete);
+  const assembled=stitchBuildingTiles(tiles);
+  const [building]=assembled.flatMap(tile=>tile.buildings);
+  assert.equal(assembled.flatMap(tile=>tile.buildings).length,1);
+  assert.deepEqual(stitchBuildingTiles([...tiles].reverse()),[...assembled].reverse());
+  assert.equal(building.heightMeters,12);
+  const scale=2**id.z;
+  assert.deepEqual(building.outer.map(([u,v])=>[(u*scale-id.x)*4096,(v*scale-id.y)*4096]).sort(),
+    rect(3200,3100,5000,5100).sort());
+});
+
 test('bad building geometry fails independently and optional readers leave roads available',()=>{
   const bytes=encodeMvt([outer,hole],{bad:true}), t=decodeVectorSnapshot(bytes,id,metadata,true);
   assert.equal(t.buildingError,'BUILDING_MVT_DECODE');
