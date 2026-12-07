@@ -266,6 +266,12 @@ En conduite, les résultats du worker concordent avec le recalcul local sur les 
 
 ## Comparaison visuelle de référence
 
+Les chaussées des zones géographiques utilisent un asphalte sec par défaut. Le matériau garde le grain, les reprises d’enrobé et les variations d’usure. Le ciel dynamique peut éclairer le sol à toute heure. Les flaques et leur réflexion du ciel restent disponibles dans le quartier synthétique, qui sert à vérifier cet effet en l’absence de météo de jeu.
+
+À Converse Street, les grandes plaques réfléchissantes disparaissent du cadrage fixe. Semoy, Orléans, Converse Street et Tétouan conservent leurs signatures de toiture respectives et chacun des 40 raccords de relief concorde. Le quartier synthétique charge aussi avec son matériau mouillé. [Matériau des chaussées](../v2/demo/render/road-surface-view.mjs)
+
+Les parcours de 125 m à Semoy et 202 m à Orléans gardent respectivement un 99e centile de 16,8 ms et de 33,3 ms, sans attente de terrain. Une image dépasse 50 ms sur chacun des deux parcours après le changement. Les mesures de cadence ne montrent pas d’accélération sur ces essais.
+
 La vidéo de Rockstar montre des plans de l’édition de 2001 à côté du remaster. Pour la comparaison, retenir les plans identifiés comme originaux et des rues de même ordre de largeur, densité et lumière. Évaluer la lecture des entrées, la cohérence des alignements, le rôle des abords et la profondeur lumineuse sur plusieurs segments de marche. Les captures de départ de Zerana montrent déjà du grain et de la géométrie proche, avec un déficit de trottoirs lisibles, d’usages visibles au rez-de-chaussée et de variation à l’échelle d’une rue. La comparaison finale à hauteur de personnage et les trajets prolongés restent à effectuer. [Comparaison vidéo officielle de Rockstar](https://www.youtube.com/watch?v=lEQ4XD8KuUs)
 
 ## Continuité des pieds de façade
