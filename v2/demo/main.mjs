@@ -691,11 +691,21 @@ try{
     const layersIdle=terrainIdle&&!surfaceBusy&&!waterBusy;
     const environmentBusy=surface.environment.update(deadline,layersIdle);
     const uploadsAvailable=layersIdle&&!environmentBusy;
+    const preparingView=gameMode&&!gameWorldReady;
     const previousDetailStage=details.pending?.stage;
-    const detailsChanged=details.update(deadline,uploadsAvailable);
-    if(details.visibleGeometryChanged)atmosphere.invalidateShadows();
+    let detailsChanged=false, visibleDetailsChanged=false, detailUpload=false, interiorWork=false, nextStage;
+    // Hidden startup can use the rest of the same frame budget instead of
+    // waiting a refresh between adjacent staging steps with no async dependency.
+    do{
+      nextStage=details.pending?.stage;
+      detailsChanged=details.update(deadline,uploadsAvailable)||detailsChanged;
+      visibleDetailsChanged ||= details.visibleGeometryChanged;
+      detailUpload ||= details.didWarmDetails;
+      interiorWork ||= details.didPrepareInterior;
+    }while(preparingView&&nextStage!==details.pending?.stage&&performance.now()<deadline);
+    if(visibleDetailsChanged)atmosphere.invalidateShadows();
     if(detailsChanged||roadsBefore!==surface.completed||waterBefore!==surface.water.records.size||waterBusy)horizonDirty=true;
-    if(uploadsAvailable&&!detailsChanged&&!details.didPrepareInterior&&!details.didWarmDetails&&previousDetailStage===details.pending?.stage&&
+    if(uploadsAvailable&&!detailsChanged&&!interiorWork&&!detailUpload&&previousDetailStage===details.pending?.stage&&
       (pendingRelief.size||pendingScenery.size)&&performance.now()<deadline&&performance.now()>=nextHorizonInstall){
       stageScenery();
       const speed=playerSession.player?.state.velocityEcefMetersPerSecond;
