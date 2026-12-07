@@ -154,6 +154,32 @@ test('scenery refresh deduplicates sectors and preserves the last valid revision
   assert.equal(scene.children.length,0);
 });
 
+test('scenery keeps seam triangles and restores building indices as detailed cells move',()=>{
+  const scene=new Scene(),horizon=new ReliefHorizon(scene);
+  const northwest=detailCell(0,0),northeast=detailCell(1,0);
+  const positions=new Float32Array(27),normals=new Float32Array(27),colors=new Uint8Array(27).fill(255);
+  const uvs=new Float32Array([
+    .10,.20,.14,.20,.10,.24,
+    .48,.20,.53,.20,.48,.24,
+    .65,.20,.70,.20,.65,.25,
+  ]);
+  const indices=new Uint16Array([0,1,2,3,4,5,6,7,8]);
+  horizon.sync(anchor,[northwest],[],{buildings:[northwest]});
+  horizon.installScenery([{id:tile,revision:'coverage',anchor,layers:[{kind:'buildings',positions,normals,colors,uvs,indices}]}],anchor);
+  const [{mesh}]=horizon.scenery.values().next().value.layers;
+  const active=()=>Array.from(mesh.geometry.index.array.subarray(0,mesh.geometry.drawRange.count));
+  assert.deepEqual(active(),[3,4,5,6,7,8]);
+  assert.equal(horizon.scenerySnapshot().coveredBuildingTriangles,1);
+  horizon.sync(anchor,[northeast],[],{buildings:[northeast]});
+  assert.deepEqual(active(),[0,1,2,3,4,5]);
+  horizon.sync(anchor,[],[],{buildings:[]});
+  assert.deepEqual(active(),Array.from(indices));
+  assert.deepEqual(Array.from(indices),[0,1,2,3,4,5,6,7,8]);
+  assert.deepEqual(mesh.geometry.index.updateRanges,[{start:0,count:9}]);
+  horizon.clear();
+  assert.equal(horizon.scenerySnapshot().buildingIndexBytes,0);
+});
+
 test('one foliage batch keeps observed dimensions and shares the atlas between trees and shrubs',()=>{
   const horizon=new ReliefHorizon(new Scene());
   const data=new Float32Array([0,5,0,.24,.25,17,5,0,2,2, 20,3,-2,.75,.73,2,3,0,3,3]);

@@ -111,12 +111,16 @@ async def sector(browser, url, key, iteration, download_log, screenshots):
             const cells = new Set(window.__ZERANA_STREAM_DEBUG__.shownKeys);
             const terrain = window.__ZERANA_TERRAIN_DEBUG__;
             const details = window.__ZERANA_DISTRICT_DEBUG__.cells.filter(cell => cells.has(cell.key));
+            const scenery = window.__ZERANA_SCENERY_DEBUG__;
             return {roofs: window.__ZERANA_ROOF_DEBUG__().filter(roof => cells.has(roof.cell)),
                     fences: window.__ZERANA_PARCEL_FENCES__?.() ?? [],
                     cadastralHomes: window.__ZERANA_FACADE_DEBUG__()
                         .filter(home => cells.has(home.cell) && home.access.parcel === 'observed').length,
                     parcelFencePanels: details.reduce((sum, cell) => sum + (cell.parcelFencePanels ?? 0), 0),
                     shopDisplays: details.reduce((sum, cell) => sum + (cell.shopDisplays ?? 0), 0),
+                    scenery: {sectors: scenery?.sectors ?? 0, triangles: scenery?.triangles ?? 0,
+                        coveredBuildingTriangles: scenery?.coveredBuildingTriangles ?? 0,
+                        buildingIndexBytes: scenery?.buildingIndexBytes ?? 0},
                     seams: terrain.seams, altitudeAuthority: terrain.altitudeAuthority,
                     spawn: window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition};
         }""")

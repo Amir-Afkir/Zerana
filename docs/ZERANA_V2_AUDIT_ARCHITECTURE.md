@@ -278,6 +278,14 @@ Les vitrines réutilisent le maillage de façade. Elles ont un vitrage en retrai
 
 La vue de Converse Street recense 75 vitrines détaillées dans les 25 cellules chargées, dont des vitrines sur le côté du commerce d’angle. Les signatures des toitures visibles concordent entre les deux versions à Converse Street, Semoy, Orléans et Tétouan.
 
+## Géométrie lointaine pendant le passage au décor détaillé
+
+Lorsqu’une cellule détaillée reprend l’affichage des bâtiments, le moteur écarte les triangles du décor lointain entièrement inclus dans un texel couvert. Les triangles à cheval sur un bord gardent le masque déjà utilisé par le shader. La même géométrie lointaine reprend le relais lorsque la cellule est libérée. La copie des indices dispose d’un budget séparé de 768 Kio sur le CPU et réutilise le tampon d’indices GPU.
+
+Les cadrages fixes retirent 2 499 triangles à Semoy, 2 492 à Orléans, 1 283 à Converse Street et 2 823 à Tétouan. Les deux modes produisent la même image pixel pour pixel quand on les compare dans la même scène figée. Les quatre vues conservent les mêmes signatures de toiture et le contrôle de leurs raccords retrouve zéro écart. Dans un essai synthétique de neuf secteurs et 36 594 triangles, le 95e centile du changement de couverture passe de 0,024 à 0,108 ms. Les durées GPU varient entre les passages et le gain de cadence reste à établir.
+
+Les trajets ont validé deux changements de fenêtre sans attente de support à Semoy et à Orléans, avec rotation de la caméra en roulant. Les temps d’image restent irréguliers à Orléans sur la machine de test.
+
 ## Parcelles et clôtures résidentielles
 
 L’extrait cadastral de Converse Street fournit 112 polygones distincts après regroupement des géométries identiques. Le centre d’Orléans en fournit 303 et le catalogue existant de Semoy complète la couverture pilote. Les extraits d’Orléans et de Converse Street sont chargés à la demande. Les contours entiers restent disponibles aux limites des cellules, y compris les découpes intérieures. [Cadastre Etalab](https://www.data.gouv.fr/datasets/cadastre) · [DataSF](https://data.sf.gov/d/acdm-wktn)

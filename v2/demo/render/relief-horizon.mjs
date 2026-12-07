@@ -19,6 +19,7 @@ const MAX_JOIN_SUBDIVISIONS = 64;
 const WATER_JOIN_OVERLAP_METERS = .10;
 const MAX_SCENERY_SECTORS = 16;
 const MAX_SCENERY_BYTES = 12 * 1024 * 1024;
+const MAX_BUILDING_INDEX_BYTES = 768 * 1024;
 const SCENERY_COVERAGE = {cover:'cover',road:'roads',water:'water',buildings:'buildings',trees:'vegetation'};
 const tileKey = id => `${id.level}/${id.x}/${id.y}`;
 const coverageKey = cells => cells.map(tileKey).sort().join(';');
@@ -80,6 +81,60 @@ function coverageRecord(id, cells, emptyMask) {
   const record = {id, mask:null, maskKey:'', fullyCovered:false, coverage:{value:emptyMask}};
   syncCoverageMask(record,cells,emptyMask);
   return record;
+}
+
+function buildingIndexBytes(layer) {
+  const {indices}=layer;
+  return layer.kind==='buildings'&&(indices instanceof Uint16Array||indices instanceof Uint32Array)
+    ? indices.byteLength+indices.length/3*Int32Array.BYTES_PER_ELEMENT : 0;
+}
+
+function updateBuildingIndices(layer) {
+  const {buildingIndices:state,mask,fullyCovered,mesh}=layer;
+  if(!state||fullyCovered)return;
+  const {geometry}=mesh, {index}=geometry;
+  const {source,texels}=state;
+  let count=source.length, changed=false;
+  if(!mask) {
+    if(geometry.drawRange.count===source.length)return;
+    index.array.set(source);
+    changed=true;
+  } else {
+    const {width:side,data}=mask.image;
+    if(state.side!==side){
+      const {array:uv}=geometry.attributes.uv;
+      state.side=side;
+      // Stay away from texel boundaries so texture sampling and interpolation
+      // still decide the visibility of every triangle that touches a seam.
+      const margin=1e-5;
+      for(let i=0,t=0;i<source.length;i+=3,t++){
+        const a=source[i]*2,b=source[i+1]*2,c=source[i+2]*2;
+        const west=Math.floor((Math.min(uv[a],uv[b],uv[c])-margin)*side);
+        const north=Math.floor((Math.min(uv[a+1],uv[b+1],uv[c+1])-margin)*side);
+        const east=Math.floor((Math.max(uv[a],uv[b],uv[c])+margin)*side);
+        const south=Math.floor((Math.max(uv[a+1],uv[b+1],uv[c+1])+margin)*side);
+        texels[t]=west===east&&north===south&&west>=0&&east<side&&north>=0&&south<side ? north*side+west : -1;
+      }
+    }
+    count=0;
+    const active=index.array;
+    for(let i=0,t=0;i<source.length;i+=3,t++){
+      if(texels[t]>=0&&data[texels[t]]===255)continue;
+      const a=source[i],b=source[i+1],c=source[i+2];
+      if(active[count]!==a||active[count+1]!==b||active[count+2]!==c){
+        active[count]=a;active[count+1]=b;active[count+2]=c;
+        changed=true;
+      }
+      count+=3;
+    }
+  }
+  geometry.setDrawRange(0,count);
+  if(changed&&count){
+    const pending=index.updateRanges[0]?.count??0;
+    index.clearUpdateRanges();
+    index.addUpdateRange(0,Math.max(count,pending));
+    index.needsUpdate=true;
+  }
 }
 
 function reliefGroundColor(anchor) {
@@ -195,7 +250,7 @@ function reliefMaterial(packet, coverage) {
   }), coverage);
 }
 
-function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor) {
+function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor, compactBuildings) {
   if (layer.canopies!==undefined) {
     if (layer.kind!=='trees') return null;
     const record=coverageRecord(id,cells,emptyMask);
@@ -223,7 +278,13 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor) 
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3, true));
   if(facades)geometry.setAttribute('sceneryFacade',new THREE.BufferAttribute(facades,3));
   if(quay)geometry.setAttribute('sceneryQuay',new THREE.BufferAttribute(quay,2));
-  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  const buildingIndices=compactBuildings ? {source:indices,texels:new Int32Array(indices.length/3),side:0} : null;
+  const index=new THREE.BufferAttribute(buildingIndices ? indices.slice() : indices,1);
+  geometry.setIndex(index);
+  if(buildingIndices){
+    index.setUsage(THREE.DynamicDrawUsage);
+    geometry.setDrawRange(0,indices.length);
+  }
   geometry.computeBoundingSphere();
   geometry.computeBoundingBox();
   const texture = map ? new THREE.DataTexture(map.rgba, map.size, map.size) : null;
@@ -241,8 +302,10 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor) 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = `scenery-${kind}`;
   const complete = kind === 'cover' && layer.complete === true;
-  return {...record, kind, mesh, texture, waterCover, triangles: indices.length / 3, complete,
+  const result={...record, kind, mesh, texture, waterCover, triangles: indices.length / 3, complete,buildingIndices,
     subdivisions: complete ? Math.sqrt(count) - 1 : 0};
+  updateBuildingIndices(result);
+  return result;
 }
 
 function removeSceneryLayer({ mesh, mask, texture }) {
@@ -400,6 +463,7 @@ export class ReliefHorizon {
     this.root.add(this.sceneryRoot);
     this.scenery = new Map();
     this.sceneryBytes = 0;
+    this.buildingIndexBytes = 0;
     this.sceneryCoverage = new Map();
     this.sceneryLayers = {roads:true,water:true};
     this.sceneryLighting = null;
@@ -508,12 +572,17 @@ export class ReliefHorizon {
       const victims = this.sceneryEvictions(packet,bytes,old,world,focus,wanted);
       if (!victims) continue;
       const group = new THREE.Group(), layers = [];
+      const indexCost=packet.layers.reduce((sum,layer)=>sum+buildingIndexBytes(layer),0);
+      const freeIndexBytes=MAX_BUILDING_INDEX_BYTES-this.buildingIndexBytes+(old?.indexCost??0)+
+        victims.reduce((sum,id)=>sum+(this.scenery.get(id)?.indexCost??0),0);
+      const indexBytes=indexCost<=freeIndexBytes ? indexCost : 0;
       group.name = `scenery-sector-${key}`;
       group.matrixAutoUpdate = false;
       place(group, packet.anchor, world);
       for (const layer of packet.layers) {
         const cells = this.sceneryCoverage.get(SCENERY_COVERAGE[layer.kind])?.cells ?? [];
-        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask, this.canopies,this.waterCover,packet.anchor);
+        const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask, this.canopies,this.waterCover,packet.anchor,
+          indexBytes>0&&layer.kind==='buildings');
         if (!record) break;
         this.haze?.apply(record.mesh.material,record.waterCover);
         if (record.kind === 'water') setWaterLighting(record.mesh.material.uniforms,this.sceneryLighting);
@@ -530,8 +599,9 @@ export class ReliefHorizon {
       if (old) this.removeScenery(key);
       for (const victim of victims) this.removeScenery(victim);
       this.sceneryRoot.add(group);
-      this.scenery.set(key, {id:packet.id, revision:packet.revision, anchor:packet.anchor, group, layers, bytes});
+      this.scenery.set(key, {id:packet.id, revision:packet.revision, anchor:packet.anchor, group, layers, bytes,indexCost:indexBytes});
       this.sceneryBytes += bytes;
+      this.buildingIndexBytes += indexBytes;
       changed = true;
     }
     if (changed) {
@@ -570,8 +640,12 @@ export class ReliefHorizon {
       for (const sector of this.scenery.values()) {
         const layer = sector.layers.find(record => SCENERY_COVERAGE[record.kind] === name);
         if (!layer) continue;
+        const previous=layer.maskKey;
         syncCoverageMask(layer,cells,this.emptyMask);
-        this.updateLayerVisibility(layer);
+        if(layer.maskKey!==previous){
+          updateBuildingIndices(layer);
+          this.updateLayerVisibility(layer);
+        }
       }
     }
   }
@@ -745,16 +819,20 @@ export class ReliefHorizon {
 
   scenerySnapshot() {
     const layers = {}, visible = {};
-    let triangles = 0, fogCulled=0, trees=0;
+    let triangles = 0, fogCulled=0, coveredBuildingTriangles=0, trees=0;
     const active = this.root.visible && this.sceneryRoot.visible;
     for (const sector of this.scenery.values()) for (const layer of sector.layers) {
       layers[layer.kind] = (layers[layer.kind] ?? 0) + 1;
-      if (active && layer.mesh.visible) visible[layer.kind] = (visible[layer.kind] ?? 0) + 1;
+      if (active && layer.mesh.visible) {
+        visible[layer.kind] = (visible[layer.kind] ?? 0) + 1;
+        if(layer.buildingIndices)coveredBuildingTriangles+=layer.triangles-layer.mesh.geometry.drawRange.count/3;
+      }
       triangles += layer.triangles;
       trees += layer.trees??0;
       if(layer.fogHidden)fogCulled+=layer.triangles;
     }
-    return {sectors: this.scenery.size, loadedKeys:[...this.scenery.keys()], layers, visible, triangles,fogCulled,trees,
+    return {sectors: this.scenery.size, loadedKeys:[...this.scenery.keys()], layers, visible, triangles,fogCulled,
+      coveredBuildingTriangles,buildingIndexBytes:this.buildingIndexBytes,trees,
       bytes: this.sceneryBytes, maxSectors: MAX_SCENERY_SECTORS, maxBytes: MAX_SCENERY_BYTES};
   }
 
@@ -774,6 +852,7 @@ export class ReliefHorizon {
     if (!record) return;
     this.scenery.delete(key);
     this.sceneryBytes -= record.bytes;
+    this.buildingIndexBytes -= record.indexCost;
     record.group.removeFromParent();
     for (const layer of record.layers) removeSceneryLayer(layer);
   }
