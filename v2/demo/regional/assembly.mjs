@@ -3,7 +3,7 @@ import { MAKKAH_HARAM, MAKKAH_HARAM_SITE, siteMercator } from '../../src/generat
 import { normalizeBuildingProperties } from '../buildings/mapbox-buildings.mjs';
 import { regionalMercator } from './contract.mjs';
 import semoySurfaces from './catalog/semoy-surfaces.json';
-import semoyParcels from './catalog/semoy-parcels.json';
+import { catalogParcelContext } from './parcel-catalog.mjs';
 import combleuxStoneBanks from './catalog/combleux-stone-banks.json';
 import orleansStationParvis from './sites/orleans/catalog/orleans-station-parvis.json';
 import { orleansSiteEnabled } from './sites/orleans/options.mjs';
@@ -53,15 +53,9 @@ const worldBounds=({level,x,y})=>{
   const n=2**level;
   return [x/n,y/n,(x+1)/n,(y+1)/n];
 };
-const parcelCatalog=semoyParcels.parcels.map(polygon=>{
-  const rings=polygon.map(ring);
-  return {rings,bounds:bounds(rings[0])};
-});
 export function catalogParcels(id){
-  const cell=worldBounds(id);
-  return parcelCatalog.filter(parcel=>overlaps(parcel.bounds,cell)).map(parcel=>parcel.rings);
+  return catalogParcelContext(id).parcels;
 }
-export const CADASTRAL_CREDIT=`<a href="${semoyParcels.url}">${semoyParcels.attribution}</a>`;
 export function surveyedStoneBankCover(id) {
   const cell=worldBounds(id);
   return stoneBanks.areas.filter(entry=>overlaps(cell,entry.bounds)).map(entry=>entry.area);

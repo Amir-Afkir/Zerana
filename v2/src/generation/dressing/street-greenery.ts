@@ -1,8 +1,12 @@
 import { DISTRICT_GRID, syntheticDistrictGardens } from '../buildings/synthetic.js';
 import { buildingSeed } from '../buildings/model.js';
 import { haramPavingAt, makkahClockBaseAt, PASTEUR_FOUNTAIN_SITE, siteLocal } from '../landmarks/catalog.js';
-import type { BuildingPacket, BuildingVertex } from '../buildings/model.js';
-import { parcelFrame } from '../environment/parcel.js';
+import type { BuildingFootprint, BuildingPacket, BuildingVertex } from '../buildings/model.js';
+import { MAX_PARCEL_FENCE_PANELS, parcelContains, parcelForFootprint, parcelFrame, sharedParcelEdges } from '../environment/parcel.js';
+import type { Parcel } from '../environment/parcel.js';
+import { ecefToGeodetic } from '../../geo/ecef.js';
+import { projectMercator } from '../../geo/mercator.js';
+import { threeLocalToEcef } from '../../geo/three-frame.js';
 import { sportCourtFrame, sportForPitch } from '../environment/sport-court.js';
 import { environmentAt } from '../environment/kernel.js';
 import type { EnvironmentCell } from '../environment/kernel.js';
@@ -50,6 +54,7 @@ export interface StreetFurnishing extends DressingItem {
   readonly heightMeters: number;
   readonly widthMeters: number;
   readonly lengthMeters: number;
+  readonly parcelBoundary?: true;
 }
 export interface StreetDressingFeature {
   readonly label?: string;
@@ -71,6 +76,8 @@ export interface StreetDressingOptions {
   readonly landCover?: LandCoverTexture | null;
   readonly features?: readonly StreetDressingFeature[];
   readonly coverAreas?: readonly StreetCoverArea[];
+  readonly parcels?: readonly Parcel[];
+  readonly parcelFootprints?: readonly BuildingFootprint[];
   readonly roadGraph?: RoadGraph;
   readonly exclusions?: readonly Surface[];
   readonly vegetationObserved?: (u:number,v:number) => boolean;
@@ -332,7 +339,9 @@ export function validateStreetDressingPacket(packet: StreetDressingPacket, terra
     || !['street', 'woodland', 'scrub', 'orchard','conifer'].includes(tree.variant ?? '')) fail();
   for (const item of packet.furnishings) if ((item.label!==undefined && (typeof item.label!=='string' || item.label.length>96)) || !FURNITURE_KINDS.includes(item.kind)
     || !range(item.heightMeters, .15, 4) || !range(item.widthMeters, .08, item.kind==='soccer_goal'?7.32:4)
-    || !range(item.lengthMeters, .08, 4)) fail();
+    || !range(item.lengthMeters, .08, 4) || (item.parcelBoundary!==undefined&&
+      (item.parcelBoundary!==true||item.origin!=='inferred'||!['fence','wood_fence'].includes(item.kind)))) fail();
+  if(packet.furnishings.filter(item=>item.parcelBoundary).length>MAX_PARCEL_FENCE_PANELS)fail();
   if (streetDressingPacketBytes(packet) > STREET_DRESSING_LIMITS.packetBytes) fail();
 }
 
@@ -871,9 +880,89 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     }
   }
 
-  if (land?.fragments.length || covers.length) {
+  if (land?.fragments.length || covers.length || options.parcels?.length) {
     const houses = envelopes.filter(b => b.kind === 'residential' && b.floors <= 2
-      && b.typology !== 'garage' && b.typology !== 'shed');
+      && b.typology !== 'garage' && b.typology !== 'shed' && b.groundFloorUse!=='retail');
+    const parcels=options.parcels??[];
+    const houseParcels=new Map(parcels.length?houses.map(house=>{
+      const outline=house.outer.map(point=>{
+        const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(point,terrain.anchor));
+        const {u,v}=projectMercator(longitudeRad,latitudeRad);
+        return [near(u),v] as const;
+      });
+      return [house,parcelForFootprint(outline,parcels)] as const;
+    }):[]);
+    let fencePanels=0;
+    if(parcels.length>1){
+      const inhabited=new Set(houseParcels.values());
+      const padU=60/cellMx,padV=60/cellMz;
+      for(const footprint of options.parcelFootprints??[]){
+        if(footprint.kind!=='residential'||footprint.minHeightMeters!==undefined||footprint.groundFloorUse==='retail'||
+          ![undefined,'house','terraced','unknown'].includes(footprint.typology)||(footprint.heightMeters??0)>11||
+          !footprint.outer.some(([u,v])=>near(u)>=west-padU&&near(u)<=east+padU&&v>=north-padV&&v<=south+padV))continue;
+        const parcel=parcelForFootprint(footprint.outer.map(([u,v])=>[near(u),v]),parcels);
+        if(parcel)inhabited.add(parcel);
+      }
+      const access=envelopes.flatMap(building=>{
+        const outer=building.outer;
+        const entry=building.entryBlocked?[]:[[building.entryEdge,building.entryFraction??.5] as const];
+        const extra=[building.garageAccess,building.secondaryEntrance,building.publicExit,...(building.stationEntrances??[])]
+          .flatMap(door=>door?[[door.edge,door.fraction] as const]:[]);
+        const winding=Math.sign(outer.reduce((sum,[x,,z],i)=>{
+          const [u,,v]=outer[(i+1)%outer.length]!;
+          return sum+x*v-z*u;
+        },0));
+        return [...entry,...extra].flatMap(([edge,f])=>{
+          const a=outer[edge],b=outer[(edge+1)%outer.length];
+          if(!a||!b)return [];
+          const dx=b[0]-a[0],dz=b[2]-a[2],length=Math.hypot(dx,dz);
+          if(length<.1)return [];
+          const x=a[0]+dx*f,z=a[2]+dz*f;
+          return [[x,z,x+5*dz*winding/length,z-5*dx*winding/length] as const];
+        });
+      });
+      const mappedBoundaries=furnishings.filter(item=>item.kind==='hedge'||item.kind==='fence'||item.kind==='wood_fence');
+      const candidates=sharedParcelEdges(parcels,[west,north,east,south]);
+      for(const [a,b] of candidates){
+        if(fencePanels>=MAX_PARCEL_FENCE_PANELS||furnishings.length>=STREET_DRESSING_LIMITS.furnishings)break;
+        const [mx,mz]=metricAt([(a[0]+b[0])/2,(a[1]+b[1])/2]);
+        const dx=(b[0]-a[0])*mx,dz=(b[1]-a[1])*mz,length=Math.hypot(dx,dz);
+        const count=Math.ceil(length/2.1),spacing=length/count,angle=Math.atan2(dx,dz);
+        const key=buildingSeed([...a,...b].map(value=>Math.round(value*2**38)).join('/'));
+        const [start,end]=parameterRange(a[0],b[0],west,east),[low,high]=parameterRange(a[1],b[1],north,south);
+        const first=Math.max(0,Math.floor(Math.max(start,low)*count));
+        const stop=Math.min(count-1,Math.floor(Math.min(end,high)*count));
+        for(let i=first;i<=stop&&fencePanels<MAX_PARCEL_FENCE_PANELS&&furnishings.length<STREET_DRESSING_LIMITS.furnishings;i++){
+          const t=(i+.5)/count;
+          const point:MapPoint=[a[0]+dx*t/mx,a[1]+dz*t/mz];
+          const radius=spacing*.51+.22;
+          const ground=position(point,radius);
+          if(!ground||paved(point)||access.some(([x,z,u,v])=>
+            pointSegmentDistanceSquared(ground[0],ground[2],x,z,u,v)<(radius+1.15)**2)||
+            mappedBoundaries.some(boundary=>inReach(ground,boundary.position,radius+boundary.lengthMeters*.5)))continue;
+          const sides=[-1,1].map(sign=>{
+            const side:MapPoint=[point[0]+sign*dz*.53/(mx*length),point[1]-sign*dx*.53/(mz*length)];
+            const attrs=coverAt(side);
+            const privateUse=attrs.some(attr=>attr.use==='RESIDENTIAL')||
+              parcels.some(parcel=>inhabited.has(parcel)&&parcelContains(side,parcel));
+            const dry=!paved(side)&&attrs.every(attr=>['RESIDENTIAL','UNKNOWN'].includes(attr.use)&&
+              !attr.wetland&&attr.water==='UNKNOWN');
+            const plantable=[LAND_SURFACE_IDS.GRASS,LAND_SURFACE_IDS.SCRUB].some(id=>id===materialAt(side));
+            return {privateUse,compatible:dry&&(privateUse||plantable)};
+          });
+          if(!sides.every(side=>side.compatible)||!sides.some(side=>side.privateUse))continue;
+          const id=`parcel-fence/${key}/${i}`;
+          if(ids.has(id))continue;
+          const ends=[-1,1].map(sign=>sampleGround([
+            point[0]+dx*sign*spacing*.5/(mx*length),point[1]+dz*sign*spacing*.5/(mz*length)]));
+          if(ends.some(end=>end&&Math.abs(ground[1]-end[1])>.28))continue;
+          furnishings.push({id,position:ground,bearingRad:angle,kind:key%3===0?'fence':'wood_fence',origin:'inferred',
+            widthMeters:.10,heightMeters:1.10,lengthMeters:spacing+.022,parcelBoundary:true});
+          ids.add(id);
+          fencePanels++;
+        }
+      }
+    }
     const candidates=treePlotCandidates(west,north,east,south);
     for (const { point, id, priority } of candidates.sort((a, b) => a.priority - b.priority)) {
       if (trees.length >= STREET_DRESSING_LIMITS.trees) break;
@@ -881,6 +970,8 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
       if (attrs.some(a => a.water !== 'UNKNOWN' || a.wetland || a.cover === 'CROPS' || BLOCKED_USES.has(a.use))) continue;
       const regional = regionalAt(point);
       const types = regional.length ? regional : attrs.map(a => a.cover);
+      const residential=attrs.some(a=>a.use==='RESIDENTIAL');
+      const publicPark=attrs.some(a=>a.use==='PARK');
       if(types.includes('ROCK') && materialAt(point)===LAND_SURFACE_IDS.ROCK && priority<.17){
         furnish(id+'/rock',point,'boulder',priority*31);
       } else if (types.includes('WOOD') && priority<.08 && buildingSeed(id)%4===0) {
@@ -889,13 +980,15 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
         // The density field spans cells, leaving light gaps between stands within the mapped wood.
         if (woodlandTreeAt(point,id,priority)) tree(id,point,woodlandSpecies(attrs,id),'inferred');
       } else if (types.includes('SCRUB') && priority < .54) tree(id, point, 'scrub', 'inferred');
-      else if ((types.includes('GRASS') || attrs.some(a => a.use === 'PARK')) && priority < .19) {
+      else if ((publicPark || types.includes('GRASS')&&(!residential||!parcels.length)) && priority < .19) {
         tree(id, point, 'street', 'inferred');
-      } else if (houses.length && priority < .46 && attrs.some(a => a.use === 'RESIDENTIAL')
+      } else if (houses.length && priority < .46 && residential
         && attrs.every(a => a.use === 'RESIDENTIAL' || a.use === 'UNKNOWN')
         && types.every(cover => cover === 'GRASS' || cover === 'UNKNOWN') && !paved(point)) {
         const ground = sampleGround(point);
-        if (ground && houses.some(house => touchesRing(ground[0], ground[2], 12, house.outer))) {
+        const candidateParcels=parcels.filter(parcel=>parcelContains(point,parcel));
+        if (ground && candidateParcels.length<=1 && houses.some(house=>
+          houseParcels.get(house)===candidateParcels[0]&&touchesRing(ground[0],ground[2],12,house.outer))) {
           tree(id, point, priority < .17 ? 'street' : 'scrub', 'inferred');
         }
       }

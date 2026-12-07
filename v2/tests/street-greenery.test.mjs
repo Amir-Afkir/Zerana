@@ -10,6 +10,10 @@ import { buildBuildingPacket } from '../dist/generation/buildings/generator.js';
 import { threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { ecefToGeodetic } from '../dist/geo/ecef.js';
 import { projectMercator } from '../dist/geo/mercator.js';
+import { parcelFenceSolids, parcelFenceArrival } from '../dist/physics/parcel-fence.js';
+import { BUILDING_VERSION } from '../dist/generation/buildings/model.js';
+import { buildBuildingWallIndex } from '../dist/physics/building-walls.js';
+import { TerrainPhysics } from '../dist/physics/terrain-physics.js';
 import { canonicalizeEnvironmentTile, clipEnvironmentCell } from '../dist/generation/environment/kernel.js';
 import { LAND_COVER_TEXEL, LAND_SURFACE_IDS } from '../dist/generation/environment/land-cover.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
@@ -298,6 +302,39 @@ test('garden planting stays near low houses on residential ground', () => {
   assert.equal(realStreetDressing(terrain, packet('industrial'), { environment }).trees.length, 0);
   const paved = terrainEnvironment([district, environmentLayer('landuse_overlay', 'parking', square(0, 0, 4096))]);
   assert.equal(realStreetDressing(terrain, packet('residential'), { environment: paved }).trees.length, 0);
+
+  const toMap=point=>{
+    const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(point,terrain.anchor));
+    const {u,v}=projectMercator(longitudeRad,latitudeRad);
+    return [u,v];
+  };
+  const lot=(west,east)=>[[[west,0,-66],[east,0,-66],[east,0,66],[west,0,66]].map(toMap)];
+  const parcels=[lot(-32,20),lot(20,34)];
+  assert.ok(generated.some(tree=>tree.position[0]>20),'the unwatched layout uses nearby ground');
+  const separated=realStreetDressing(terrain,packet('residential'),{environment,parcels});
+  assert.ok(separated.trees.length>0);
+  assert.ok(separated.trees.every(tree=>tree.position[0]<20),'the house does not plant in its neighbour’s lot');
+  const fences=separated.furnishings.filter(item=>item.parcelBoundary);
+  assert.ok(fences.length>0&&fences.every(item=>item.origin==='inferred'&&Math.abs(item.position[0]-20)<.04));
+  assert.ok(!realStreetDressing(terrain,packet('residential'),{environment,parcels:[parcels[0]]})
+    .furnishings.some(item=>item.parcelBoundary),'an isolated lot gets no perimeter fence');
+  const {position:[x,y,z]}=fences[Math.floor(fences.length/2)];
+  const road={positions:new Float32Array([x-6,y,z-2,x+6,y,z-2,x+6,y,z+2,x-6,y,z+2]),indices:new Uint16Array([0,2,1,0,3,2])};
+  const gaps=realStreetDressing(terrain,packet('residential'),{environment,parcels,exclusions:[road]});
+  assert.ok(gaps.furnishings.some(item=>item.parcelBoundary));
+  assert.ok(gaps.furnishings.every(item=>!item.parcelBoundary||Math.abs(item.position[2]-z)>2.1));
+  assert.equal(parcelFenceSolids(fences).length,fences.length*8*3);
+  assert.ok(parcelFenceArrival(fences,[x,y,z]).every(([arrival])=>Math.abs(arrival-x)>.55));
+  const walls=buildBuildingWallIndex(terrain,{schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings:[]},
+    undefined,undefined,undefined,[],undefined,parcelFenceSolids(gaps.furnishings));
+  const physics=new TerrainPhysics([terrain],terrain.anchor);
+  assert.ok(physics.setBuildingWalls(terrain,walls));
+  const across=(x,y,z)=>physics.move({foot:[x-1,y+.02,z],up:[0,1,0],height:1.75,radius:.28},[2,0,0]).position[0];
+  assert.ok(across(x,y,z)>x+.95,'the opening is traversable');
+  const {position:[fx,fy,fz]}=gaps.furnishings.find(item=>item.parcelBoundary);
+  assert.ok(across(fx,fy,fz)<fx-.25,'the fence stops the player');
+  physics.dispose();
+  validateStreetDressingPacket(separated,terrain);
 });
 
 test('real residential road generates lamps outside the carriageway with stable ownership', () => {

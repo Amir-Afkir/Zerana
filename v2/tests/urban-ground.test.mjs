@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inferUrbanGround } from '../dist/generation/environment/urban-ground.js';
+import { parcelContainsSegment, parcelForFootprint, sharedParcelEdges } from '../dist/generation/environment/parcel.js';
 import { inferParkingSurfaces, inferStreetFrontages } from '../dist/generation/environment/street-frontages.js';
 import { inferParkingRows, parkingRowsForCell, PARKING_PAINT } from '../dist/generation/environment/parking-layout.js';
 import { inRing } from '../dist/generation/hydro/conditioned-elevation.js';
@@ -15,6 +16,30 @@ const point = ([x,y]) => [.5 + x / east, .5 + y / south];
 const exact = value => fraction(Math.round(value * 2 ** 45), 2 ** 45);
 const roadPoint = metres => { const [u,v] = point(metres); return {u:exact(u), v:exact(v)}; };
 const rectangle = (west,north,east,south) => [[west,north],[east,north],[east,south],[west,south]].map(point);
+
+test('cadastral ownership and access respect holes, concave setbacks and overlapping records',()=>{
+  const parcel=[[[0,0],[24,0],[24,16],[16,16],[16,8],[8,8],[8,16],[0,16]].map(point),
+    rectangle(3,3,5,5)];
+  assert.ok(parcelContainsSegment(point([1,1]),point([7,1]),parcel));
+  assert.ok(!parcelContainsSegment(point([1,4]),point([7,4]),parcel));
+  assert.ok(!parcelContainsSegment(point([5,12]),point([19,12]),parcel));
+  const house=rectangle(1,7,5,11);
+  assert.equal(parcelForFootprint(house,[parcel]),parcel);
+  assert.equal(parcelForFootprint(house,[parcel,[rectangle(0,6,6,13)]]),undefined);
+  assert.equal(parcelForFootprint(rectangle(2,2,6,6),[parcel]),undefined);
+});
+
+test('only shared parcel sides are selected, including an independently split side',()=>{
+  const first=[rectangle(0,0,10,20)];
+  const second=[[[10,0],[20,0],[20,20],[10,20],[10,13]].map(point)];
+  const bounds=[...point([-1,-1]),...point([21,21])];
+  assert.deepEqual(sharedParcelEdges([first],bounds),[]);
+  assert.deepEqual(sharedParcelEdges([first,first],bounds),[]);
+  const edges=sharedParcelEdges([first,second],bounds);
+  assert.equal(edges.length,2);
+  assert.ok(edges.every(edge=>edge.every(([u])=>Math.abs(u-point([10,0])[0])<1e-10)));
+  assert.deepEqual(sharedParcelEdges([second,first],bounds),edges);
+});
 const includes = (areas, metres) => areas.some(area => inRing(point(metres),area.rings[0]));
 const building = (id, outer, use, entryEdge) => ({id, outer, kind:'residential', use, entryEdge, holes:[],
   sourceKey:'fixture/v1', heightMeters:7, levels:2});

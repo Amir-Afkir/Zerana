@@ -676,6 +676,7 @@ try{
   }
   window.__ZERANA_FACADE_DEBUG__=id=>details.facadeDiagnostics(id);
   window.__ZERANA_ROOF_DEBUG__=id=>details.roofDiagnostics(id);
+  window.__ZERANA_PARCEL_FENCES__=()=>details.parcelFenceDiagnostics();
   if(gameMode)streamSession.visualReadiness=gameCellReadiness;
   const terrainFrame=view.onBeforeFrame;
   const nearbyPlace=$('nearby-place');

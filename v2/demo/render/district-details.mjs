@@ -1,4 +1,5 @@
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
+import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { streamCellKey } from '../../src/streaming/selection.ts';
 import { buildBuildingWallIndex, buildingWallOmissions } from '../../src/physics/building-walls.ts';
 import { BuildingView } from './building-view.mjs';
@@ -13,6 +14,7 @@ import { BUILDING_VERSION } from '../../src/generation/buildings/model.ts';
 import { vehicleArrival, vehicleSolids } from '../../src/physics/parking-vehicles.ts';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { trafficArrival, trafficSolids } from './traffic-fixtures.mjs';
+import { parcelFenceArrival, parcelFenceSolids } from '../../src/physics/parcel-fence.ts';
 import { StreamWorkerPool } from '../streaming/worker-pool.mjs';
 
 const MAX_GEOMETRY_BYTES = 12 * 1024 * 1024;
@@ -71,6 +73,18 @@ export class DistrictDetails {
     }));
   }
 
+  parcelFenceDiagnostics() {
+    return [...this.records.values()].flatMap(detail=>{
+      if(detail.stage!=='ready'||!this.stream.shown?.has(detail.key))return [];
+      const {anchor}=detail.road.bundle.packet;
+      return (detail.trees?.furnishings??[]).filter(item=>item.parcelBoundary).map(item=>{
+        const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(item.position,anchor));
+        return {id:item.id,cell:detail.key,longitude:longitudeRad*180/Math.PI,latitude:latitudeRad*180/Math.PI,
+          bearingRad:item.bearingRad,lengthMeters:item.lengthMeters};
+      });
+    });
+  }
+
   reset() {
     this.meshQueue.reset();
     this.preparationPool?.dispose();
@@ -122,8 +136,9 @@ export class DistrictDetails {
     const {renderedBuildings=[],doors=[],approaches=[],gardenWalls=[],gardenSolids,soffits}=detail.building??{};
     const trees=detail.trees?.trees??[];
     const traffic=detail.trees?.traffic??[];
+    const fences=parcelFenceSolids(detail.trees?.furnishings??[]);
     const paint=sourceId==='synthetic-district-v1'&&!detail.road.bundle.landCover;
-    if(!paint&&!renderedBuildings.length&&!traffic.length)return;
+    if(!paint&&!renderedBuildings.length&&!traffic.length&&!fences.length)return;
     const entries=this.doors&&session.physics ? this.wallEntries(doors) : undefined;
     const foot=session.player&&ecefToThreeLocal(session.player.state.ecefPosition,anchor);
     const spawn=session.origin&&ecefToThreeLocal(session.origin,anchor);
@@ -135,7 +150,7 @@ export class DistrictDetails {
     this.preparationPool.run(ticket,{
       terrain:{id,anchor,sourceId},
       packet:{schema:BUILDING_VERSION,terrainSourceId:sourceId,buildings:renderedBuildings},
-      omissions,entries,gardenSolids,soffits,traffic:trafficSolids(traffic),
+      omissions,entries,gardenSolids,soffits,traffic:[...trafficSolids(traffic),...fences],
       frontage:paint ? {approaches,gardens:gardenWalls.map(({line,bed})=>({line,bed})),trees} : null,
     },controller.signal).then(({walls,pixels})=>{
       if(controller.signal.aborted)return;
@@ -289,7 +304,9 @@ export class DistrictDetails {
     const generated = detail.building?.renderedBuildings??[];
     const vehicles=this.refreshVehicles(detail);
     const traffic=detail.trees?.traffic??[];
-    if (player && (generated.length||vehicles.length||traffic.length)) {
+    const furnishings=detail.trees?.furnishings??[];
+    const fences=parcelFenceSolids(furnishings);
+    if (player && (generated.length||vehicles.length||traffic.length||fences.length)) {
       const foot = ecefToThreeLocal(player.state.ecefPosition, terrain.anchor);
       const spawn = ecefToThreeLocal(this.stream.player.origin, terrain.anchor);
       const plans = detail.building?.doors??[];
@@ -306,7 +323,7 @@ export class DistrictDetails {
       if(usePrepared)this.preparedCells++;
       else if(prepared)this.preparationFallbacks++;
       const walls = usePrepared ? prepared.index : buildBuildingWallIndex(terrain,{...packet,buildings:generated},
-        foot,spawn,entries,gardenSolids,soffits,trafficSolids(traffic));
+        foot,spawn,entries,gardenSolids,soffits,[...trafficSolids(traffic),...fences]);
       if (walls) detail.hasWalls = this.stream.player.physics.setBuildingWalls(terrain, walls);
       const interior = detail.portals && plans.find(plan => plan.storeys && matchesBuildingDoor(plan.building,this.doors.resumeInterior));
       for (const {plan,room,target} of detail.portals?.doors??[]) {
@@ -318,7 +335,7 @@ export class DistrictDetails {
         }
       }
       if (!interior) {
-        const origins=vehicleArrival(vehicles,foot)??trafficArrival(traffic,foot)??gardenArrival(gardenWalls,foot);
+        const origins=vehicleArrival(vehicles,foot)??trafficArrival(traffic,foot)??parcelFenceArrival(furnishings,foot)??gardenArrival(gardenWalls,foot);
         if (origins) this.stream.player.reseatArrival(origins.map(point=>threeLocalToEcef(point,terrain.anchor)),true);
       }
     }
@@ -533,6 +550,7 @@ export class DistrictDetails {
       stairs: detail.building?.doors.reduce((count,door)=>count+Math.max(0,door.storeys-1),0) || 0,
       gardenWalls:detail.building?.gardenWalls.length || 0,
       parcelHedges:detail.trees?.furnishings.filter(item=>item.id?.startsWith('mapped/hedge/parcel-hedge/')).length??0,
+      parcelFencePanels:detail.trees?.furnishings.filter(item=>item.parcelBoundary).length??0,
       groundPlants:(detail.trees?.groundPlants?.userData.selection.plots.length??0)/4,
       activeGroundPlants:detail.trees?.groundPlants?.geometry.instanceCount??0,
       bankPlants:detail.trees?.groundPlants?.userData.bankPlants??0,

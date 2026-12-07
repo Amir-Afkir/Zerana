@@ -22,6 +22,7 @@ from provider_smoke import QuietHandler
 SECTORS = {
     'district': ('Quartier de test', 'district', STREET),
     'semoy': ('Semoy', 'mapbox', dict(longitude=1.94986988, latitude=47.9320312, heading=0)),
+    'semoy-jardins': ('Semoy', 'mapbox', dict(longitude=1.9508, latitude=47.93075, heading=0)),
     'orleans': ('Orléans', 'mapbox', dict(longitude=1.905035, latitude=47.906345, heading=0)),
     'converse': ('Converse Street', 'mapbox', dict(longitude=-122.4075973, latitude=37.7721662,
                                                  heading=math.radians(-63.42))),
@@ -31,6 +32,7 @@ DEFAULT_SECTORS = ('district', 'semoy', 'orleans')
 VIEWPORT = {'width': 1200, 'height': 750}
 TIMEOUT = 85000
 ROOF_ASSET = re.compile(r'(?:semoy|loire|combleux)-roofs-.*\.json')
+PARCEL_ASSET = re.compile(r'(?:converse|orleans-centre)-parcels-.*\.js')
 
 
 class BenchHandler(QuietHandler):
@@ -41,7 +43,7 @@ class BenchHandler(QuietHandler):
     def send_head(self):
         stream = super().send_head()
         name = self.path.rsplit('/', 1)[-1]
-        if stream and self.command == 'GET' and ROOF_ASSET.fullmatch(name):
+        if stream and self.command == 'GET' and (ROOF_ASSET.fullmatch(name) or PARCEL_ASSET.fullmatch(name)):
             self.download_log.append((name, os.fstat(stream.fileno()).st_size))
         return stream
 
@@ -108,11 +110,17 @@ async def sector(browser, url, key, iteration, download_log, screenshots):
         fidelity = await page.evaluate("""() => {
             const cells = new Set(window.__ZERANA_STREAM_DEBUG__.shownKeys);
             const terrain = window.__ZERANA_TERRAIN_DEBUG__;
+            const details = window.__ZERANA_DISTRICT_DEBUG__.cells.filter(cell => cells.has(cell.key));
             return {roofs: window.__ZERANA_ROOF_DEBUG__().filter(roof => cells.has(roof.cell)),
+                    fences: window.__ZERANA_PARCEL_FENCES__?.() ?? [],
+                    cadastralHomes: window.__ZERANA_FACADE_DEBUG__()
+                        .filter(home => cells.has(home.cell) && home.access.parcel === 'observed').length,
+                    parcelFencePanels: details.reduce((sum, cell) => sum + (cell.parcelFencePanels ?? 0), 0),
                     seams: terrain.seams, altitudeAuthority: terrain.altitudeAuthority,
                     spawn: window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition};
         }""")
         roofs = fidelity.pop('roofs')
+        fences = fidelity.pop('fences')
         if source == 'mapbox':
             seams = fidelity['seams']
             assert seams['edgePairs'] == 40 and seams['mismatchedKeys'] == 0, seams
@@ -121,15 +129,21 @@ async def sector(browser, url, key, iteration, download_log, screenshots):
         if screenshots:
             (screenshots / f'{key}-{iteration}-roofs.json').write_text(
                 json.dumps(roofs, indent=2), encoding='utf-8')
+            if fences:
+                (screenshots / f'{key}-{iteration}-fences.json').write_text(
+                    json.dumps(fences, indent=2), encoding='utf-8')
         roof_hash = hashlib.sha256(json.dumps(roofs, sort_keys=True).encode()).hexdigest()
         await page.keyboard.press('Escape')
         await page.get_by_role('button', name='Menu principal', exact=True).click()
         await page.get_by_role('button', name='Continuer', exact=True).wait_for(timeout=TIMEOUT)
         warm = await sample(page, source, full=False)
         assert warm['view']['revision'] == cold['view']['revision'] and not errors, (warm, errors)
+        assets = download_log[first_download:]
         print(json.dumps({'sector': key, 'run': iteration, 'cold': cold, 'warm': warm,
                           'roofCount': len(roofs), 'roofHash': roof_hash,
-                          'roofAssets': download_log[first_download:], 'fidelity': fidelity,
+                          'roofAssets': [asset for asset in assets if ROOF_ASSET.fullmatch(asset[0])],
+                          'parcelAssets': [asset for asset in assets if PARCEL_ASSET.fullmatch(asset[0])],
+                          'fidelity': fidelity,
                           'viewport': VIEWPORT, 'browser': browser.version}), flush=True)
     finally:
         await context.close()

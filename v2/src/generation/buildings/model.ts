@@ -221,6 +221,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
     readonly garage: 'observed' | 'driveway' | 'blocked' | 'ambiguous' | 'volume-only' | 'undetermined';
     readonly footpathMeters?: number;
     readonly drivewayMeters?: number;
+    readonly parcel?: 'observed';
   };
   readonly wallMaterialAuthority?: 'tagged' | 'estimated';
   readonly roofMaterialAuthority?: 'tagged' | 'estimated';
@@ -348,6 +349,7 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       (b.houseAccess!==undefined&&(!b.houseAccess||
         !['observed','footpath','frontage','generated','blocked'].includes(b.houseAccess.entry)||
         !['observed','driveway','blocked','ambiguous','volume-only','undetermined'].includes(b.houseAccess.garage)||
+        (b.houseAccess.parcel!==undefined&&b.houseAccess.parcel!=='observed')||
         [b.houseAccess.footpathMeters,b.houseAccess.drivewayMeters].some(n=>
           n!==undefined&&(!Number.isFinite(n)||n<=0||n>120))))||
       (b.savedDoorAliases!==undefined&&(!Array.isArray(b.savedDoorAliases)||b.savedDoorAliases.length>23||

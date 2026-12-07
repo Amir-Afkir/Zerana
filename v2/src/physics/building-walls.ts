@@ -6,9 +6,11 @@ import type { Vec3 } from '../geo/linear.js';
 import { TriangleIndex } from './geometry.js';
 import { PARKED_VEHICLES } from './parking-vehicles.js';
 import { TRAFFIC_FIXTURES } from '../generation/roads/traffic-layout.js';
+import { MAX_PARCEL_FENCE_PANELS } from '../generation/environment/parcel.js';
+import { PARCEL_FENCE_TRIANGLES } from './parcel-fence.js';
 
 export const MAX_STREET_PROP_TRIANGLES=PARKED_VEHICLES.maxPerCell*PARKED_VEHICLES.trianglesPerVehicle+
-  TRAFFIC_FIXTURES.maxPerCell*TRAFFIC_FIXTURES.postTriangles;
+  TRAFFIC_FIXTURES.maxPerCell*TRAFFIC_FIXTURES.postTriangles+MAX_PARCEL_FENCE_PANELS*PARCEL_FENCE_TRIANGLES;
 
 const CAPSULE_CLEARANCE_METERS = .35;
 const CAPSULE_HEIGHT_METERS = 1.8;

@@ -6,6 +6,7 @@ import {test} from 'node:test';
 import {featureCollection, regionalMercator, REGIONAL_LIMITS, REGIONAL_MANIFEST} from '../../demo/regional/contract.mjs';
 import {RegionalSource} from '../../demo/regional/regional-source.mjs';
 import {catalogLandCover, regionalBridgeHints} from '../../demo/regional/assembly.mjs';
+import {catalogParcelContext,preloadParcelCatalog} from '../../demo/regional/parcel-catalog.mjs';
 import {loadRoofSurvey} from '../../demo/regional/roof-survey.mjs';
 import {orleansSiteEnabled} from '../../demo/regional/sites/orleans/options.mjs';
 import {buildLandCover, LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
@@ -50,6 +51,27 @@ test('the default catalogs leave Gare d’Orléans to the shared generators',()=
   assert.equal(loadRoofSurvey({z:tile.level,x:tile.x,y:tile.y}),null);
   const cell=scheme.getCellAt(address,19);
   assert.deepEqual(catalogLandCover(cell),{coverAreas:[],attributions:[]});
+});
+
+test('cadastral extracts load by region and retain whole parcels at playable-cell edges',async()=>{
+  const scheme=new MercatorCellScheme();
+  for(const [lon,lat,revision] of [
+    [-122.4075973,37.7721662,'converse/2026-12-01'],
+    [1.905035,47.906345,'orleans-centre/2026-09'],
+    [1.94986988,47.9320312,'semoy/2026-09'],
+  ]){
+    const position=geodeticDegrees(lon,lat,0);
+    const region=scheme.getCellAt(position,16),cell=scheme.getCellAt(position,19);
+    await Promise.all([preloadParcelCatalog(region),preloadParcelCatalog(region)]);
+    const local=catalogParcelContext(cell), regional=catalogParcelContext(region);
+    assert.deepEqual(local.revisions,[revision]);
+    assert.ok(local.attributions[0].includes(revision.split('/')[1]));
+    assert.ok(local.parcels.length>0&&local.parcels.length<regional.parcels.length);
+    assert.ok(local.parcels.every(parcel=>regional.parcels.includes(parcel)));
+  }
+  const uncovered=scheme.getCellAt(geodeticDegrees(-.4275,53.2421,0),16);
+  await preloadParcelCatalog(uncovered);
+  assert.deepEqual(catalogParcelContext(uncovered),{parcels:[],attributions:[],revisions:[]});
 });
 
 test('Place d’Arc connects the hall, gallery, streets and transit levels across cell boundaries',()=>{

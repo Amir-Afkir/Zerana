@@ -27,6 +27,7 @@ import { canFitRoofPlanes, compactRoofAxis, fitSurveyRoof, pitchedRoofFrame, roo
 import { fitSurveyChurch } from './church-roof.js';
 import { fitSurveyStoreyFromWings, fitSurveyWings } from './roof-wings.js';
 import { entryCharacter, entryFlight } from './entry-stairs.js';
+import { parcelContainsSegment, parcelForFootprint } from '../environment/parcel.js';
 import { ENTRY_RISER_METERS, facadeLevels, FINISHED_FLOOR_OFFSET, minimumFacadeHeight, PUBLIC_USES } from './storeys.js';
 
 export { syntheticBuildingFootprints } from './synthetic.js';
@@ -574,6 +575,7 @@ interface HouseApproach {
   readonly ground:(point:BuildingPoint)=>number;
   readonly clear:(a:BuildingPoint,b:BuildingPoint, parcelGap?:boolean)=>boolean;
   readonly lowerVolume:boolean;
+  readonly cadastralParcel:boolean;
 }
 const houseTypology = (style:Pick<GeneratedBuilding,'kind'|'groundFloorUse'|'typology'>) =>
   style.kind==='residential'&&style.groundFloorUse!=='retail'&&
@@ -584,13 +586,11 @@ function houseApproach(footprint:BuildingFootprint,origin:BuildingPoint,rings:re
   const align=(ring:readonly BuildingPoint[])=>ring.map(([u,v]):BuildingPoint=>[unwrap(u,origin[0]),v]);
   const contains=(point:BuildingPoint,[outer,...holes]:readonly (readonly BuildingPoint[])[])=>
     !!outer&&inRing(point,outer)&&!holes.some(hole=>inRing(point,hole));
-  const supported=(context.parcels??[]).flatMap(ring=>{
+  const candidates=(context.parcels??[]).flatMap(ring=>{
     const aligned=ring.map(align);
-    if(!overlaps(scope,bounds(aligned[0]??[])))return [];
-    if(rings[0]!.every(vertex=>contains(vertex,aligned)))return [aligned];
-    return [];
+    return overlaps(scope,bounds(aligned[0]??[]))?[aligned]:[];
   });
-  const parcel=supported.length===1?supported[0]:undefined;
+  const parcel=parcelForFootprint(rings[0]!,candidates);
   const nearby=(context.accessBarriers??[]).flatMap(path=>{
     const aligned=align(path);
     return overlaps(scope,bounds(aligned))?aligned.slice(1).map((b,i)=>[aligned[i]!,b] as const):[];
@@ -602,11 +602,10 @@ function houseApproach(footprint:BuildingFootprint,origin:BuildingPoint,rings:re
   const roof=footprint.surveyedRoofHeights?.heights;
   const lowerVolume=!!roof&&footprint.outer.length>4&&
     roof.filter(height=>height>=21&&height<=42).length>=6&&roof.filter(height=>height>=52).length>=6;
-  return {floor,ground,lowerVolume,clear:(a,b,parcelGap=false)=>
+  return {floor,ground,lowerVolume,cadastralParcel:parcel!==undefined,clear:(a,b,parcelGap=false)=>
     !nearby.some(([c,d])=>crosses(a,b,c,d))&&!water.some(rings=>
       contains(a,rings)||contains(b,rings)||rings[0]?.some((c,i)=>crosses(a,b,c,rings[0]![(i+1)%rings[0]!.length]!)))&&
-    (!parcelGap||!parcel||contains(a,parcel)&&contains(b,parcel)&&
-      !parcel[0]?.some((c,i)=>crosses(a,b,c,parcel[0]![(i+1)%parcel[0]!.length]!)))};
+    (!parcelGap||!parcel||parcelContainsSegment(a,b,parcel))};
 }
 interface PlazaAccess {
   readonly surveyed?: PedestrianAreaQuery;
@@ -1033,6 +1032,7 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       footpath?'footpath':frontageEdges.has(entryEdge)?'frontage':'generated',
     garage:garage?.observed?'observed':garage?'driveway':ambiguous?'ambiguous':blockedGarage?'blocked':
       house.lowerVolume?'volume-only':'undetermined',
+    ...(house.cadastralParcel?{parcel:'observed' as const}:{}),
     ...(footpath?{footpathMeters:footpath.distance}:{}),
     ...(connectedGarage?.meters?{drivewayMeters:connectedGarage.meters}:{}),
   }:undefined;

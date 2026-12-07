@@ -47,7 +47,8 @@ import { applyIvoirieElevation, IVOIRIE_ELEVATION_CREDIT, ivoirieReliefTouches, 
 import { applyLoireBridgeSurvey, applyLoireElevation, LOIRE_ELEVATION_CREDIT, LOIRE_QUAYS_CREDIT, loireQuaysInCell, loireReliefTouches, preloadLoireElevation, withQuayWaterlines } from './loire-elevation.mjs';
 import { LOIRE_CURRENT_REVISION, LOIRE_CURRENT_CREDIT } from '../regional/loire-current.mjs';
 import { RegionalSource } from '../regional/regional-source.mjs';
-import { CADASTRAL_CREDIT, catalogLandCover, catalogParcels, regionalAssembly } from '../regional/assembly.mjs';
+import { catalogLandCover, regionalAssembly } from '../regional/assembly.mjs';
+import { catalogParcelContext, preloadParcelCatalog } from '../regional/parcel-catalog.mjs';
 import { loadLandscapeSurvey } from '../regional/landscape-survey.mjs';
 import { applyStationElevation, preloadStationSurvey, stationReliefTouches } from '../regional/sites/orleans/station-survey.mjs';
 import { buildBridgeProfiles, buildMappedUnderpasses } from '../../src/generation/bridges/profiles.ts';
@@ -161,6 +162,7 @@ export class HydroSource {
     const hit=this.regions.get(cacheKey);
     if(hit){onRelief?.(hit.relief);return hit;}
     const landscapeTask=includeBuildings ? loadLandscapeSurvey({z,x,y}) : null;
+    const parcelsTask=includeBuildings ? preloadParcelCatalog(regionId) : null;
     const context=planRoadTiles([regionId],z);
     preloadLoireElevation(context);
     preloadIvoirieElevation(context);
@@ -293,7 +295,6 @@ export class HydroSource {
     const barrierPaths=includeBuildings ? facadeBarriers(data.tiles) : [];
     const accessBytes=(expandedAccess?.edges.length??0)*144+(expandedAccess?.nodes.length??0)*144+
       barrierPaths.reduce((sum,path)=>sum+48+path.length*40,0);
-    const parcels=includeBuildings ? catalogParcels(regionId) : [];
     const withWalls=bridgeEstimate+(retainingWalls.length?wallBytes:0);
     const keepAccess=withWalls+accessBytes+(footprintTile?.buildingBytes??0)<=WATER_LIMITS.regionBytes;
     const estimate=withWalls+(keepAccess?accessBytes:0);
@@ -306,6 +307,8 @@ export class HydroSource {
     const inferredBytes=inferred.reduce((sum,area)=>sum+128+area.rings.reduce((bytes,ring)=>bytes+ring.length*48,0),0);
     const keepInferred=estimate+buildingsBytes+inferredBytes<=WATER_LIMITS.regionBytes;
     const landscape=await landscapeTask;
+    await parcelsTask;
+    const cadastre=includeBuildings ? catalogParcelContext(regionId) : null;
     const requiredBytes=estimate+buildingsBytes+(keepInferred?inferredBytes:0), visualBytes=waterVisualContextBytes(region.geometry);
     const keepWaterVisuals=requiredBytes+visualBytes<=WATER_LIMITS.regionBytes;
     const streetGroundBytes=footprintTile?.streetGroundBytes??0;
@@ -341,7 +344,7 @@ export class HydroSource {
       bridgeProfiles:underpasses.length?[...bridgeProfiles,...underpasses]:bridgeProfiles,retainingWalls,tiles:[owner],deferredStructures:crossings.deferredStructures,
       basinSurvey:surveyUsed,surveyedWater,elevationSurveys:raw.surveys,
       buildingFootprints,crossingPoints:crossingsPoints,dressingFeatures,landscape,inferredGround:keepInferred?inferred:[],
-      accessRoadGraph:keepAccess?expandedAccess:undefined, accessBarriers:keepAccess?barrierPaths:[], parcels,
+      accessRoadGraph:keepAccess?expandedAccess:undefined, accessBarriers:keepAccess?barrierPaths:[], cadastre,
       streetGround:keepStreetGround?footprintTile.streetGround:[],
       mappedPlazas:plazaNeighbours?plazas:[],plazaNeighbours:plazaNeighbours?.footprints??[],
       approachNeighbours:approachNeighbours?.footprints??[],
@@ -349,7 +352,7 @@ export class HydroSource {
       parkingRows:keepParking?footprintTile.parkingRows:[],
       traffic:keepTraffic?traffic:[],
       attributions:[...new Set([...raw.attributions,data.attribution,...bridgeAttributions,...(landscape?[landscape.credit]:[]),
-        ...(parcels.length?[CADASTRAL_CREDIT]:[]),
+        ...(cadastre?.attributions??[]),
         ...(loireCurrent&&keepWaterVisuals?[LOIRE_CURRENT_CREDIT]:[]),...(surveyUsed?[BASIN_SURVEY_CREDIT]:[]),
         ...(combleuxWater?[LOIRE_QUAYS_CREDIT]:[]),...(bionneStreams?[BIONNE_STREAM_CREDIT]:[])])],
       estimatedBytes};
@@ -618,7 +621,7 @@ export class HydroSource {
     const bridgeState=r.bridgeProfiles.map(p=>[p.key,p.structuralStyle,job.bridgeOpen===true&&['lift','bascule'].includes(p.structuralStyle)]);
     const landscape=r.landscape?.intersects(job.id)?r.landscape:null;
     const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
-      landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[]),
+      landscape?.revisionAt(job.id)??null,...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[]),...(r.cadastre?.revisions??[]),
       ...(placeArc||arcRoads?[orleansArc.PLACE_ARC_REVISION]:[])]);abort(signal);
     // Probe is used only for spawn and always queried from the SAME derived view.
     let probeHeight=job.probe?Number(source.heightAt(job.probe)):null;
@@ -645,11 +648,12 @@ export class HydroSource {
       if(data)regional=regionalAssembly(data,job.id);
     }catch{abort(signal);}
     const catalog=catalogLandCover(job.id);
+    const localParcels=[...(regional?.parcels??[]),...catalogParcelContext(job.id,.06/2**job.id.level).parcels];
     const footprints=regional?.mergeBuildings(r.buildingFootprints)??r.buildingFootprints;
     if(footprints.length)try{
       buildings=buildBuildingPacket(packet,placeArc?orleansArc.placeArcBuildingFootprints(footprints,r.raw,arcDatum):footprints,source,
         {roadGraph:r.graph,waterFootprints:r.profile.footprints,
-        accessRoadGraph:r.accessRoadGraph,accessBarriers:r.accessBarriers,parcels:[...(regional?.parcels??[]),...(r.parcels??[])],
+        accessRoadGraph:r.accessRoadGraph,accessBarriers:r.accessBarriers,parcels:localParcels,
         pedestrianAreas:[...(catalog.pedestrianAreas??[]),...(regional?.pedestrianAreas??[])],
         mappedPlazas:r.mappedPlazas,plazaNeighbours:r.plazaNeighbours,approachNeighbours:r.approachNeighbours,
         allowMappedEntrances:r.allowMappedEntrances,
@@ -664,7 +668,8 @@ export class HydroSource {
       if(job.visuals)try{
         return realStreetDressing(ground,buildings,{environment:environmentCell,landCover,coverAreas,
         features:[...r.dressingFeatures,...(regional?.features||[]),...landscapeFeatures],roadGraph:r.graph,
-        vegetationObserved:landscape?.vegetationObserved,
+        vegetationObserved:landscape?.vegetationObserved,parcels:localParcels,
+        ...(localParcels.length?{parcelFootprints:footprints}:{}),
         exclusions:[roads,water],traffic:r.traffic,trafficRoads:roads});
       }catch{/* An optional dressing budget must not replace valid ground. */}
       return null;
