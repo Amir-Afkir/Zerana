@@ -27,14 +27,43 @@ function cutFromCorner(outline:readonly BuildingPoint[],corner:number,dir:Buildi
   return end;
 }
 
-function measuredCrossSections(outline:readonly BuildingPoint[],samples:Samples,totalArea:number){
-  const sections:{start:WallStation;end:WallStation;contrast:number}[]=[];
+interface SectionObservation { readonly at:number; readonly across:number; readonly height:number; }
+
+function measuredStepAt(sides: readonly (readonly SectionObservation[])[], station:number, direction:number) {
+  // Compare across the cut at comparable positions along it. A steep gable
+  // may have a wide height distribution without any discontinuity at its base.
+  const acrossStrips=(side: readonly SectionObservation[])=>{
+    const closest=new Map<number,SectionObservation>();
+    for(const point of side){
+      // An oblique survey grid can put the same sample column on both sides.
+      if(Math.abs(point.at-station)<.25)continue;
+      const strip=Math.floor(point.across/1.5);
+      const previous=closest.get(strip);
+      if(!previous||Math.abs(point.at-station)<Math.abs(previous.at-station))closest.set(strip,point);
+    }
+    return closest;
+  };
+  let matches=0,jumps=0;
+  const before=acrossStrips(sides[0]!),after=acrossStrips(sides[1]!);
+  for(const [strip,left] of before){
+    const right=after.get(strip);
+    if(!right||Math.abs(right.across-left.across)>1.05)continue;
+    matches++;
+    const continuousRise=Math.hypot(right.at-left.at,right.across-left.across);
+    if(direction*(left.height-right.height)>Math.max(1.65,continuousRise+.5))jumps++;
+  }
+  return matches>=4&&jumps>=Math.max(4,matches*.75);
+}
+
+function measuredCrossSections(outline:readonly BuildingPoint[],samples:Samples,totalArea:number,allowUpperStorey:boolean){
+  const sections:{start:WallStation;end:WallStation;contrast:number;measuredStep:boolean}[]=[];
   for(const {x,z} of roofWallAxes(outline,2.4,2)){
     const edgeAxis=outline.map(([u,v])=>u*x+v*z),widthAxis=outline.map(([u,v])=>u*z-v*x);
     const low=Math.min(...edgeAxis),span=Math.max(...edgeAxis)-low;
     if(span<9)continue;
     const compact=totalArea>span*(Math.max(...widthAxis)-Math.min(...widthAxis))*.92;
-    const points=samples.map(({point:[u,v],height})=>({at:u*x+v*z,height}));
+    const acrossOrigin=Math.min(...widthAxis);
+    const points=samples.map(({point:[u,v],height})=>({at:u*x+v*z,across:u*z-v*x-acrossOrigin,height}));
     for(let i=3;i<=13;i++){
       const station=low+span*i/16;
       const halves=[points.filter(p=>p.at<station),points.filter(p=>p.at>=station)];
@@ -43,15 +72,19 @@ function measuredCrossSections(outline:readonly BuildingPoint[],samples:Samples,
       const median=byHeight.map(side=>side[Math.floor(side.length/2)]!);
       const contrast=Math.abs(median[0]!-median[1]!);
       if(contrast<1.6)continue;
+      let measuredStep=false;
       if(compact){
-        // A straight rectangular plan can hide a lower attached roof. Require
-        // a local break and a stable lower surface before cutting the footprint.
+        // A compact plan needs a break close to the proposed cut. Its low side
+        // may be flat or carry a pitched roof with its own continuous profile.
         const lowSide=byHeight[median[0]!<median[1]!?0:1]!;
-        if(lowSide[Math.floor((lowSide.length-1)*.8)]!-lowSide[Math.floor((lowSide.length-1)*.2)]!>1.3)continue;
         const near=halves.map(side=>side.filter(p=>Math.abs(p.at-station)<1.9));
         if(near.some(side=>side.length<3))continue;
+        const heightDirection=Math.sign(median[0]!-median[1]!);
+        const stable=lowSide[Math.floor((lowSide.length-1)*.8)]!-lowSide[Math.floor((lowSide.length-1)*.2)]!<=1.3;
+        measuredStep=(!stable||allowUpperStorey)&&measuredStepAt(near,station,heightDirection);
+        if(!stable&&!measuredStep)continue;
         const local=near.map(side=>side.map(p=>p.height).sort((a,b)=>a-b)[Math.floor(side.length/2)]!);
-        if(Math.sign(local[0]!-local[1]!)!==Math.sign(median[0]!-median[1]!)||Math.abs(local[0]!-local[1]!)<1.65)continue;
+        if(heightDirection*(local[0]!-local[1]!)<1.65)continue;
       }
       const crossings:WallStation[]=[];
       for(const [j,position] of edgeAxis.entries()){
@@ -64,18 +97,19 @@ function measuredCrossSections(outline:readonly BuildingPoint[],samples:Samples,
       }
       if(crossings.length!==2)continue;
       const [start,end]=crossings as [WallStation,WallStation];
-      sections.push({start,end,contrast});
+      sections.push({start,end,contrast,measuredStep});
     }
   }
   return sections.sort((a,b)=>b.contrast-a.contrast).slice(0,8);
 }
 
-function fitPart(ring:readonly BuildingPoint[],samples:Samples,base:number,minimumEave:number,residential:boolean){
+function fitPart(ring:readonly BuildingPoint[],samples:Samples,base:number,minimumEave:number,residential:boolean,
+  maximumEave=base+2.6){
   const loss=(error:number)=>Math.abs(error)<=.55 ? error*error : 1.10*Math.abs(error)-.3025;
   const center=samples.map(p=>p.height).sort((a,b)=>a-b)[Math.floor(samples.length*.5)]!;
   const meanLoss=(eave:number,rise:number,weights:readonly number[])=>samples.reduce((sum,p,i)=>
     sum+loss(p.height-eave-rise*(weights[i]??0)),0)/samples.length;
-  const flatBase=Math.max(minimumEave,Math.min(base+2.6,center));
+  const flatBase=Math.max(minimumEave,Math.min(maximumEave,center));
   const flatError=meanLoss(flatBase,0,[]);
   let best:{wing:BuildingRoofWing;error:number}={wing:{style:'flat',direction:0,eave:flatBase-base,rise:0},
     error:flatError};
@@ -103,7 +137,7 @@ function fitPart(ring:readonly BuildingPoint[],samples:Samples,base:number,minim
         }
         if(n*ff-f*f<.01)break;
         const slope=(n*fh-f*h)/(n*ff-f*f);
-        eave=Math.min(base+2.6,Math.max(minimumEave,(h-slope*f)/n));
+        eave=Math.min(maximumEave,Math.max(minimumEave,(h-slope*f)/n));
         rise=Math.max(0,Math.min(5.5,span*(shape.style==='shed'?.65:.68),(fh-eave*f)/ff));
       }
       const positions=weights.filter(t=>t<=.4).length;
@@ -128,20 +162,22 @@ export function fitSurveyWings(footprint:BuildingFootprint,outer:readonly Buildi
     footprint.kind==='civic'||footprint.kind==='industrial')return null;
   const samples=surveyRoofSamples(footprint,outer);
   const residential=footprint.kind==='residential';
-  return fitWingParts(outer,samples,height,minimumEave,residential);
+  return fitWingParts(outer,samples,height,minimumEave,residential,footprint.levels!==1);
 }
 
-function fitWingParts(outer:readonly BuildingVertex[],samples:Samples,height:number,minimumEave:number,residential:boolean){
+function fitWingParts(outer:readonly BuildingVertex[],samples:Samples,height:number,minimumEave:number,residential:boolean,
+  allowUpperStorey=false){
   if(samples.length<28||outer.length<4)return null;
   const outline=plan(outer), signedArea=area(outline), totalArea=Math.abs(signedArea);
   if(totalArea<42||totalArea>2200)return null;
   const winding=Math.sign(signedArea);
-  const candidates:{start:WallStation;end:WallStation;a:BuildingPoint[];b:BuildingPoint[];aArea:number;bArea:number}[]=[];
-  const addCut=(start:WallStation,end:WallStation)=>{
+  const candidates:{start:WallStation;end:WallStation;a:BuildingPoint[];b:BuildingPoint[];aArea:number;bArea:number;
+    measuredStep:boolean}[]=[];
+  const addCut=(start:WallStation,end:WallStation,measuredStep=false)=>{
     const [a,b]=splitBuildingOutline(outer,start,end).map(part=>plan(part.ring)) as [BuildingPoint[],BuildingPoint[]];
     const aArea=Math.abs(area(a)),bArea=Math.abs(area(b));
     if(Math.min(aArea,bArea)<Math.max(15,totalArea*.13)||Math.abs(aArea+bArea-totalArea)>.01)return;
-    candidates.push({start,end,a,b,aArea,bArea});
+    candidates.push({start,end,a,b,aArea,bArea,measuredStep});
   };
   for(const [i,p] of outline.entries()){
     const incoming=delta(p,outline[(i+outline.length-1)%outline.length]!);
@@ -157,12 +193,17 @@ function fitWingParts(outer:readonly BuildingVertex[],samples:Samples,height:num
   const single=fitPart(outline,samples,height,minimumEave,residential);
   const fitCuts=(cuts:typeof candidates)=>{
     let error=Infinity, best:BuildingRoofWings|undefined;
-    for(const {start,end,a,b,aArea,bArea} of cuts){
+    for(const {start,end,a,b,aArea,bArea,measuredStep} of cuts){
       const first=samples.filter(p=>inRing(p.point,a)), second=samples.filter(p=>inRing(p.point,b));
       const minimumCoverage=.55*samples.length/totalArea;
       if(first.length<Math.max(9,minimumCoverage*aArea)||second.length<Math.max(9,minimumCoverage*bArea))continue;
-      const left=fitPart(a,first,height,minimumEave,residential),right=fitPart(b,second,height,minimumEave,residential);
+      const maximumEave=height+(allowUpperStorey&&measuredStep?4.4:2.6);
+      const left=fitPart(a,first,height,minimumEave,residential,maximumEave);
+      const right=fitPart(b,second,height,minimumEave,residential,maximumEave);
       const w=left.wing,z=right.wing;
+      const [low,upper]=w.eave<=z.eave?[w,z]:[z,w];
+      if(maximumEave>height+2.6&&upper.eave>2.6&&(!validStoreyStepHeight(height+low.eave,height+upper.eave)||low.eave+low.rise>upper.eave-.25||
+        upper.style==='shed'||upper.style==='flat'))continue;
       const directional=w.style!=='flat'&&z.style!=='flat'&&Math.abs(Math.sin((w.direction-z.direction)*Math.PI/180))>.53;
       if(!directional&&w.style===z.style&&Math.abs(w.rise-z.rise)<.95&&Math.abs(w.eave-z.eave)<.8)continue;
       const score=(left.error*first.length+right.error*second.length)/(first.length+second.length)+.11;
@@ -174,7 +215,7 @@ function fitWingParts(outer:readonly BuildingVertex[],samples:Samples,height:num
   let best=fitCuts(candidates.sort((p,q)=>Math.min(q.aArea,q.bArea)-Math.min(p.aArea,p.bArea)).slice(0,6));
   if(!best&&samples.length>=48){
     candidates.length=0;
-    for(const {start,end} of measuredCrossSections(outline,samples,totalArea))addCut(start,end);
+    for(const {start,end,measuredStep} of measuredCrossSections(outline,samples,totalArea,allowUpperStorey))addCut(start,end,measuredStep);
     best=fitCuts(candidates);
   }
   if(!best)return null;

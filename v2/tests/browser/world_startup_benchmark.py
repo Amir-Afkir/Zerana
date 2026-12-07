@@ -24,7 +24,7 @@ SECTORS = {
     'semoy': ('Semoy', 'mapbox', dict(longitude=1.94986988, latitude=47.9320312, heading=0)),
     'orleans': ('Orléans', 'mapbox', dict(longitude=1.905035, latitude=47.906345, heading=0)),
     'converse': ('Converse Street', 'mapbox', dict(longitude=-122.4075973, latitude=37.7721662,
-                                                 heading=math.radians(296.58))),
+                                                 heading=math.radians(-63.42))),
     'tetouan': ('Place Moulay El Mehdi', 'mapbox', dict(longitude=-5.37431, latitude=35.57018, heading=0)),
 }
 DEFAULT_SECTORS = ('district', 'semoy', 'orleans')
@@ -118,6 +118,9 @@ async def sector(browser, url, key, iteration, download_log, screenshots):
             assert seams['edgePairs'] == 40 and seams['mismatchedKeys'] == 0, seams
         # Ordering of independently prepared cells can vary between identical builds.
         roofs.sort(key=lambda roof: (roof['cell'], roof['id']))
+        if screenshots:
+            (screenshots / f'{key}-{iteration}-roofs.json').write_text(
+                json.dumps(roofs, indent=2), encoding='utf-8')
         roof_hash = hashlib.sha256(json.dumps(roofs, sort_keys=True).encode()).hexdigest()
         await page.keyboard.press('Escape')
         await page.get_by_role('button', name='Menu principal', exact=True).click()
@@ -156,7 +159,7 @@ if __name__ == '__main__':
     parser.add_argument('--sector', action='append', choices=SECTORS)
     parser.add_argument('--repeat', type=int, choices=range(1, 21), default=1, metavar='1–20')
     parser.add_argument('--build', type=Path, default=ROOT / 'demo-dist')
-    parser.add_argument('--screenshots', type=Path, help='save a view at each sector’s fixed checkpoint')
+    parser.add_argument('--screenshots', type=Path, help='save each fixed view and its visible roof diagnostics')
     options = parser.parse_args()
     build = options.build.resolve()
     if not (build / 'index.html').is_file():

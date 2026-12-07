@@ -935,6 +935,44 @@ test('a break in surveyed heights can separate roofs between mapped corners',()=
   assert.deepEqual(building.roofWings.wings.map(wing=>wing.style).sort(),['flat','gable']);
 });
 
+test('a rectangular outline can cover two aligned gables separated by a full storey',()=>{
+  const [u,v]=regionalMercator([1.9502,47.9318]);
+  const [mx,mz]=metricAt([u,v]), uv=([x,z])=>[u+x/mx,v+z/mz];
+  const columns=25,rows=11;
+  const heights=Uint8Array.from({length:columns*rows},(_,i)=>{
+    const x=i%columns,z=Math.floor(i/columns),rise=1-Math.abs(z-5)/5;
+    return Math.round(10*(x<12?3.1+3*rise:6.6+2.8*rise));
+  });
+  const footprint={id:'two-gables-rectangular',sourceKey:'fixture',kind:'residential',typology:'house',heightMeters:4,levels:null,
+    outer:[[0,0],[24,0],[24,10],[0,10]].map(uv),holes:[],
+    surveyedRoofHeights:{bounds:[...uv([0,0]),...uv([24,10])],columns,rows,heights}};
+  const address=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95036,47.93175,0),19);
+  const source=syntheticElevation('flat'),terrain=buildTerrainCell(address,new TerrainSampler(source),32);
+  const packet=buildBuildingPacket(terrain,[footprint],source);
+  validateBuildingPacket(packet,terrain);
+  const [building]=packet.buildings,step=building.storeyStep;
+  assert.ok(step?.lowerRoof,`expected separate roof and storey volumes, got ${JSON.stringify({
+    height:building.height, style:building.roofStyle, wings:building.roofWings, floors:building.floors, step,
+  })}`);
+  assert.equal(step.lowerRoof.style,'gable');
+  assert.equal(building.roofStyle,'gable');
+  assert.equal(building.floors,2);
+  for(const direction of [step.lowerRoof.direction,building.roofDirectionDegrees]){
+    assert.ok(Math.abs(Math.sin(direction*Math.PI/180))<.08,'the ridge follows the long walls');
+  }
+  const localX=building.outer[0][0];
+  for(const station of [step.start,step.end]){
+    const x=wallStationPoint(building.outer,station)[0]-localX;
+    assert.ok(Math.abs(x-12)<1.5,'the cut follows the measured height break');
+  }
+  const ramp={...footprint,surveyedRoofHeights:{...footprint.surveyedRoofHeights,
+    heights:Uint8Array.from(heights,(_,i)=>31+2*(i%columns))}};
+  const [unbroken]=buildBuildingPacket(terrain,[ramp],source).buildings;
+  assert.equal(unbroken.roofStyle,'shed');
+  assert.equal(unbroken.storeyStep,undefined);
+  assert.equal(unbroken.roofWings,undefined);
+});
+
 test('a gable on an extra storey keeps the lower gable and terrace below the upper floor',()=>{
   const [u,v]=regionalMercator([1.9502,47.9318]);
   const [mx,mz]=metricAt([u,v]), uv=([x,z])=>[u+x/mx,v+z/mz];
