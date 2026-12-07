@@ -563,7 +563,8 @@ try{
   sourceControls();
   $('build-version').textContent=`Préversion · ${buildSha.slice(0,12)}`;
   $('site-token-state').textContent=isPublicMapboxToken(siteToken)?'Token public du site disponible ; laisse ce champ vide pour l’utiliser.':'Aucun token de site configuré ; saisis ton token public.';
-  view=new TerrainView($('viewport'),error=>status(error,true));
+  view=new TerrainView($('viewport'),error=>status(error,true),{profile:params.get('render-profile')==='1'});
+  if(view.profile)window.__ZERANA_RENDER_PROFILE__={snapshot:()=>view.profile.snapshot(),reset:()=>view.profile.reset()};
   landmarks=new LandmarkView(view);
   view.onVisibleCells=()=>{horizonDirty=true;landmarksDirty=true;atmosphere?.invalidateShadows();};
   view.controls.addEventListener('start',()=>{if(cameraMode==='map'&&!busy)mapCameraMoved=true;});

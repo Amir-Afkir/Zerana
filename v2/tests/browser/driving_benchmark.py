@@ -80,7 +80,7 @@ async def run(url):
         options = {'executable_path': executable} if executable else {}
         browser = await playwright.chromium.launch(args=args, **options)
         try:
-            context, page, errors = await setup(browser, url, PARKING)
+            context, page, errors = await setup(browser, url + '?render-profile=1', PARKING)
             await page.set_viewport_size({'width': 1200, 'height': 750})
             await page.get_by_role('button', name='Continuer', exact=True).click()
             initial = await playing(page)
@@ -88,10 +88,12 @@ async def run(url):
             await page.keyboard.press('KeyE')
             await page.get_by_role('button', name='Sortir de la voiture').wait_for()
             await page.wait_for_timeout(1500)
+            await page.evaluate('window.__ZERANA_RENDER_PROFILE__.reset()')
             report = await page.evaluate(ROUTE, {'duration': int(os.getenv('ZERANA_DRIVE_MS', '26000')),
                                                 'longitude': math.radians(PARKING['longitude']),
                                                 'latitude': math.radians(PARKING['latitude'])})
-            report.update(viewReady=initial, browser=browser.version, errors=errors)
+            profile = await page.evaluate('window.__ZERANA_RENDER_PROFILE__.snapshot()')
+            report.update(viewReady=initial, browser=browser.version, render=profile, errors=errors)
             print(json.dumps(report, indent=2))
             assert not errors and not report['runtimeError'] and report['switches'] >= 2, report
             await context.close()

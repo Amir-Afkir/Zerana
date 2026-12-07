@@ -159,6 +159,11 @@ et `ZERANA_TEST_ANGLE`. Sur macOS, `ZERANA_TEST_ANGLE=metal` sollicite le backen
 Metal de Chromium. Le test fonctionne aussi avec SwiftShader pour contrôler le
 parcours et les raccords.
 
+Le parcours active `?render-profile=1`. Quand le navigateur propose un compteur
+GPU WebGL, le rapport donne séparément le coût de la scène sur le CPU et le GPU,
+avec et sans rafraîchissement des ombres. Le temps GPU de la scène exclut la
+passe de réflexion de l’eau, qui la précède.
+
 ## Limites
 
 Le monde réel reconstruit génère les ponts routiers, piétons et ferroviaires

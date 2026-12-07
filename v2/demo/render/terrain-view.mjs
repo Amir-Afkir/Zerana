@@ -17,6 +17,7 @@ import { parkingPaintUniforms } from './parking-paint.mjs';
 import { WaterReflections } from './water-reflections.mjs';
 import { createWaterRippleTexture } from './water-ripples.mjs';
 import { updateGroundPlants } from './ground-plants.mjs';
+import { FrameProfile } from './frame-profile.mjs';
 
 const MARKER_HEIGHT_METERS=1.8;
 const INITIAL_MODES=Object.freeze({wireframe:true,normals:false,metricGrid:false});
@@ -58,12 +59,13 @@ const courtMask = Symbol('ground sport ownership mask');
 const frontageMask = Symbol('district frontage mask');
 /** All Three.js ownership stays inside this render adapter. No providers or scheduling. */
 export class TerrainView{
-  constructor(container,onError){
+  constructor(container,onError,{profile=false}={}){
     this.container=container;this.onError=onError;this.disposed=false;
     this.scene=new THREE.Scene();this.scene.matrixAutoUpdate=false;this.scene.background=new THREE.Color('#101820');
     this.camera=new THREE.PerspectiveCamera(50,1,0.05,20000);
     this.groundPlantEye=new THREE.Vector3();
     this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
+    this.profile=profile ? new FrameProfile(this.renderer) : null;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -109,6 +111,7 @@ export class TerrainView{
     this.resources.add(resource);return resource;
   }
   clearPatch(){
+    this.profile?.reset();
     this.waterReflections?.reset();
     this.patchRoot.clear();for(const resource of this.resources)resource.dispose();this.resources.clear();
     this.cellViews=[];this.cellIndex.clear();this.markerRoot=null;this.grid=null;
@@ -466,7 +469,7 @@ export class TerrainView{
     }
     if(!this.photoReference){
       this.reflectionsReady=this.waterReflections.update(this,undefined,this.prepareReflections);
-      this.renderer.render(this.scene,this.camera);return;
+      this.renderScene();return;
     }
     this.reflectionsReady=true;
     const hidden=[];
@@ -478,7 +481,13 @@ export class TerrainView{
     }
     // Restore overrides after this draw. Layer admission and diagnostic toggles
     // keep ownership of their own persistent visibility.
-    try{this.renderer.render(this.scene,this.camera);}finally{for(const child of hidden)child.visible=true;}
+    try{this.renderScene();}finally{for(const child of hidden)child.visible=true;}
+  }
+  renderScene(){
+    const shadow=this.renderer.shadowMap;
+    const sample=this.profile?.begin(shadow.enabled&&(shadow.autoUpdate||shadow.needsUpdate));
+    try{this.renderer.render(this.scene,this.camera);}
+    finally{if(sample)this.profile.finish(sample,this.renderer.info.render);}
   }
   snapshot(){
     this.scene.updateMatrixWorld(true);this.camera.updateMatrixWorld(true);
