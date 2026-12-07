@@ -169,6 +169,8 @@ test('street frontage continues around public walls and bridges only short gaps 
   assert.ok(!includes(areas,[24.5,30]),'the band stays outside the traffic lane');
   assert.deepEqual(inferStreetFrontages([corner,next,distant],road),areas);
   assert.ok(!includes(inferStreetFrontages([corner,next,blocked],road),[24.5,26]));
+  const california=inferStreetFrontages([{...corner,regionCode:'US-CA'}],road);
+  assert.ok(california.length&&california.every(area=>area.cover==='CONCRETE'));
 });
 
 test('buffered street frontages on either side of a source seam are trimmed to their own core',()=>{

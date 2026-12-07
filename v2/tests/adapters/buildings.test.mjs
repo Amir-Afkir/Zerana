@@ -266,6 +266,7 @@ test('storefront text uses the existing entrance fascia geometry and preserves t
   const stage=(b)=>view.stage(cell,{terrainSourceId:'fixture',buildings:[b]});
   const bakery=stage(store), generic=stage({...store,storefrontCategory:undefined});
   assert.equal(bakery.stats.storefrontSigns,1);
+  assert.ok(bakery.stats.shopDisplays>0);
   assert.equal(bakery.stats.triangles,generic.stats.triangles);
   assert.deepEqual(bakery.geometry.getAttribute('position').array,generic.geometry.getAttribute('position').array);
   assert.deepEqual(bakery.doors[0].collision,generic.doors[0].collision);
@@ -275,6 +276,21 @@ test('storefront text uses the existing entrance fascia geometry and preserves t
   assert.ok(letters.every(i=>grid.getZ(i)===-256*storefrontSlot('fr','bakery')&&Math.abs(position.getZ(i))<.86));
   view.remove(bakery);
   view.remove(generic);
+});
+
+test('a low California shop uses a tall front within its measured envelope and preserves explicit data',()=>{
+  const outer=[[0,0,0],[12,0,0],[12,0,8],[0,0,8]];
+  const footprint={id:'small-california-store',sourceKey:'fixture',kind:'commercial',use:'commercial',typology:'shop',
+    groundFloorUse:'retail',heightMeters:5,levels:null,countryCode:'US',regionCode:'US-CA'};
+  const style=changes=>buildingVisualStyle({...footprint,...changes},regionalMercator([-122.4,37.77]),[outer],0,0,8);
+  assert.equal(style().floors,1);
+  assert.equal(style().wallMaterial,'brick');
+  assert.equal(style().wallMaterialAuthority,'estimated');
+  assert.equal(style().height+style().roofHeight,style({regionCode:'US-OR'}).height+style({regionCode:'US-OR'}).roofHeight);
+  assert.equal(style({levels:2}).floors,2);
+  assert.equal(style({wallMaterial:'wood'}).wallMaterial,'wood');
+  assert.equal(style({wallMaterial:'wood'}).wallMaterialAuthority,'tagged');
+  assert.equal(style({groundFloorUse:'residential'}).floors,2);
 });
 
 test('shared tile decodes a building footprint, courtyard and measured properties',()=>{

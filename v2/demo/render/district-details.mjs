@@ -542,6 +542,7 @@ export class DistrictDetails {
       facadeOpenings: detail.building?.stats.detailedBays || 0,
       houseWindows: detail.building?.stats.houseWindows || 0,
       facadeModules: detail.building?.stats.facadeModules || 0,
+      shopDisplays: detail.building?.stats.shopDisplays || 0,
       balconies:detail.building?.stats.balconies??0,
       balconyFamilies:detail.building?.stats.balconyFamilies??{},
       playableBalconies:detail.building?.doors.filter(plan=>plan.balcony).length??0,

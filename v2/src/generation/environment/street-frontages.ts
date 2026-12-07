@@ -229,7 +229,7 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
     if(!(work||source.neighborhood==='compact'||source.groundFloorUse==='retail'||PUBLIC_FRONTS.has(source.use??source.kind))||
       area<32||max(east-west,south-north)>MAX_SPAN_METERS)continue;
     const reach=work ? 16 : 9;
-    const cover=source.neighborhood==='industrial'?'CONCRETE':'PAVERS';
+    const cover=source.neighborhood==='industrial'||source.regionCode==='US-CA'?'CONCRETE':'PAVERS';
     const margin=reach+12,roads=roadNear([west-margin,north-margin,east+margin,south+margin]);
     const ring=rings[0]!,winding=Math.sign(signedArea(ring));
     if(!winding)continue;

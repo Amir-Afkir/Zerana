@@ -404,6 +404,27 @@ function opening(data, edge, left, right, low, high, palette, type, variant, dam
   if (type === 'window') windowSill(data,edge,left,right,low,high,palette);
 }
 
+function shopDisplay(data, edge, left, right, low, high, palette, variant, damage) {
+  const depth=.151, width=right-left, height=high-low;
+  const frame=Math.min(.076,width*.12,height*.11), transom=high-Math.min(.46,height*.23);
+  const glassLeft=left+frame,glassRight=right-frame,glassLow=low+frame,glassHigh=high-frame;
+  const joinery=palette.shopJoinery,glass=palette.glass.clone().multiplyScalar(.69+variant*.23);
+  const detail=damage?{edge,left:glassLeft,low:glassLow,width:glassRight-glassLeft,
+    height:glassHigh-glassLow,slot:PLAIN_WINDOW_SLOT+damage}:undefined;
+  openingReveal(data,edge,left,right,low,high,palette,depth);
+  wall(data,edge,left,right,low,high,joinery,-depth,FINISH.aluminium);
+  wall(data,edge,glassLeft,glassRight,glassLow,transom,glass,-depth+.009,FINISH.glass,detail);
+  wall(data,edge,glassLeft,glassRight,transom,glassHigh,palette.glass,-depth+.009,FINISH.glass,detail);
+  glazingBar(data,edge,glassLeft,glassRight,transom-.023,transom+.023,-depth+.053,-depth+.009,joinery,FINISH.aluminium,true);
+  if(width>1.15){
+    const mid=(left+right)*.5;
+    glazingBar(data,edge,mid-.023,mid+.023,glassLow,transom-.023,-depth+.053,-depth+.009,joinery,FINISH.aluminium,false);
+  }
+  const overhang=Math.min(.07,left,edge.length-right);
+  if(overhang>.014)facadeBlock(data,edge,left-overhang,right+overhang,low-.067,low+.014,.059,palette.trim,palette.groundFinish);
+  data.shopDisplays=(data.shopDisplays??0)+1;
+}
+
 function roomSurface(data,triangles,from,to,color,finish,horizontal=false) {
   for(let i=from;i<to;i+=3)data.polygon(triangles.slice(i,i+3),color,finish,horizontal);
 }
@@ -977,7 +998,7 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     const variant = ((seed + bay * 7 + floor * 11 + Math.floor(edge.length * 13)) % 17) / 17;
     const damage=floor===0&&!portalBay ? windowCondition(edge.conditionPhase,bay) : 0;
     const signTop=Math.min(high-.1,top+.38);
-    const awning=shop&&palette.seed%3===0&&signTop-building.baseY>2.55;
+    const awning=shop&&palette.seed%3===0&&signTop-building.baseY>2.55&&!palette.masonryShop;
 
     wall(data, edge, start, left, low, high, wallTint, 0, finish);
     wall(data, edge, right, end, low, high, wallTint, 0, finish);
@@ -1007,6 +1028,8 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     if (balcony) {
       balconyOpening(data,building,edge,width,left,right,bottom,top,palette,balcony,variant,floor);
       if(bay===balcony.bays[0])paintBalcony(data,edge,{width,windows:{width:nominalWidth},rhythm:composition?.rhythm??0},low,palette,balcony);
+    } else if (shop&&!portalBay&&!modularRow&&openingWidth>=.72) {
+      shopDisplay(data,edge,left,right,bottom,top,palette,variant,damage);
     } else if (modularRow) {
       if (!portal) urbanOpening(data, edge, left, right, bottom, top, palette, entrance, shop, variant,damage);
       if (!shop || entrance) urbanSurround(data, edge, start, end, left, right, bottom, top, high, palette, entrance);
@@ -1048,9 +1071,12 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
           storefrontUv(data,edge,x0,x1,lip-.09,lip,lettering));
       }
       const leftPanel=start+.055,rightPanel=end-.055,lowPanel=top+.025;
-      wall(data,edge,leftPanel,rightPanel,lowPanel,signTop,palette.accent,.055,FINISH.smooth,
-        storefrontUv(data,edge,leftPanel,rightPanel,lowPanel,signTop-.04,awning?undefined:lettering));
-      wall(data,edge,start + .055,end - .055,signTop - .04,signTop,palette.trim,.061);
+      if(!palette.masonryShop||lettering){
+        wall(data,edge,leftPanel,rightPanel,lowPanel,signTop,palette.accent,.055,FINISH.smooth,
+          storefrontUv(data,edge,leftPanel,rightPanel,lowPanel,signTop-.04,awning?undefined:lettering));
+      }
+      wall(data,edge,start+.01,end-.01,signTop-.044,signTop,
+        palette.masonryShop?palette.shopJoinery:palette.trim,.061,FINISH.aluminium);
     }
     if (publicDoor && !shop && style.entrance) {
       entranceDetail(data,edge,left,right,bottom,top,high,left - start - .04,palette.trim,style.entrance);
@@ -1272,6 +1298,8 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
   const bandHeight = Math.min(0.15, groundStorey * 0.11);
   if (palette.urbanModules) {
     if (building.roofStyle !== 'terrace' || !building.roofHeight) urbanCornice(data, edge, top, bandHeight, palette);
+  } else if(palette.masonryShop&&edge.exterior){
+    facadeBlock(data,edge,0,edge.length,top-bandHeight,top,.09,palette.shopJoinery,FINISH.metal);
   } else {
     wall(data, edge, 0, edge.length, top - bandHeight, top, palette.cornice, 0.046);
   }
@@ -1599,6 +1627,7 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
     const roofFinish = FINISH[building.roofMaterial] ??
       (['flat','terrace'].includes(building.roofStyle) ? FINISH.gravel : FINISH.tile);
     const shopColors=REGIONAL_SHOP_ACCENTS[building.profile]??SHOP_ACCENTS;
+    const masonryShop=!showUses&&!raised&&levels.rows===1&&wallFinish===FINISH.brick&&groundFloorUse(building)==='retail';
     const palette = {
       seed, composition, levels, highRise, wall: fadedColor(wallTint), groundFloor: fadedColor(wallTint,composition?.heavyBase ? .76 : .83),
       wallFinish, roofFinish, groundFinish: wallFinish === FINISH.glass && !building.roofProfile ? FINISH.concrete : wallFinish,
@@ -1611,6 +1640,7 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
       glass: fadedColor(building.profile === 'makkah' ? 0x3e5d54 : building.profile === 'modern' ? 0x475d6a : 0x364d59),
       roof: fadedColor(building.roofColor), roofSide: fadedColor(building.roofColor, 0.87),
       accent: fadedColor(shopColors[seed % shopColors.length]),
+      masonryShop, shopJoinery:fadedColor(masonryShop?shopColors[seed%shopColors.length]:0x39464a,.84),
       shutter: fadedColor(building.profile==='loire' ? [0x7e958d,0x758795,0x998578][seed%3] : 0x818780),
       domestic: !showUses && building.kind==='residential',
       masonryTrim: !showUses && building.kind==='residential' && building.constructionYear<1948 &&
@@ -1731,7 +1761,7 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
     stats: { buildingCount: renderedBuildings.length, detailedBays, recessedBays:data.recessedBays, balconies:data.balconies, balconyFamilies:data.balconyFamilies,
       facadeModules: data.facadeModules,hasShutters:!!data.hasShutters,
       houseWindows:data.houseWindows??0,
-      storefrontSigns:data.storefrontSigns??0,
+      storefrontSigns:data.storefrontSigns??0,shopDisplays:data.shopDisplays??0,
       triangles: data.indices.length / 3 + (stairs?.attributes.position.count ?? 0) / 3, bytes } };
 }
 

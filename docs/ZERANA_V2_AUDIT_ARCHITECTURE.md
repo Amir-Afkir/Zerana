@@ -270,6 +270,14 @@ Le banc de démarrage accepte les points de vue fixes de Converse Street et de l
 
 Le banc de conduite réel utilise une compilation en mode `driving-benchmark` pour embarquer son véhicule et son trajet instrumentés. Il accepte un départ à neuf ou vingt-cinq cellules selon la disponibilité du décor. Sur trois passages avant et trois après à Semoy, puis autant à Orléans, le p99 est de 33,4 ms pour chaque passage. Le test relève zéro image au-delà de 50 ms et zéro attente de support du véhicule pendant ces trajets de 125 et 202 m. Ces mesures concernent les parcours existants et la configuration locale du navigateur. [Banc de conduite](../v2/tests/browser/driving_benchmark.py)
 
+## Devantures de commerce et rues latérales
+
+Un commerce d’angle peut prolonger ses vitrines sur une voie de service sans usage spécialisé lorsque celle-ci longe la façade à moins de 7 m et que plusieurs points de la façade y sont exposés. L’entrée principale garde sa priorité. Les accès identifiés, les voies signalées comme restreintes et les murs mitoyens conservent leurs propres règles. Le revêtement inféré entre les murs et la chaussée utilise le béton en Californie. Les revêtements observés restent prioritaires.
+
+Les vitrines réutilisent le maillage de façade. Elles ont un vitrage en retrait, une imposte, des montants et un appui. Les commerces californiens de faible hauteur mesurée peuvent recevoir un rez-de-chaussée haut et une finition de brique en l’absence de données plus précises. Les hauteurs totales, matériaux renseignés et nombres d’étages renseignés restent prioritaires.
+
+La vue de Converse Street recense 75 vitrines détaillées dans les 25 cellules chargées, dont des vitrines sur le côté du commerce d’angle. Les signatures des toitures visibles concordent entre les deux versions à Converse Street, Semoy, Orléans et Tétouan.
+
 ## Parcelles et clôtures résidentielles
 
 L’extrait cadastral de Converse Street fournit 112 polygones distincts après regroupement des géométries identiques. Le centre d’Orléans en fournit 303 et le catalogue existant de Semoy complète la couverture pilote. Les extraits d’Orléans et de Converse Street sont chargés à la demande. Les contours entiers restent disponibles aux limites des cellules, y compris les découpes intérieures. [Cadastre Etalab](https://www.data.gouv.fr/datasets/cadastre) · [DataSF](https://data.sf.gov/d/acdm-wktn)

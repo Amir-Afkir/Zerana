@@ -116,6 +116,7 @@ async def sector(browser, url, key, iteration, download_log, screenshots):
                     cadastralHomes: window.__ZERANA_FACADE_DEBUG__()
                         .filter(home => cells.has(home.cell) && home.access.parcel === 'observed').length,
                     parcelFencePanels: details.reduce((sum, cell) => sum + (cell.parcelFencePanels ?? 0), 0),
+                    shopDisplays: details.reduce((sum, cell) => sum + (cell.shopDisplays ?? 0), 0),
                     seams: terrain.seams, altitudeAuthority: terrain.altitudeAuthority,
                     spawn: window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition};
         }""")

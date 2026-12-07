@@ -230,6 +230,13 @@ test('street frontage distinguishes a corner shop entrance from a terminating re
   const corner=build([north,east,rear]);
   assert.equal(corner.entryEdge,0);
   assert.deepEqual(corner.shopFrontEdges,[1]);
+  const lane=road('service','service',[[2740,1340],[2740,3750]]);
+  const laneCorner=build([north,lane,rear]);
+  assert.equal(laneCorner.entryEdge,0);
+  assert.deepEqual(laneCorner.shopFrontEdges,[1]);
+  assert.notEqual(laneCorner.secondaryEntrance?.edge,1);
+  const driveway=road('service','driveway',[[2740,1340],[2740,3750]]);
+  assert.ok(!build([north,driveway,rear]).shopFrontEdges?.includes(1));
   const chamfer={...shell,outer:[[1200,1600],[2030,1600],[2260,1660],[2400,1850],[2400,2700],[1200,2700]]
     .map(([x,y])=>[u(x),v(y)])};
   const bentRoad=road('street','residential',[[100,1340],[2100,1340],[2460,1450],[2740,1730],[2740,3750]]);

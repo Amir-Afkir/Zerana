@@ -68,6 +68,7 @@ interface RoadLine {
   readonly frontage: boolean;
   readonly street: boolean;
   readonly service: boolean;
+  readonly shopLane: boolean;
   readonly walkway: boolean;
   readonly crossing: string | undefined;
   readonly approachEnds: readonly BuildingPoint[];
@@ -99,6 +100,7 @@ const wallsByMaterial: Readonly<Partial<Record<BuildingWallMaterial, readonly nu
   brick: [0x9e6653, 0xbc8367, 0xa87c6b, 0xc29679], concrete: [0xb8b4a7, 0xaaa9a1, 0xc8c3b8],
   wood: [0x816650, 0xab825d, 0x796b5c], metal: [0xaba9a1, 0x8d999a, 0xb3b8b1], glass: [0x849799, 0x71858d, 0x8d969c],
 };
+const californiaShopBrick = [0xd8bc8e,0xc0a480,0xaf7860,0xc6ad8d] as const;
 const roofsByMaterial: Readonly<Partial<Record<BuildingRoofMaterial, readonly number[]>>> = {
   tile: [0x985e4b, 0x825443, 0xad7056], slate: [0x4d5058, 0x555363, 0x565b61],
   metal: [0x707981, 0x7a8388, 0x687578], concrete: [0x85837a, 0x787b75],
@@ -411,7 +413,7 @@ function roadContext(graph: RoadGraph | undefined, terrain: TerrainCellPacket, r
     const a: BuildingPoint=[unwrap(value(edge.a.u),midpoint),value(edge.a.v)];
     const b: BuildingPoint=[unwrap(value(edge.b.u),a[0]),value(edge.b.v)];
     if (!overlaps(box,bounds([a,b]))) continue;
-    const {category,access,structure,pedestrianRole,sourceClass}=edge.attributes;
+    const {category,access,structure,pedestrianRole,sourceClass,sourceType,surface}=edge.attributes;
     const frontage=structure==='ground' && access!=='restricted' && !sourceClass.endsWith('_link') &&
       !['MOTORWAY','TRUNK','RAILWAY','CONSTRUCTION','UNKNOWN'].includes(category);
     const street=['PRIMARY','SECONDARY','TERTIARY','STREET','PEDESTRIAN'].includes(category) || pedestrianRole==='sidewalk';
@@ -428,6 +430,7 @@ function roadContext(graph: RoadGraph | undefined, terrain: TerrainCellPacket, r
     }
     roads.push({a,b,vehicleRoute:vehicleRoutes.has(category),halfWidth:style.widthMeters*.5,
       frontage,street,service:category==='SERVICE'||category==='TRACK',approachEnds,
+      shopLane:category==='SERVICE'&&sourceType==='service'&&surface!=='unpaved',
       walkway:category==='FOOTWAY'&&!pedestrianRole,crossing:crossIds.get(edge.key),
       drivewayEnds,accessPath:(end,mode)=>{
         resolvePath??=buildingAccessPaths(routesGraph??graph);
@@ -639,6 +642,7 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
   const retailFrontages:{edge:number;score:number;length:number;usable:boolean}[]=[];
   const approachWalls:{edge:number;score:number;length:number;access:number|undefined;sample:WallSample}[]=[];
   const cornerFrontages=new Set<number>();
+  const shopLaneFrontages=new Set<number>();
   const serviceEntries:{edge:number;fraction:number;point:BuildingPoint;cost:number}[]=[];
   const crossingEntries:{edge:number;fraction:number;crossing:BuildingPoint;crossingId:string;cost:number}[]=[];
   const mappedEntries:{edge:number;fraction:number;id:string;main:boolean;point:BuildingPoint}[]=[];
@@ -683,7 +687,7 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       garageCandidates.push({edge:i,fraction,length,cost,...(meters===undefined?{}:{meters}),observed,usable});
     };
     let distance=65, access: number | undefined, alongStreet=false, plazaDistance:number|undefined, publicRoad=Infinity, serviceRoad=Infinity;
-    let visibleRoad=0;
+    let visibleRoad=0, visibleShopLane=0;
     // Require the forecourt in front of several bays. Touching the end of a
     // wall around a corner gives little evidence about its principal facade.
     if (!loading&&(plazas.surveyed||clearApproach)) {
@@ -754,18 +758,25 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
           crossingEntries.push({edge:i,fraction,crossing,crossingId:road.crossing,cost:gap+lateral*.85});
         }
       }
-      if(groundFloor==='retail'&&road.vehicleRoute&&road.street&&length>=1.8&&setback<=26&&alignment>.32){
+      const streetView=road.vehicleRoute&&road.street&&length>=1.8&&setback<=26&&alignment>.32;
+      const laneView=road.shopLane&&length>=4&&setback<=8&&alignment>=.88;
+      if(groundFloor==='retail'&&(streetView||laneView)){
+        const sampled=laneView?visibleShopLane:visibleRoad;
         const along=ax*tx+az*tz, run=rx*tx+rz*tz;
         for(const [index,fraction] of [.22,.5,.78].entries()){
-          if(visibleRoad&(1<<index))continue;
+          const bit=1<<index;
+          if(sampled&bit)continue;
           const t=((fraction-.5)*length-along)/run;
           if(t<0||t>1)continue;
           const distance=(ax+t*rx)*nx+(az+t*rz)*nz;
-          if(distance<1.6||distance>22)continue;
+          if(distance<1.6||distance>(laneView?7:22))continue;
           if([1,Math.min(5,distance*.36),Math.min(11,distance*.72)].every(d=>{
             const point=sample(fraction,d);
             return !blocked(point)&&!inRing(point,outer);
-          }))visibleRoad|=1<<index;
+          })){
+            if(laneView)visibleShopLane|=bit;
+            else visibleRoad|=bit;
+          }
         }
       }
       if (outward>.1 && setback<=60 && lateral<=outward+length*.35) {
@@ -830,6 +841,7 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       }
     }
     if(visibleRoad===3||visibleRoad>=5)cornerFrontages.add(i);
+    if(visibleShopLane===3||visibleShopLane>=5)shopLaneFrontages.add(i);
     if(Number.isFinite(publicRoad)){
       retailFrontages.push({edge:i,score:publicRoad,length,usable:length>=2.6&&(!clearApproach||clearApproach(sample,length,.5))});
     }else if(Number.isFinite(serviceRoad)&&length>=2.6&&clearApproach&&clearApproach(sample,length,.5)){
@@ -974,8 +986,12 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
   const distinct=(candidate:{edge:number;point:BuildingPoint})=>candidate.edge!==entryEdge&&Math.hypot(
     (candidate.point[0]-originOfApproach[0])*m[0],(candidate.point[1]-originOfApproach[1])*m[1])>=2.8;
   const extraMarker=mappedEntries.find(candidate=>candidate.edge!==publicExitCandidate?.edge&&distinct(candidate));
+  // An open lane can carry the windows around a public shop corner.
+  const shopLaneSides=retailFront ? [...shopLaneFrontages].filter(edge=>
+    turnDistance(edge,retailFront.edge)===1&&edge!==entryEdge) : [];
   const spareService=groundFloor==='retail'&&retailFront&&footprint.entryEdge===undefined ? serviceEntries
-    .filter(candidate=>candidate.edge!==publicExitCandidate?.edge&&distinct(candidate)&&!retailFrontages.some(frontage=>frontage.edge===candidate.edge&&
+    .filter(candidate=>candidate.edge!==publicExitCandidate?.edge&&distinct(candidate)&&!shopLaneSides.includes(candidate.edge)&&
+      !retailFrontages.some(frontage=>frontage.edge===candidate.edge&&
       frontage.score<=retailFront.score+3)).sort((a,b)=>a.cost-b.cost||a.edge-b.edge)[0] : undefined;
   const gardenPath=house&&footpathByEdge.size>1?[...footpathByEdge].find(([edge,path])=>
     distinct({edge,point:[outer[edge]![0]+(outer[(edge+1)%outer.length]![0]-outer[edge]![0])*path.fraction,
@@ -987,6 +1003,7 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
   // Storefront glazing can follow a corner or a documented public approach.
   const sides=groundFloor==='retail' ? streetEdges.filter(i=>Math.abs(i-entryEdge)===1 ||
     Math.abs(i-entryEdge)===outer.length-1) : [];
+  for(const edge of shopLaneSides)if(!sides.includes(edge))sides.push(edge);
   if(retailFront)for(const frontage of retailFrontages){
     if(frontage.edge!==entryEdge&&frontage.edge!==secondary?.edge&&frontage.score<=retailFront.score+4&&!sides.includes(frontage.edge))
       sides.push(frontage.edge);
@@ -1157,9 +1174,17 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const seed=buildingSeed(`${BUILDING_VERSION}/${footprint.id}`);
   const profile=skin(footprint,owner,seed), colors=palette[profile];
   const lift=footprint.minHeightMeters??0;
+  const use=footprint.use??footprint.kind;
+  const groundFloorUse=groundUse(footprint,use,footprint.typology??'unknown');
+  // An unpartitioned low shop can have tall display windows and a parapet
+  // within the measured envelope. Keep explicit storeys and facade finishes.
+  const lowCaliforniaShop=lift===0&&groundFloorUse==='retail'&&footprint.regionCode==='US-CA'&&footprint.levels===null&&
+    footprint.heightMeters!==null&&footprint.heightMeters>=3.3&&footprint.heightMeters<=5.8&&
+    !footprint.roofSurveyed&&!footprint.surveyedRoofHeights;
+  const californiaShopMasonry=lowCaliforniaShop&&!footprint.wallMaterial&&!footprint.wallStructure;
   const windowlessShaft=lift>=HIGH_RISE_MIN_HEIGHT_METERS&&footprint.levels===null&&footprint.heightMeters!==null&&
     slenderShaft(local[0]!,shortSpan,footprint.heightMeters-lift);
-  const floors=windowlessShaft?1:floorCount(footprint,seed);
+  const floors=windowlessShaft||lowCaliforniaShop?1:floorCount(footprint,seed);
   const heightAuthority=footprint.heightMeters!==null?'mapped':footprint.levels!==null&&!footprint.sourceKey.startsWith('zerana-synthetic-district/')?'levels':'estimated';
   // Keep the existing threshold on a ground volume. Only its tagged top
   // shares the higher overlying volume's datum.
@@ -1176,9 +1201,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     ? Math.max(0,MIN_OCCUPIED_EAVE_METERS-originalRoof.height) : 0;
   const baselineRoof=roofLift ? {...originalRoof,height:MIN_OCCUPIED_EAVE_METERS,roofHeight:originalRoof.roofHeight-roofLift} : originalRoof;
   const districtShape=districtRoof(footprint,local,profile,seed,floors,baselineRoof);
-  const use=footprint.use??footprint.kind;
   const typology=footprint.typology??(use==='residential'?(floors>=3?'apartment':'house'):'unknown');
-  const groundFloorUse=groundUse(footprint,use,typology);
   const canFitPlanes=footprint.surveyedRoofHeights&&canFitRoofPlanes(footprint);
   const canFit=canFitPlanes&&!footprint.roofHint;
   const church=canFit ? fitSurveyChurch(footprint,local[0]!) : null;
@@ -1207,7 +1230,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     else if(wallStructure==='concrete')regionalFinish=use==='residential'?'plaster':'concrete';
     else regionalFinish=wallStructure;
   }
-  const contextualFinish=neighborhood==='industrial'&&(use==='unknown'||use==='industrial')
+  const contextualFinish=californiaShopMasonry?'brick':neighborhood==='industrial'&&(use==='unknown'||use==='industrial')
     ? (seed%4===0?'concrete':'metal') : neighborhood==='residential'&&profile==='masonry'&&traditional ? 'plaster' : undefined;
   const wallMaterial=footprint.wallMaterial??regionalFinish??contextualFinish??(windowlessShaft?'metal':church||profile==='masonry'&&!limewash?'stone':
     profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
@@ -1216,7 +1239,8 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     church&&profile==='loire'||buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||
     districtShape!==baselineRoof&&(seed>>>11)%5===0?'slate':
       profile==='japanese'&&seed%3===0?'metal':'tile');
-  const wallColors=footprint.wallMaterial||regionalFinish||contextualFinish||windowlessShaft||church ? wallsByMaterial[wallMaterial]??colors.walls :
+  const wallColors=californiaShopMasonry?californiaShopBrick:
+    footprint.wallMaterial||regionalFinish||contextualFinish||windowlessShaft||church ? wallsByMaterial[wallMaterial]??colors.walls :
     limewash ? palette.loire.walls : colors.walls;
   const roofColors=footprint.roofMaterial || workRoof || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
     ? roofsByMaterial[roofMaterial]??colors.roofs : colors.roofs;
