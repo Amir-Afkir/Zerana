@@ -1,5 +1,6 @@
 import { loadStreetFoliage, loadStreetFurniture, disposeStreetModel, STREET_FURNITURE_MODELS } from './street-models.mjs';
 import { woodlandTreeGeometry } from './woodland-tree.mjs';
+import { palmTreeParts } from './palm-tree.mjs';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { districtParkedVehicles, parkedVehicles } from '../../src/physics/parking-vehicles.ts';
@@ -438,6 +439,8 @@ export class StreetGreeneryView {
         (!bundle.dressing && tree.variant==='orchard')),
         band => band ? woodlandTreeGeometry(0) : treeGeometry('woodland', true), true))yield;
       if(appendPlant('pine', trees.filter(tree => tree.variant === 'conifer'), band => treeGeometry('conifer', !band), true))yield;
+      if(append('procedural-palms', () => paintedGeometry(palmTreeParts()), trees.filter(tree => tree.variant === 'palm'),
+        'tree', true, () => paintedGeometry(palmTreeParts(true))))yield;
       if(appendPlant('fern', ferns, () => treeGeometry('scrub', true), false))yield;
       if (bundle.dressing) {
         for (const variant of ['scrub','orchard']) {

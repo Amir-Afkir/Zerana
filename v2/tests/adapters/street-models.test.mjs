@@ -87,6 +87,25 @@ test('imported vegetation selects exactly one level per plant and retains its me
   assert.equal(resources.size, 0);
 });
 
+test('a mapped palm has two shared meshes with the same trunk placement', () => {
+  const resources = new Set(), camera = new PerspectiveCamera();
+  const cell = { root: new Group(), packet: { bounds: { min: [0, 0, 0], max: [65, 0, 65] } }, resources };
+  const view = new StreetGreeneryView({camera,resources,renderer:{shadowMap:{}},
+    own(resource){resources.add(resource);},findCell(){return cell;}});
+  const palm={position:[12,0,9],bearingRad:.3,radiusMeters:2.1,heightMeters:8,leafTint:0,variant:'palm'};
+  const handle=view.stage(cell,{dressing:{trees:[palm],lamps:[]}});
+  view.commit(handle);
+  const [{near,distant}]=handle.loadLevels;
+  assert.equal(near.count,1);
+  assert.equal(near.instanceMatrix,distant.instanceMatrix);
+  assert.ok(distant.geometry.attributes.position.count<near.geometry.attributes.position.count);
+  const matrix=new Matrix4(); near.getMatrixAt(0,matrix);
+  assert.deepEqual(new Vector3().setFromMatrixPosition(matrix).toArray(),palm.position);
+  assert.equal(matrix.elements[5],8);
+  view.remove(handle);
+  view.dispose();
+});
+
 test('budgeted street greenery keeps the same ordered instances and releases unfinished cells',t=>{
   const resources=new Set();
   const view=new StreetGreeneryView({resources,own(resource){resources.add(resource);}});

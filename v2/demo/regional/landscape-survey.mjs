@@ -7,6 +7,7 @@ const lidarCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD
 const lidarTopoCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, BD TOPO et CoSIA</a>';
 const semoyCredit=`${lidarTopoCredit} · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>`;
 const loireCredit='<a href="https://geoservices.ign.fr/cosia">© IGN · LiDAR HD, CoSIA, BD TOPO</a> · <a href="https://geoservices.ign.fr/bdortho">© IGN · BD ORTHO</a> · <a href="https://cadastre.data.gouv.fr/datasets/cadastre-etalab">Cadastre Etalab</a>';
+const osmCredit='<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors · ODbL</a>';
 function coversRectangle(northwest,southeast){
   const [west,north]=regionalMercator(northwest),[east,south]=regionalMercator(southeast);
   return ({z,x,y})=>{
@@ -25,6 +26,8 @@ const surveys=[
     credit:loireCredit,covers:coversRectangle([1.98232,47.90294],[1.99298,47.89570])},
   {asset:new URL('./catalog/bionne-landscape.json',import.meta.url),revision:'ign-bionne-landscape-v1',
     credit:lidarTopoCredit,covers:coversRectangle([1.98920,47.91426],[1.99586,47.90374])},
+  {asset:new URL('./catalog/tetouan-osm-trees.json?no-inline',import.meta.url),revision:'osm-tetouan-trees-v1',
+    credit:osmCredit,covers:coversRectangle([-5.37462,35.57046],[-5.37394,35.56990]),compile:compileMappedTrees},
 ];
 const loads=new Map();
 const FEATURE_LEVEL=16;
@@ -69,7 +72,28 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
       coordinates:path.map(([lon,lat])=>regionalMercator([lon/1e6,lat/1e6])),heightMeters,radiusMeters,
       surveyed:estimated};
   });
-  const features=[...crowns,...boundaries].map(feature=>{
+  return compileFeatures([...crowns,...boundaries],bounds,{revision,credit},sample);
+}
+
+export function compileMappedTrees({version,bounds,trees},source){
+  if(version!==1||!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||
+    !Array.isArray(trees)||trees.length>2048)throw Error('MAPPED_TREES_FORMAT');
+  const [west,south,east,north]=bounds;
+  if(west< -180||east>180||south< -85||north>85||west>=east||south>=north)throw Error('MAPPED_TREES_BOUNDS');
+  const [u0,v0]=regionalMercator([west,north]),[u1,v1]=regionalMercator([east,south]);
+  const variants=new Map([['palm','palm'],['needleleaved','conifer'],['broadleaved','street']]);
+  const seen=new Set();
+  const points=trees.map(([id,lon,lat,leafType])=>{
+    if(!Number.isSafeInteger(id)||id<1||seen.has(id)||!Number.isFinite(lon)||!Number.isFinite(lat)||
+      lon<west||lon>=east||lat<=south||lat>north||!variants.has(leafType))throw Error('MAPPED_TREE_POINT');
+    seen.add(id);
+    return {id:`osm-node/${id}`,kind:'tree',coordinates:[regionalMercator([lon,lat])],variant:variants.get(leafType)};
+  });
+  return compileFeatures(points,[u0,v0,u1,v1],source,()=>0);
+}
+
+function compileFeatures(entries,[west,north,east,south],{revision,credit},sample){
+  const features=entries.map(feature=>{
     const u=feature.coordinates.map(point=>point[0]), v=feature.coordinates.map(point=>point[1]);
     return { feature,bounds:[Math.min(...u),Math.min(...v),Math.max(...u),Math.max(...v)] };
   });
@@ -111,7 +135,8 @@ export function compileLandscapeSurvey({version,bounds,width,height,runs,classes
 
 function loadSurvey(survey){
   if(!loads.has(survey.revision)){
-    loads.set(survey.revision,fetchSurveyAsset(survey.asset,document=>compileLandscapeSurvey(document,survey)));
+    const compile=survey.compile??compileLandscapeSurvey;
+    loads.set(survey.revision,fetchSurveyAsset(survey.asset,document=>compile(document,survey)));
   }
   return loads.get(survey.revision);
 }

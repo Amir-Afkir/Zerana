@@ -12,7 +12,7 @@ function validPlacement(data) {
   for (let i=0;i<data.length;i+=CANOPY_STRIDE) {
     const [,,,u,v,height,radius,,tint,species]=data.subarray(i,i+CANOPY_STRIDE);
     if (u<0||u>1||v<0||v>1||height<.5||height>45||radius<=0||radius>10||
-        !Number.isInteger(tint)||tint<0||tint>4||!Number.isInteger(species)||species<0||species>3) return false;
+        !Number.isInteger(tint)||tint<0||tint>4||!Number.isInteger(species)||species<0||species>4) return false;
   }
   return true;
 }
@@ -36,7 +36,7 @@ export function distantCanopyMesh(data,material,atlases) {
     const pine=type===2;
     newOwner.set([u,v,type],i*3);
     pines ||= pine;
-    oaks ||= !pine;
+    oaks ||= type<4&&!pine;
   }
   mesh.computeBoundingBox();
   mesh.boundingSphere=mesh.boundingBox.getBoundingSphere(new THREE.Sphere());
@@ -44,7 +44,7 @@ export function distantCanopyMesh(data,material,atlases) {
   if (pines) atlases?.load('pine').catch(()=>{});
 
   const mask=material.onBeforeCompile;
-  material.customProgramCacheKey=()=> 'zerana-distant-canopy-v2';
+  material.customProgramCacheKey=()=> 'zerana-distant-canopy-v3';
   material.onBeforeCompile=shader=>{
     mask(shader);
     Object.assign(shader.uniforms,atlases?.uniforms??fallbackUniforms);
@@ -53,11 +53,31 @@ export function distantCanopyMesh(data,material,atlases) {
       .replace('vReliefUv = uv;','vReliefUv=canopyOwner.xy;');
     projectCanopyCard(shader,'canopyAtlasUv',`
       canopyUv=uv; canopyType=canopyOwner.z; canopyOverhead=float(overhead);
-      if(canopyType>2.5&&!overhead)canopyAtlasUv.y+=.36*(1.-uv.y)/3.;
+      if(canopyType>2.5&&canopyType<3.5&&!overhead)canopyAtlasUv.y+=.36*(1.-uv.y)/3.;
     `);
     shader.fragmentShader=varyings+`
       uniform sampler2D oakCanopy,pineCanopy;
       uniform float oakCanopyReady,pineCanopyReady;
+      vec4 palmCanopy(vec2 uv,bool overhead) {
+        float trunk=float(!overhead)*step(abs(uv.x-.5),.041)*step(uv.y,.84);
+        float leaves=0.;
+        if(overhead){
+          vec2 centered=(uv-.5)*2.;
+          float radius=length(centered);
+          float blades=cos(atan(centered.y,centered.x)*8.+radius*2.7);
+          leaves=step(radius,.97)*smoothstep(.42,.66,blades+(.5-radius)*.8);
+        }else{
+          float side=abs(uv.x-.5)*2.;
+          for(int frond=0;frond<4;frond++){
+            float band=float(frond),span=.97-band*.15;
+            float t=clamp(side/span,0.,1.);
+            float stem=.83+(.64+band*.21)*.21*t-.28*t*t+band*.008;
+            float width=(.016+.034*sin(t*3.14159))*(.85+.15*cos(t*43.));
+            leaves=max(leaves,step(side,span)*(1.-smoothstep(width*.64,width,abs(uv.y-stem))));
+          }
+        }
+        return vec4(mix(vec3(.242,.167,.086),vec3(.132,.222,.061),leaves),max(trunk,leaves));
+      }
       vec4 fallbackCanopy(vec2 uv,bool pine,bool shrub,bool overhead) {
         vec2 p=uv*2.-1.;
         float trunk=float(!overhead&&!shrub)*step(abs(p.x),.055)*step(uv.y,.63);
@@ -77,7 +97,8 @@ export function distantCanopyMesh(data,material,atlases) {
       bool pine=canopyType>1.5&&canopyType<2.5;
       vec2 crownDx=dFdx(canopyAtlasUv),crownDy=dFdy(canopyAtlasUv);
       vec4 crown;
-      if (pine&&pineCanopyReady>.5) crown=sampleCanopy(pineCanopy,canopyAtlasUv,crownDx,crownDy);
+      if (canopyType>3.5) crown=palmCanopy(canopyUv,canopyOverhead>.5);
+      else if (pine&&pineCanopyReady>.5) crown=sampleCanopy(pineCanopy,canopyAtlasUv,crownDx,crownDy);
       else if (!pine&&oakCanopyReady>.5) crown=sampleCanopy(oakCanopy,canopyAtlasUv,crownDx,crownDy);
       else crown=fallbackCanopy(canopyUv,pine,canopyType>2.5,canopyOverhead>.5);
       diffuseColor*=crown;

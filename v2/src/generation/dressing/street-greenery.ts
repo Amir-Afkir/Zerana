@@ -38,7 +38,7 @@ export interface StreetTree extends DressingItem {
   readonly heightMeters: number;
   readonly radiusMeters: number;
   readonly leafTint: number;
-  readonly variant?: 'street' | 'woodland' | 'scrub' | 'orchard' | 'conifer';
+  readonly variant?: 'street' | 'woodland' | 'scrub' | 'orchard' | 'conifer' | 'palm';
 }
 export interface ForestFern extends DressingItem {
   readonly heightMeters: number;
@@ -336,7 +336,7 @@ export function validateStreetDressingPacket(packet: StreetDressingPacket, terra
   for(const entry of packet.traffic??[])if(entry.origin!=='mapped'||!STREET_TRAFFIC_MODELS.includes(entry.model))fail();
   for (const tree of packet.trees) if (!range(tree.heightMeters, .8, 45) || !range(tree.radiusMeters, .3, 9)
     || !Number.isInteger(tree.leafTint) || !range(tree.leafTint, 0, 4)
-    || !['street', 'woodland', 'scrub', 'orchard','conifer'].includes(tree.variant ?? '')) fail();
+    || !['street', 'woodland', 'scrub', 'orchard','conifer','palm'].includes(tree.variant ?? '')) fail();
   for (const item of packet.furnishings) if ((item.label!==undefined && (typeof item.label!=='string' || item.label.length>96)) || !FURNITURE_KINDS.includes(item.kind)
     || !range(item.heightMeters, .15, 4) || !range(item.widthMeters, .08, item.kind==='soccer_goal'?7.32:4)
     || !range(item.lengthMeters, .08, 4) || (item.parcelBoundary!==undefined&&
@@ -436,6 +436,7 @@ export function woodlandSpecies(attributes:readonly EnvironmentAttributes[],id:s
 export function streetTreeShape(id:string,variant:NonNullable<StreetTree['variant']>,depth:number,source?:StreetDressingFeature) {
   const seed=buildingSeed(id),variation=random(buildingSeed(id+'/size'));
   let height=variant==='scrub'?.9+variation*1.6:variant==='orchard'?2.8+variation*1.3:4.8+variation*3.2;
+  if(variant==='palm')height=6.4+variation*2.7;
   if (variant==='woodland'||variant==='conifer') {
     const age=random(buildingSeed(id+'/age'));
     height=age<.24?3.8+variation*4.5:age>.8?19+variation*8:9+variation*9;

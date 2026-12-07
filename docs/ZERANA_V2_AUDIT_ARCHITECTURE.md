@@ -297,6 +297,14 @@ Sur `8312387`, le banc de démarrage a chargé 25 cellules par site. Les 40 bord
 
 Les 88 tests ciblés de voirie, de contact, d’ingénierie routière et de sol urbain réussissent sur la même révision. À Converse Street, le banc réussit malgré la coupure visible. Le test de continuité des bandes couvre les petits intervalles le long du même tronçon. Le raccord entre deux branches d’un carrefour demande son propre contrôle. Quand la source ne décrit pas le revêtement, le relevé doit l’indiquer pour permettre de confirmer l’écart avec la référence. [Tests de contact route-terrain](../v2/tests/road-terrain-contact.test.mjs) · [Tests des raccords de pont](../v2/tests/bridge-surface-contact.test.mjs) · [Tests du sol urbain](../v2/tests/urban-ground.test.mjs)
 
+### Végétation relevée sur la place de Tétouan
+
+Le bassin couvre environ 193 m² en jeu, répartis entre deux cellules à la même cote de prévisualisation. Deux vues depuis la chaussée montrent le plan d’eau et la bordure de terre. La référence du site montre un bassin construit entouré de pelouse et de plantations. [Office national marocain du tourisme](https://www.visitmorocco.com/sites/default/files/atoms/files/Tetouan%20FR.pdf#page=5)
+
+Les points d’arbres OpenStreetMap peuvent alimenter la décoration proche et l’horizon avec leur type botanique cartographié. Le premier extrait contient quinze palmiers autour du bassin. Leurs coordonnées et leur type proviennent du relevé. Leur hauteur et leur rayon sont estimés. Les deux maillages proches partagent la position et l’échelle de chaque arbre. Le décor à distance conserve une silhouette de palmier et reprend la même position. Le relevé est chargé à la demande depuis les fichiers du jeu. [Extrait OpenStreetMap](../v2/demo/regional/catalog/tetouan-osm-trees.json) · [Licence des données](https://www.openstreetmap.org/copyright)
+
+Les cadrages depuis le sud et l’est passent de zéro à quinze arbres proches et montrent leurs ombres. Le fichier du relevé pèse 1 144 octets et se charge une fois par reprise à Tétouan. Les trois autres secteurs comparés ne le demandent pas. Les cadrages de Semoy, Orléans, Converse Street et Tétouan retrouvent les mêmes signatures de toiture et aucun écart de clé sur les 160 raccords de terrain comparés.
+
 ### Raccord autour d’une devanture et accès au passage piéton
 
 Quand les deux pans d’une même façade ont chacun une bande revêtue jusqu’à un angle saillant, le moteur comble l’intervalle extérieur si ses bords sont à 6 m au plus. Une emprise bâtie voisine bloque ce raccord. Les reculs plus ouverts et les allées de parking gardent leurs propres règles. Le masque du sol conserve la priorité des revêtements observés et des espaces naturels cartographiés.

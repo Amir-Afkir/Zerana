@@ -30,6 +30,7 @@ import pasteur from '../../demo/regional/catalog/pasteur-landscape.json';
 import loire from '../../demo/regional/catalog/loire-landscape.json';
 import combleux from '../../demo/regional/catalog/combleux-landscape.json';
 import bionne from '../../demo/regional/catalog/bionne-landscape.json';
+import tetouan from '../../demo/regional/catalog/tetouan-osm-trees.json';
 
 const z = 16, scale = 2 ** z, x = 33196, y = 22545, extent = 4096;
 const ll = ([u,v]) => [(u+x)/scale,(v+y)/scale];
@@ -205,17 +206,19 @@ test('distant measured trees and shrubs retain garden placement without duplicat
   const landscape={intersects:()=>true,surfaces:()=>0,vegetationObserved:()=>true,featuresAt:()=>[crown]};
   const [unobserved]=buildSceneryPreview({tiles:[garden],relief,revision:'fixture'});
   const shrub={...crown,id:'shrubs',variant:'scrub',coordinates:[ll([.4,.6])],heightMeters:2.5,radiusMeters:2};
+  const palm={...crown,id:'palm',variant:'palm',coordinates:[ll([.35,.2])],heightMeters:8,radiusMeters:2};
   const duplicate={...crown,id:'from-street-data'};
-  const survey={...landscape,featuresAt:()=>[crown,shrub]};
+  const survey={...landscape,featuresAt:()=>[crown,shrub,palm]};
   const [observed]=buildSceneryPreview({tiles:[{...garden,dressingFeatures:[duplicate]}],relief,revision:'fixture',landscape:survey});
   assert.ok(!unobserved.layers.some(layer=>layer.kind==='trees'));
   const trees=observed.layers.find(layer=>layer.kind==='trees');
-  assert.equal(trees.canopies.length,2*CANOPY_STRIDE);
-  const rows=[trees.canopies.slice(0,CANOPY_STRIDE),trees.canopies.slice(CANOPY_STRIDE)];
-  const [body]=rows.filter(row=>row[9]===0),[low]=rows.filter(row=>row[9]===3);
+  assert.equal(trees.canopies.length,3*CANOPY_STRIDE);
+  const rows=[0,1,2].map(i=>trees.canopies.slice(i*CANOPY_STRIDE,(i+1)*CANOPY_STRIDE));
+  const body=rows.find(row=>row[9]===0),low=rows.find(row=>row[9]===3),fan=rows.find(row=>row[9]===4);
   assert.ok(body.slice(3,5).every((value,i)=>Math.abs(value-[.75,.65][i])<1e-6));
   assert.deepEqual(Array.from(body.slice(5,7)),[14,5]);
   assert.deepEqual(Array.from(low.slice(5,7)),[2.5,2]);
+  assert.deepEqual(Array.from(fan.slice(5,7)),[8,2]);
 });
 
 test('Parc Pasteur shares one cached survey across source tiles without loading it beyond the park', async t => {
@@ -234,6 +237,23 @@ test('Parc Pasteur shares one cached survey across source tiles without loading 
   assert.ok(plants.some(plant=>plant.heightMeters>20&&plant.radiusMeters>5));
   assert.ok(plants.some(plant=>plant.variant==='scrub'));
   assert.equal(new Set(plants.map(plant=>plant.id)).size,plants.length);
+});
+
+test('mapped palms keep their coordinates and are loaded only near the surveyed area', async t => {
+  const fetch=t.mock.method(globalThis,'fetch',async url=>{
+    assert.ok(url.pathname.endsWith('/tetouan-osm-trees.json'));
+    return Response.json(tetouan);
+  });
+  assert.equal(loadLandscapeSurvey({z:16,x:31789,y:25833}),null);
+  const survey=loadLandscapeSurvey({z:16,x:31789,y:25831});
+  assert.equal(survey,loadLandscapeSurvey({z:16,x:31790,y:25831}));
+  const landscape=await survey;
+  const points=[254316,254317].flatMap(x=>[206651,206652].flatMap(y=>landscape.featuresAt({level:19,x,y})));
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(points.length,15);
+  assert.deepEqual(points.map(p=>[p.id,p.coordinates[0],p.variant]).sort(),tetouan.trees
+    .map(([id,lon,lat])=>[`osm-node/${id}`,regionalMercator([lon,lat]),'palm']).sort());
+  for(const tree of points) assert.equal(landscape.vegetationObserved(...tree.coordinates[0]),false);
 });
 
 test('Loire sand and woodland survive the handoff between a neighbouring sector and the river itself', async t => {
