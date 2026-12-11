@@ -131,6 +131,28 @@ test('bridge collider supports travel over the seam, leaves space below and bloc
   assert.ok(againstRail.position[2] > 2.6 && againstRail.position[2] < 3.35);
 });
 
+test('a vaulted bridge keeps its openings, solid pier and continuous road above embedded tram rails', () => {
+  const profile={...bridge,spanStartMeters:9,spanEndMeters:57,supports:[],railOffsetsMeters:[-.8,.8],
+    stations:[-33,-25,-14,0,14,25,33].map(east=>at(east,8)),
+    masonryVault:{openingsMeters:[20,20],springingDepthMeters:6,crownDepthMeters:2,foundationDepthMeters:9}};
+  const patches=[build(x-1,[profile]),build(x,[profile])];
+  const walkable=new Map(patches.map(({terrain,road})=>[terrain,new TriangleIndex(road.positions,road.walkableIndices)]));
+  const physics=new TerrainPhysics(patches.map(p=>p.terrain),geoAnchor,{walkable});
+  const deck=physics.raycast([0,12,0],[0,-1,0],6);
+  const soffit=physics.raycast([-14,3,0],[0,1,0],5);
+  assert.ok(deck&&Math.abs(deck.distance-4)<.002&&deck.normal[1]>.99);
+  assert.ok(soffit&&Math.abs(soffit.distance-3)<.002&&soffit.normal[1]<-.96);
+  assert.ok(physics.raycast([0,3,-6],[0,0,1],10),'the masonry pier is solid');
+  assert.equal(physics.raycast([-14,3,-6],[0,0,1],10),null);
+  const walk={foot:[-.7,8.015,0],up:[0,1,0],height:1.8,radius:.25};
+  assert.ok(physics.move(walk,[1.4,0,0]).position[0]>.65);
+  for(const {road} of patches){
+    const rails=[...road.indices].filter(i=>Math.abs(road.colors[i*3]-.36)<1e-6);
+    assert.ok(rails.length>0&&rails.every(i=>!road.walkableIndices.includes(i)));
+  }
+  physics.dispose();
+});
+
 test('the parapet stays on the full-width sidewalk edge at both approaches', () => {
   for (const column of [x - 1, x]) {
     const {road} = build(column);
@@ -140,6 +162,16 @@ test('the parapet stays on the full-width sidewalk edge at both approaches', () 
     assert.ok(offsets.every(offset => offset >= bridge.widthMeters / 2 - .26 - .002),
       `The parapet enters the sidewalk by ${bridge.widthMeters / 2 - .26 - Math.min(...offsets)} m`);
   }
+});
+
+test('a shared crossing keeps the parapet on the outside of its measured sidewalk', () => {
+  const profile = {...bridge,widthMeters:9,roadwayWidthMeters:6,
+    sidewalkWidthsMeters:[.5,2.5],parapetSides:[1],markedRoadway:false};
+  const {road} = build(x,[profile]);
+  const guards = [...new Set(road.walkableIndices)].filter(i => Math.abs(road.colors[3 * i] - .38) < 1e-6);
+  assert.ok(guards.length > 0);
+  assert.ok(guards.every(i => road.positions[3 * i + 2] >= 5.23));
+  assert.ok(!road.paintCoordinates.some((mode,i) => i % 3 === 2 && (mode === 1 || mode === 2)));
 });
 
 test('fractional opening endpoints leave only pavement between parapet sections', () => {

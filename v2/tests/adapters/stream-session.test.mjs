@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HydroSource } from '../../demo/hydro/source.mjs';
+import { hydroSourceHorizon } from '../../demo/hydro/region-address.mjs';
+import { planMapboxElevationTiles } from '../../demo/providers/mapbox-raster.mjs';
 import { planRoadTiles } from '../../demo/roads/road-source.mjs';
+import { georgeVApproachHeading } from '../../demo/regional/sites/orleans/george-v.mjs';
 import { prepareRealPatch } from '../../demo/streaming/real-patch.mjs';
 import { StreamSession } from '../../demo/streaming/stream-session.mjs';
 import { StreamWorkerPool } from '../../demo/streaming/worker-pool.mjs';
 import { geodeticToEcef } from '../../src/geo/ecef.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
+import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { MercatorCellScheme, cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { degrees, meters } from '../../src/geo/units.ts';
 import { canonicalizeEnvironmentTile } from '../../src/generation/environment/kernel.ts';
@@ -66,6 +70,103 @@ function tick(session) {
     else globalThis.document = previous;
   }
 }
+
+test('entering a stopped car immediately queues only its first band without changing the 25-cell view',()=>{
+  const {session,state,published}=fixture('mapbox',{from:initial,to:initial,unavailable:initial.centerKey, ecefPosition:position(spawn)});
+  session.config={...session.config,completeVisuals:true};
+  session.plan=initial;session.loaded.set(initial.centerKey,{packet:{id:spawn}});
+  session.scheduler=new CellScheduler();
+  for(const interest of initial.wanted)session.scheduler.seed(interest);
+  session.visualReadiness=()=>null;
+  state.headingRad=0;
+  session.player.player.frame=createGeoAnchor(scheme.getCenter(spawn));
+  assert.equal(session.select(state.ecefPosition).prefetchKeys.size,0);
+  let forecastSpeed=0;
+  session.player.driving={active:{},forecastSpeed:()=>forecastSpeed};
+  tick(session);
+  const band=dy=>new Set(cellWindow(spawn,0,dy,5).map(streamCellKey).filter(key=>!initial.activeKeys.has(key)));
+  const first=session.plan.prefetchKeys;
+  assert.deepEqual(first,band(-1));
+  assert.equal(session.scheduler.snapshot().states.QUEUED,5);
+  assert.deepEqual(published.visible,initial.activeKeys);
+  assert.deepEqual(published.colliders,initial.activeKeys);
+  forecastSpeed=18;
+  const accelerating=session.select(state.ecefPosition);
+  assert.equal(accelerating.prefetchKeys.size,10);
+  assert.ok([...first].every(key=>accelerating.prefetchKeys.has(key)));
+  forecastSpeed=-4;
+  const reversing=session.select(state.ecefPosition);
+  assert.deepEqual(reversing.prefetchKeys,band(1));
+  assert.deepEqual(reversing.activeKeys,initial.activeKeys);
+  assert.ok(reversing.wanted.filter(cell=>reversing.prefetchKeys.has(cell.key)).every(cell=>!cell.visible&&!cell.physics));
+});
+
+test('George-V primes the incoming band after the playable core and before the outer startup cells',()=>{
+  const at=(lon,lat)=>geodeticDegrees(degrees(lon),degrees(lat),meters(100));
+  const south=at(1.904539,47.894889),north=at(1.904266,47.898145);
+  assert.ok(Math.abs(georgeVApproachHeading(south,0))<.1);
+  assert.ok(Math.abs(georgeVApproachHeading(north,Math.PI)-Math.PI)<.1);
+  assert.equal(georgeVApproachHeading(south,Math.PI),undefined);
+  assert.equal(georgeVApproachHeading(at(1.907244,47.899974),0),undefined);
+
+  const {session}=fixture();
+  session.config={...session.config,hydro:true,completeVisuals:true};
+  session.player.player={state:{headingRad:0},frame:createGeoAnchor(south)};
+  session.approachHeading=georgeVApproachHeading;
+  const plan=session.select(geodeticToEcef(south));
+  assert.equal(plan.activeKeys.size,25);
+  assert.equal(plan.prefetchKeys.size,5);
+  assert.equal(plan.primeApproach,true);
+  session.plan=plan;
+  session.preparingView=()=>true;
+  session.shown=new Set([plan.centerKey]);
+  session.scheduler=new CellScheduler();
+  const core=plan.wanted.filter(cell=>cell.priority<=1),lastCore=core.at(-1);
+  for(const interest of core.slice(0,-1))session.scheduler.seed(interest);
+  session.scheduler.reconcile(plan,new Set());
+  const collision=session.nextTerrainJob();
+  assert.equal(collision.ticket.key,lastCore.key);
+  session.scheduler.complete(collision.ticket,{},1);
+  const outgoing=session.nextTerrainJob();
+  assert.ok(plan.prefetchKeys.has(outgoing.ticket.key));
+  assert.equal(session.shown.size,1);
+});
+
+test('the 9×9 horizon ranks the projected direction and wraps only longitude', () => {
+  const center=cellId(level,16,16),east=cellId(level,20,15),west=cellId(level,12,16);
+  assert.deepEqual(hydroSourceHorizon(center,[east,west]).map(r=>r.key),['16/2/2','16/2/1','16/1/2','16/1/1']);
+  assert.deepEqual(hydroSourceHorizon(center,[west,east]).map(r=>r.key),['16/2/2','16/1/2','16/2/1','16/1/1']);
+  const edge=cellId(level,0,0);
+  assert.deepEqual(new Set(hydroSourceHorizon(edge,[]).map(r=>r.key)),new Set(['16/0/0','16/65535/0','16/0/1','16/65535/1']));
+});
+
+test('source prefetch yields to playable work and refunds unspent Mapbox requests',async()=>{
+  const {session}=fixture();
+  session.config={...session.config,hydro:true,subdivisions:32};
+  session.sourceHorizon=hydroSourceHorizon(spawn,[]);session.sourcePrefetchSerial=0;
+  session.sourceReady=new Set();session.sourceRetry=new Map();
+  session.sourceStats={started:0,completed:0,interrupted:0,failed:0,requests:0,ms:0};
+  session.httpCharged=session.httpActual=4;
+  session.scheduler={hasQueuedWork:true};
+  let signal;
+  session.pool={available:1,run(ticket,job,abortSignal){
+    assert.ok(ticket.revision<0);assert.equal(job.id.level,16);assert.equal(job.layer,'source-prefetch');
+    signal=abortSignal;
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Object.assign(new Error('ABORTED'),{attempts:2}))));
+  }};
+  session.prefetchSources();assert.equal(signal,undefined);
+  session.scheduler.hasQueuedWork=false;
+  session.pool.sceneryPending=true;
+  session.prefetchSources();assert.equal(signal,undefined);
+  session.pool.sceneryPending=false;
+  session.prefetchSources();assert.equal(session.httpCharged,20);
+  session.scheduler.hasQueuedWork=true;
+  session.prefetchSources();assert.equal(signal.aborted,true);
+  await new Promise(setImmediate);
+  assert.equal(session.httpCharged,6);assert.equal(session.httpActual,6);
+  assert.equal(session.sourceStats.interrupted,1);assert.equal(session.sourceStats.requests,2);
+  assert.equal(session.sourcePrefetchFlight,null);
+});
 
 test('hydro batches the active startup window by sector and keeps collision priority during play', () => {
   const interest=(x,y,priority)=> {
@@ -127,7 +228,7 @@ test('a terminal outer-cell failure keeps the rest of the window playable and ca
 });
 
 test('a complete starting 3×3 is playable while the outer 5×5 is prepared', () => {
-  const {session,published,loaded,scheduler,ticket}=fixture();
+  const {session,published,loaded,scheduler,ticket}=fixture('synthetic');
   session.config.completeVisuals=true;
   session.shown=session.supported=new Set([next.centerKey]);
   const delayed=[...inner].find(key=>key!==next.centerKey);
@@ -169,8 +270,22 @@ test('a late outer cell keeps the old full window until the next one can swap on
   assert.deepEqual(published.colliders, published.visible);
 });
 
+test('geometry pressure can retire an outgoing cell and publish the next playable core', () => {
+  const {session,published}=fixture('synthetic');
+  session.config.completeVisuals=true;
+  const outgoing=[...initial.activeKeys].find(key=>!next.activeKeys.has(key));
+  assert.equal(session.releaseOuterCell(next.centerKey),false);
+  assert.equal(session.releaseOuterCell(outgoing),true);
+  assert.deepEqual(published.visible,new Set([...initial.activeKeys].filter(key=>key!==outgoing)));
+  assert.deepEqual(published.colliders,published.visible);
+  session.visualReadiness=key=>inner.has(key)?null:'nearby-details';
+  tick(session);
+  assert.deepEqual(published.visible,inner);
+  assert.deepEqual(published.colliders,inner);
+});
+
 test('gameplay keeps the previous street visible until entering cells have finished their scenery', () => {
-  const {session, scheduler, loaded, published, ticket} = fixture();
+  const {session, scheduler, loaded, published, ticket} = fixture('synthetic');
   session.config.completeVisuals = true;
   const prepared = new Set(initial.activeKeys);
   session.visualReadiness = key => prepared.has(key) ? null : 'nearby-details';
@@ -193,6 +308,56 @@ test('gameplay keeps the previous street visible until entering cells have finis
   assert.equal(session.windowSwitches, 1);
   assert.deepEqual(published.visible, next.activeKeys);
   assert.deepEqual(published.colliders, next.activeKeys);
+});
+
+test('a predictive window keeps 25 visible cells while the outer building colliders prepare',()=>{
+  const {session,published,loaded,scheduler,ticket}=fixture();
+  session.config.completeVisuals=true;
+  const prepared=new Set(inner);
+  session.visualReadiness=(key,_,includeDetails=true)=>includeDetails&&!prepared.has(key)?'nearby-details':null;
+  tick(session);
+  assert.deepEqual(published.visible,initial.activeKeys);
+  assert.equal(session.waiting,true);
+  const bundle={packet:{id:missing.id}};
+  assert.ok(scheduler.complete(ticket,bundle,1));
+  scheduler.installed(ticket);
+  loaded.set(missing.key,bundle);
+  tick(session);
+  assert.deepEqual(published.visible,next.activeKeys);
+  assert.deepEqual(published.colliders,inner);
+  assert.equal(session.waiting,false);
+  prepared.add(missing.key);
+  tick(session);
+  assert.deepEqual(published.colliders,new Set([...inner,missing.key]));
+  assert.equal(session.releaseOuterCell(missing.key),true);
+  assert.deepEqual(published.visible,next.activeKeys);
+  assert.deepEqual(published.colliders,inner);
+});
+
+test('ready colliders in the current view are enabled even when a different nearby cell is delayed',()=>{
+  const {session,published}=fixture();
+  session.config.completeVisuals=true;
+  const [delayed,ready]=[...inner].filter(key=>initial.activeKeys.has(key)&&key!==next.centerKey);
+  session.supported=published.colliders=new Set([...initial.activeKeys].filter(key=>key!==delayed&&key!==ready));
+  session.visualReadiness=key=>key===delayed?'nearby-details':null;
+  tick(session);
+  assert.equal(session.waiting,true);
+  assert.equal(session.presentationBlock.key,delayed);
+  assert.deepEqual(published.visible,initial.activeKeys);
+  assert.equal(published.colliders.has(delayed),false);
+  assert.equal(published.colliders.has(ready),true);
+});
+
+test('street haze can use the visible ground edge until the new window is presented',()=>{
+  const {session}=fixture();
+  session.config.completeVisuals=true;
+  const retainedRange=session.visibleGroundRange(position(moved));
+  assert.ok(retainedRange>70&&retainedRange<85,retainedRange);
+  session.shown=next.activeKeys;
+  session.supported=inner;
+  assert.ok(Math.abs(session.visibleGroundRange(position(moved))-retainedRange)<.001);
+  session.supported=next.activeKeys;
+  assert.equal(session.visibleGroundRange(position(moved)),Infinity);
 });
 
 test('the window follows the route towards the Haram when an off-route cell is unavailable', () => {
@@ -370,6 +535,36 @@ test('the terrain worker preserves safe provider errors and identifies an unexpe
   const nextTicket = {...ticket,revision:2};
   await scope.onmessage({data:{kind:'build',ticket:nextTicket,job:{...task,source:'synthetic'}}});
   assert.deepEqual(messages, [{kind:'error',ticket:nextTicket,code:'STREAM_RESULT_TRANSFER_ERROR',attempts:0}]);
+});
+
+test('the terrain worker prefetches vectors and relief without publishing geometry',async t=>{
+  const previous=globalThis.self,messages=[];
+  const scope={postMessage(message){messages.push(message);}};
+  globalThis.self=scope;
+  t.after(()=>{
+    if(previous===undefined)delete globalThis.self;
+    else globalThis.self=previous;
+  });
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url.includes('.json?'))return Response.json({maxzoom:16,scheme:'xyz',vector_layers:[{id:'road'}],attribution:'fixture'});
+    if(url.includes('.vector.pbf?'))return new Response(new Uint8Array([0]));
+    return Response.json({message:'Tile does not exist'},{status:404});
+  });
+  await import('../../demo/streaming/terrain.worker.mjs?source-prefetch');
+  const {id,key}=hydroSourceHorizon(spawn,[])[0];
+  const context=planRoadTiles([id],16).map(tile=>cellId(tile.z,tile.x,tile.y));
+  const count=1+context.length+planMapboxElevationTiles(context,15,32).length;
+  const job={id,source:'mapbox',hydro:true,token:'pk.fixture',profile:'flat',subdivisions:32,
+    allowPreview:true,layer:'source-prefetch',httpGrant:32};
+  for(const [revision,attempts] of [[-1,count],[-2,0]]){
+    const ticket={key,revision};
+    await scope.onmessage({data:{kind:'build',ticket,job:{...job,httpGrant:revision===-1?32:0}}});
+    const message=messages.shift();
+    assert.equal(message.kind,'result');assert.deepEqual(message.ticket,ticket);
+    assert.equal(message.attempts,attempts);assert.ok(message.sourceCacheBytes>0);
+    assert.equal(message.bundle,undefined);
+  }
+  assert.deepEqual(messages,[]);
 });
 
 test('scenery can arrive after terrain and while another ticket owns the same slot', async () => {

@@ -100,8 +100,14 @@ test('revision rejects ABA completion after cell leaves and is requested again',
 });
 test('backpressure includes reservations and completed buffers, not just job count',()=>{
   const scheduler=new CellScheduler();scheduler.reconcile(plan(Array.from({length:12},(_,i)=>interest(i))),new Set());
-  for(let i=0;i<4;i++){const work=scheduler.next(0);assert(work);scheduler.complete(work.ticket,{},STREAM_LIMITS.reservedCellBytes);}
-  assert.equal(scheduler.next(0),null);assert.equal(scheduler.queuedBytes,STREAM_LIMITS.maxQueuedBytes);
+  const {reservedCellBytes,maxQueuedBytes}=STREAM_LIMITS;
+  const capacity=Math.floor(maxQueuedBytes/reservedCellBytes);
+  for(let i=0;i<capacity;i++){
+    const work=scheduler.next(0);assert(work);
+    assert(scheduler.complete(work.ticket,{},reservedCellBytes));
+  }
+  assert.equal(scheduler.queuedBytes,capacity*reservedCellBytes);
+  assert.equal(scheduler.next(0),null);
   scheduler.installed(scheduler.ready().ticket);assert(scheduler.next(0));
 });
 test('oversized, nonfinite and negative byte counts fail closed',()=>{

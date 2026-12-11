@@ -9,7 +9,7 @@ import type { RoadSurfaceStyle } from './surface-style.js';
 import type { Point2, ConvexPolygon } from './convex.js';
 import { signedArea } from './convex.js';
 import { appendStreetDetails, streetCrossingMarkings } from './street-layout.js';
-import type { StreetCrossingMarking, StreetCrossingPoint, StreetDetailsOptions, StreetSegment } from './street-layout.js';
+import type { StreetCrossingMarking, StreetCrossingPoint, StreetCrossingTrace, StreetDetailsOptions, StreetSegment } from './street-layout.js';
 
 export const FOOTPRINT_LIMITS = Object.freeze({ maxPrimitives: 4096,
   maxSegmentMeters: 32, roundErrorMeters: .025, maxRoundSides: 40 });
@@ -65,7 +65,7 @@ export function footprintFrame(cell: WorldCellId, details: boolean) {
 /** Pick crossing directions from the full graph, including link roads
  * later assigned to bridge approach meshes. */
 export function collectRoadCrossings(graph: RoadGraph, cell: WorldCellId,
-  points: readonly StreetCrossingPoint[] = []): readonly StreetCrossingMarking[] {
+  points: readonly StreetCrossingPoint[] = [], observed?: readonly StreetCrossingTrace[]): readonly StreetCrossingMarking[] {
   const {near, overlaps} = footprintFrame(cell, true);
   const segments: StreetSegment[] = [];
   for (const edge of graph.edges) {
@@ -74,7 +74,7 @@ export function collectRoadCrossings(graph: RoadGraph, cell: WorldCellId,
     const a = near(point(edge.a)), b = near(point(edge.b));
     if (overlaps(a, b)) segments.push({edge, style, a, b});
   }
-  return streetCrossingMarkings(segments, points, near, overlaps, metricAt);
+  return streetCrossingMarkings(segments, points, near, overlaps, metricAt, observed);
 }
 
 /** Primitives are generated BEFORE WorldCell clipping. Adjacent cells evaluate

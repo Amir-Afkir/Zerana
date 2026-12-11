@@ -213,6 +213,10 @@ def observations(features, surface, terrain, to_lambert, to_lon_lat, classes=Non
             row = [identifier, rings, kind, round(float(eave),2) if roof else None,
                    round(float(rise),2) if roof else None, bearing, properties.get('nombre_d_etages'),
                    roof_material if roof or total_heights else None, structure, year]
+            single_dwelling = properties.get('usage_1') == 'Résidentiel' and properties.get('nombre_de_logements') == 1
+            if single_dwelling:
+                yield [*row, height, int(lidar_height), section, relief, 1]
+                continue
             if relief is not None:
                 yield [*row,height,1,None,relief]
             elif section is not None:

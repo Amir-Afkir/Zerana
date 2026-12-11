@@ -19,6 +19,7 @@ function below(points,plane,other) {
   }
   return result;
 }
+export { below as clipRoofPlane };
 
 const ringArea=ring=>ring.reduce((sum,[x,y],i)=>{
   const [u,v]=ring[(i+1)%ring.length];

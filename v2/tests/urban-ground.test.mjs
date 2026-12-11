@@ -173,6 +173,22 @@ test('street frontage continues around public walls and bridges only short gaps 
   assert.ok(california.length&&california.every(area=>area.cover==='CONCRETE'));
 });
 
+test('stone-sett pedestrian streets continue to the wall across a narrow verge',()=>{
+  const n=2**16,extent=4096,tile={z:16,x:n/2,y:n/2,extent};
+  const frontage={...building('shop',rectangle(12,12,24,22),'commercial'),groundFloorUse:'retail'};
+  const from=[8,23.65],to=[28,23.65];
+  const areas=surface=>inferStreetFrontages([frontage],{...tile,features:[{
+    lines:[[from,to].map(metres=>point(metres).map(value=>(value*n-n/2)*extent))],
+    attributes:normalizeMapboxRoad({class:'pedestrian',type:'pedestrian',structure:'none',surface}),
+  }]});
+  const setts=areas('sett');
+  assert.ok(setts.every(area=>area.stoneSetts));
+  assert.ok(includes(setts,[18,22.07]));
+  assert.ok(includes(setts,[18,21.99]));
+  assert.ok(!includes(setts,[18,21.95]));
+  assert.equal(areas('paved').length,0);
+});
+
 test('buffered street frontages on either side of a source seam are trimmed to their own core',()=>{
   const scale=2**16, extent=4096, seam=east/scale;
   const frontage={...building('frontage',rectangle(seam-8,12,seam+10,22),'mixed'),neighborhood:'compact'};

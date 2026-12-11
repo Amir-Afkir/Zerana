@@ -1,0 +1,38 @@
+:root {
+  font: 15px/1.5 system-ui,sans-serif;
+  color-scheme: dark;
+  color: #e6e9e2;
+  background: #222b30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { display: grid; grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); min-height: 100dvh; }
+aside { padding: clamp(18px, 3vw, 35px); background: #1b2428; border-right: 1px solid #485658; }
+h1 { margin: 16px 0 24px; font-size: clamp(24px, 3vw, 34px); line-height: 1.12; }
+a { color: #b7cfc0; text-underline-offset: .22em; }
+fieldset { border: 0; padding: 0; margin: 0 0 26px; }
+legend { font-size: 15px; font-weight: 680; padding: 0; margin-bottom: 10px; }
+.fields, .actions { display: grid; gap: .55rem; }
+.fields label { display: flex; justify-content: space-between; align-items: center; gap: 14px; color: #d1dcd6; }
+input[type=number] { width: 5.2rem; padding: .38rem .45rem; }
+button, .button, input[type=number] {
+  border: 1px solid #526466; border-radius: 6px; background: #263638; color: inherit; font: inherit;
+}
+button, .button { min-height: 38px; display: inline-grid; place-items: center; cursor: pointer; padding: .35rem .7rem; }
+button:hover, .button:hover { background: #314747; }
+#export { color: #10251c; background: #b9d1c2; }
+#export:hover { background: #d0e3d6; }
+.button { position: relative; }
+.button input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+:focus-visible, .button:focus-within { outline: 2px solid #e8c999; outline-offset: 3px; }
+#status { min-height: 2.5rem; color: #bdc9c4; }
+#status[data-error] { color: #ffd1b6; }
+#model { min-height: 420px; min-width: 0; position: relative; overflow: hidden; }
+#model canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+.views { position: absolute; z-index: 1; bottom: 24px; left: 24px; display: flex; flex-wrap: wrap; gap: .5rem; }
+@media (max-width: 740px) {
+  main { display: flex; flex-direction: column-reverse; }
+  aside { border-right: 0; }
+  #model { min-height: max(360px, 55dvh); }
+  .views { bottom: 14px; left: 14px; }
+}

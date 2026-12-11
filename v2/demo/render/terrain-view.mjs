@@ -18,6 +18,8 @@ import { WaterReflections } from './water-reflections.mjs';
 import { createWaterRippleTexture } from './water-ripples.mjs';
 import { updateGroundPlants } from './ground-plants.mjs';
 import { FrameProfile } from './frame-profile.mjs';
+import { RadianceLighting } from './radiance/lighting.mjs';
+import { DetailReveal } from './detail-reveal.mjs';
 
 const MARKER_HEIGHT_METERS=1.8;
 const INITIAL_MODES=Object.freeze({wireframe:true,normals:false,metricGrid:false});
@@ -59,12 +61,15 @@ const courtMask = Symbol('ground sport ownership mask');
 const frontageMask = Symbol('district frontage mask');
 /** All Three.js ownership stays inside this render adapter. No providers or scheduling. */
 export class TerrainView{
-  constructor(container,onError,{profile=false}={}){
+  constructor(container,onError,{profile=false,radiance=false,radianceQuality,detailReveal=false}={}){
     this.container=container;this.onError=onError;this.disposed=false;
     this.scene=new THREE.Scene();this.scene.matrixAutoUpdate=false;this.scene.background=new THREE.Color('#101820');
     this.camera=new THREE.PerspectiveCamera(50,1,0.05,20000);
     this.groundPlantEye=new THREE.Vector3();
     this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
+    this.radiance=new RadianceLighting(this.renderer,radianceQuality);
+    this.radiance.setEnabled(radiance);
+    this.detailReveal=detailReveal ? new DetailReveal() : null;
     this.profile=profile ? new FrameProfile(this.renderer) : null;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
@@ -99,7 +104,10 @@ export class TerrainView{
       if(this.disposed)return;
       if(this.suspended){this.previousTime=undefined;this.frame=requestAnimationFrame(this.animate);return;}
       const dt=this.previousTime===undefined?0:Math.max(0,(now-this.previousTime)/1000);this.previousTime=now;
-      if(this.cellViews.length&&!document.hidden&&dt>0)this.frameIntervals[this.frameSamples++%this.frameIntervals.length]=dt*1000;
+      if(this.cellViews.length&&!document.hidden&&dt>0){
+        this.frameIntervals[this.frameSamples++%this.frameIntervals.length]=dt*1000;
+        if(!this.deferRender&&!this.photoReference)this.radiance.observeFrame(dt*1000,now);
+      }
       const profile=this.profile;
       const started=profile&&performance.now();
       this.onBeforeFrame?.(dt);
@@ -114,13 +122,17 @@ export class TerrainView{
     this.animate(performance.now());
   }
   own(resource){
-    if(resource.isMaterial)this.haze?.apply(resource);
-    else if(resource.isMesh)for(const material of [resource.material].flat())this.haze?.apply(material);
+    const materials=resource.isMaterial?[resource]:resource.isMesh?[resource.material].flat():[];
+    for(const material of materials){
+      this.haze?.apply(material);
+      this.radiance?.apply(material);
+    }
     this.resources.add(resource);return resource;
   }
   clearPatch(){
     this.profile?.reset();
     this.waterReflections?.reset();
+    this.radiance?.reset();
     this.patchRoot.clear();for(const resource of this.resources)resource.dispose();this.resources.clear();
     this.cellViews=[];this.cellIndex.clear();this.markerRoot=null;this.grid=null;
   }
@@ -462,6 +474,7 @@ export class TerrainView{
     this.controls.target.copy(vector(transformPoint([0,0.9,0],frame)));this.controls.update();
   }
   rebase(next){
+    this.radiance?.reset();
     const transform=frameTransform(this.world,next);
     const rotation=new THREE.Matrix4(),r=transform.rotation;
     rotation.set(r[0],r[1],r[2],0,r[3],r[4],r[5],0,r[6],r[7],r[8],0,0,0,0,1);
@@ -476,6 +489,9 @@ export class TerrainView{
   render(){
     if(this.disposed||this.deferRender)return;
     if(this.aerialDepth||this.camera.near!==.05)this.updateCameraDepth();
+    if(this.world&&this.cellViews.length&&this.atmosphereLighting&&!this.photoReference&&(!this.aerialDepth||!this.controls.enabled))
+      this.radiance.update(this.scene,this.camera);
+    else this.radiance.suspendFrame();
     let eye;
     for(const cell of this.cellViews){
       const plants=cell.streetGreenery?.groundPlants;
@@ -527,6 +543,6 @@ export class TerrainView{
     if(this.disposed)return;this.disposed=true;cancelAnimationFrame(this.frame);
     this.observer.disconnect();this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost',this.contextLost);
-    this.clearPatch();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterRipples.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.warmMaterial?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
+    this.clearPatch();this.radiance.dispose();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterRipples.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.warmMaterial?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
   }
 }

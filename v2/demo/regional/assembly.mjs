@@ -71,17 +71,20 @@ const haramPaving=[MAKKAH_HARAM.outline,[[apronWest,apronNorth],[apronEast,apron
 export function catalogLandCover(id){
   const n=2**id.level,cellBounds=worldBounds(id);
   const coverAreas=haramPaving.filter(entry=>overlaps(cellBounds,entry.bounds)).map(entry=>entry.area);
-  const pedestrianAreas=coverAreas.map(area=>area.rings),attributions=[];
+  const pedestrianAreas=coverAreas.map(area=>area.rings),pedestrianPlanting=[],attributions=[];
   const near=[cellBounds[0]-1/n,cellBounds[1]-1/n,cellBounds[2]+1/n,cellBounds[3]+1/n];
   for(const dataset of surfaceCatalog){
     const local=dataset.areas.filter(entry=>overlaps(cellBounds,entry.bounds));
     const plazas=dataset.areas.filter(entry=>entry.pedestrian && overlaps(near,entry.bounds));
     pedestrianAreas.push(...plazas.map(entry=>entry.area.rings));
+    if(plazas.length)pedestrianPlanting.push(...dataset.areas.filter(({area,bounds:box})=>
+      area.cover==='GRASS'&&plazas.some(plaza=>overlaps(box,plaza.bounds))).map(({area})=>area.rings));
     if(!local.length && !plazas.length)continue;
     coverAreas.push(...local.map(entry=>entry.area));
     attributions.push(dataset.attribution);
   }
-  return {coverAreas,...(pedestrianAreas.length ? {pedestrianAreas} : {}),attributions};
+  return {coverAreas,...(pedestrianAreas.length ? {pedestrianAreas} : {}),
+    ...(pedestrianPlanting.length ? {pedestrianPlanting} : {}),attributions};
 }
 
 export function regionalBridgeHints(input){

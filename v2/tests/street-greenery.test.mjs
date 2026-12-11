@@ -18,6 +18,8 @@ import { canonicalizeEnvironmentTile, clipEnvironmentCell } from '../dist/genera
 import { LAND_COVER_TEXEL, LAND_SURFACE_IDS } from '../dist/generation/environment/land-cover.js';
 import { normalizeMapboxEnvironment } from '../dist/providers/vectors/mapbox-environment.js';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
+import { fraction } from '../dist/generation/roads/exact.js';
+import { metricAt } from '../dist/generation/roads/footprint.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
 import { districtStreetDressing, groundPlantPlots, realStreetDressing, validateStreetDressingPacket } from '../dist/generation/dressing/street-greenery.js';
 import { position } from './helpers.mjs';
@@ -353,6 +355,96 @@ test('garden planting stays near low houses on residential ground', () => {
   assert.ok(across(fx,fy,fz)<fx-.25,'the fence stops the player');
   physics.dispose();
   validateStreetDressingPacket(separated,terrain);
+});
+
+test('cadastral enclosures cover the back garden while leaving a paved driveway through the frontage',()=>{
+  const terrain=buildTerrainCell(cellId(18,fixtureTile.x,fixtureTile.y),sampler,16);
+  const toMap=point=>{
+    const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(point,terrain.anchor));
+    const {u,v}=projectMercator(longitudeRad,latitudeRad);
+    return [u,v];
+  };
+  const ring=(x0,z0,x1,z1)=>[[x0,0,z0],[x1,0,z0],[x1,0,z1],[x0,0,z1]];
+  const lot=[ring(-14,-8,14,16).map(toMap)];
+  const roadParcel=[ring(-23,-17,23,-8).map(toMap)];
+  const house={kind:'residential',typology:'house',floors:2,outer:ring(-11,-1,-5,9),holes:[],entryEdge:3};
+  const buildings={terrainSourceId:terrain.sourceId,buildings:[house]};
+  const asRoadPoint=point=>{
+    const [u,v]=toMap(point),scale=2**48;
+    return {u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
+  };
+  const a=asRoadPoint([-25,0,-12]),b=asRoadPoint([25,0,-12]);
+  const roadGraph={nodes:[],edges:[{a,b,key:'public-street',
+    attributes:{category:'STREET',sourceClass:'street',sourceType:'residential',structure:'ground',layer:0,access:'unknown'}}]};
+  const [left,north]=toMap([4,0,-9]),[right,south]=toMap([8,0,3]);
+  const observedSurfaceAt=(u,v)=>u>=left&&u<=right&&v>=north&&v<=south ? LAND_SURFACE_IDS.ASPHALT : LAND_SURFACE_IDS.GRASS;
+  const packet=realStreetDressing(terrain,buildings,{parcels:[lot,roadParcel],roadGraph,observedSurfaceAt});
+  validateStreetDressingPacket(packet,terrain);
+  const fences=packet.furnishings.filter(item=>item.parcelBoundary);
+  const fronts=fences.filter(item=>item.kind==='garden_fence');
+  assert.ok(fronts.some(item=>item.position[0]<0)&&fronts.some(item=>item.position[0]>9));
+  assert.ok(fronts.every(item=>item.position[0]+item.lengthMeters*.5<4.05||item.position[0]-item.lengthMeters*.5>7.95));
+  assert.ok(fences.some(item=>item.position[2]>15.8),'the rear parcel edge is enclosed');
+  assert.ok(fences.every(item=>item.position[2]>-8),'the separate public lot remains open');
+});
+
+test('a panel straddling a cell seam keeps its owner without sampling the next terrain packet',()=>{
+  const id=cellId(18,fixtureTile.x,fixtureTile.y),n=2**id.level;
+  const cells=[id,cellId(id.level,id.x+1,id.y)].map(id=>buildTerrainCell(id,sampler,16));
+  const east=(id.x+1)/n,center=(id.y+.5)/n;
+  const [mx,mz]=metricAt([east,center]);
+  const point=(x,z)=>[east+x/mx,center+z/mz];
+  const lots=[
+    [[point(-8,-10),point(9,-10),point(9,0),point(-8,0)]],
+    [[point(-8,0),point(9,0),point(9,13),point(-8,13)]],
+  ];
+  const district=environmentLayer('landuse','residential',square(-1024,-1024,5120));
+  const panels=cells.flatMap(terrain=>{
+    const tile=canonicalizeEnvironmentTile({...fixtureTile,x:terrain.id.x,layers:[district]});
+    const environment=clipEnvironmentCell([tile],terrain.id);
+    const packet=realStreetDressing(terrain,null,{environment,parcels:lots});
+    validateStreetDressingPacket(packet,terrain);
+    return packet.furnishings.filter(item=>item.parcelBoundary);
+  });
+  assert.equal(panels.length,Math.ceil(17/2.1));
+  assert.equal(new Set(panels.map(item=>item.id)).size,panels.length);
+});
+
+test('mapped and inferred fence panels keep the full span clear of a shop owned by the next cell',()=>{
+  const id=cellId(18,fixtureTile.x,fixtureTile.y),n=2**id.level;
+  const terrain=buildTerrainCell(id,sampler,16), east=(id.x+1)/n,center=(id.y+.5)/n;
+  const [mx,mz]=metricAt([east,center]);
+  const point=(x,z)=>[east+x/mx,center+z/mz];
+  const area=(w,t,e,b)=>[[point(w,t),point(e,t),point(e,b),point(w,b)]];
+  const lots=[area(-9,-7,8,0),area(-9,0,8,10)];
+  const [outer]=area(-.78,-2,7,3);
+  const shop={id:'shop-in-neighbour-cell',outer,holes:[]};
+  const district=environmentLayer('landuse','residential',square(-1024,-1024,5120));
+  const environment=clipEnvironmentCell([canonicalizeEnvironmentTile({...fixtureTile,layers:[district]})],id);
+  const mapped={id:'mapped-divider',kind:'wood_fence',coordinates:[point(-9,0),point(8,0)],parcelBoundary:true};
+  for(const options of [{environment,parcels:lots},{features:[mapped]}]){
+    const baseline=realStreetDressing(terrain,null,options).furnishings;
+    const filtered=realStreetDressing(terrain,null,{...options,fenceNeighbours:[shop]}).furnishings;
+    assert.ok(filtered.length>0&&filtered.length<baseline.length);
+    for(const panel of filtered){
+      const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(panel.position,terrain.anchor));
+      const {u}=projectMercator(longitudeRad,latitudeRad);
+      assert.ok((u-east)*mx+panel.lengthMeters*.5<-.77);
+    }
+  }
+});
+
+test('a surveyed parcel fence supplies collision panels along the observed line',()=>{
+  const terrain=buildTerrainCell(cellId(18,fixtureTile.x,fixtureTile.y),sampler,16);
+  const n=2**terrain.id.level;
+  const point=(x,y)=>[(terrain.id.x+x)/n,(terrain.id.y+y)/n];
+  const feature={id:'observed-divider',kind:'wood_fence',coordinates:[point(.48,.45),point(.57,.45)],
+    heightMeters:1.1,radiusMeters:.07,parcelBoundary:true};
+  const packet=realStreetDressing(terrain,null,{features:[feature]});
+  validateStreetDressingPacket(packet,terrain);
+  const panels=packet.furnishings.filter(item=>item.parcelBoundary);
+  assert.ok(panels.length>1&&panels.every(item=>item.origin==='mapped'));
+  assert.equal(parcelFenceSolids(panels).length,panels.length*8*3);
 });
 
 test('real residential road generates lamps outside the carriageway with stable ownership', () => {

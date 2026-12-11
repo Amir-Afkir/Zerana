@@ -1,0 +1,22 @@
+{
+  "revision": "semoy-school-entrances-v1",
+  "sources": {
+    "photos": "https://www.ville-semoy.fr/wp-content/uploads/E21401-SEMOY_01_ANALYSE-URBAINE_V2.pdf#page=25",
+    "parvis": "https://www.ville-semoy.fr/wp-content/uploads/E21401-SEMOY_27-09-23-Reunion-publiqueV2.pdf#page=23",
+    "orthophoto": "https://geoservices.ign.fr/orthophotographie"
+  },
+  "buildings": {
+    "345781506": [
+      { "id": "cour-ouest", "position": [1.94954473, 47.93294837], "width": 1.65, "authority": "observed", "primary": true, "evidence": "Entrée vitrée au fond de la cour sur la photo communale. Report approximatif sur la façade." },
+      { "id": "cour-nord", "position": [1.94982798, 47.93303986], "width": 1.2, "authority": "estimated", "evidence": "Façade de l’aile nord donnant sur la cour goudronnée." },
+      { "id": "cour-sud", "position": [1.94968674, 47.93281692], "width": 1.25, "authority": "estimated", "evidence": "Façade de l’aile sud donnant sur la cour goudronnée." },
+      { "id": "rue-du-bourg", "position": [1.94987358, 47.93309332], "width": 1.35, "authority": "estimated", "evidence": "Accès de jeu existant sur le trottoir de la rue du Bourg." }
+    ],
+    "345783977": [
+      { "id": "parvis-est", "position": [1.94752167, 47.93296324], "width": 1.55, "authority": "observed", "primary": true, "evidence": "Porte visible sur la photo du parvis. Report approximatif sur l’aile est." },
+      { "id": "rue-champ-luneau", "position": [1.94755679, 47.93288079], "width": 1.4, "authority": "estimated", "evidence": "Approche depuis le trottoir et accès de jeu existant." },
+      { "id": "cour-ouest", "position": [1.94621145, 47.93334141], "width": 1.35, "authority": "estimated", "evidence": "Façade ouvrant sur la cour minérale de l’aile ouest." },
+      { "id": "parvis-ouest", "position": [1.94695788, 47.93305882], "width": 1.4, "authority": "estimated", "evidence": "Façade orientée vers le dégagement du parvis et le passage entre les ailes." }
+    ]
+  }
+}

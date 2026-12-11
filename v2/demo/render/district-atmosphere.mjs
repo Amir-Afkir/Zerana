@@ -80,10 +80,12 @@ export class DistrictAtmosphere {
     view.haze=new StreetHaze();
     this.sceneryBlend = 0;
     this.sceneryVisible = false;
+    this.coverageBlend = undefined;
     this.districtWidth = 0;
     view.daySky=createDaySky();
+    const radiance=view.radiance?.supported?view.radiance:null;
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 16), new THREE.ShaderMaterial({
-      uniforms: view.daySky.uniforms,
+      uniforms: {...view.daySky.uniforms,...radiance?.uniforms},
       vertexShader: `varying vec3 skyDirection;
         void main(){
           skyDirection=position;
@@ -91,9 +93,13 @@ export class DistrictAtmosphere {
           gl_Position.z=gl_Position.w;
         }`,
       fragmentShader: `${skySampling}
+        ${radiance?.volumeChunk()??''}
         varying vec3 skyDirection;
         void main(){
-          gl_FragColor=vec4(sampleDistrictSky(normalize(skyDirection)),1.0);
+          vec3 skyRay=normalize(skyDirection);
+          vec3 color=sampleDistrictSky(skyRay);
+          ${radiance?'color=rcVolume(color,cameraPosition,skyRay,20000.);':''}
+          gl_FragColor=vec4(color,1.0);
           #include <colorspace_fragment>
         }`,
       side: THREE.BackSide, depthWrite: false, toneMapped: false,
@@ -123,6 +129,7 @@ export class DistrictAtmosphere {
     scene.fog = enabled ? this.fog : this.initial.fog;
     this.sceneryBlend = 0;
     this.sceneryVisible = false;
+    this.coverageBlend = undefined;
     this.districtWidth = 0;
     this.extendedView = !district && !landmarkVisit;
     if (enabled) {
@@ -193,13 +200,14 @@ export class DistrictAtmosphere {
 
   setSceneryVisible(visible) { this.sceneryVisible = visible; }
 
-  update(dt=0, foot) {
+  update(dt=0, foot, visibleGround=Infinity) {
     if (!this.sky.visible) return;
     const { camera, controls, renderer } = this.view;
     const eye = camera.position;
     this.sky.position.copy(eye);
     this.view.daySky.update(eye,this.view.world,dt);
     this.view.haze.update(foot,this.view.world,dt,this.inside,this.preset.night);
+    this.view.radiance?.setAtmosphere(this.view.haze.uniforms.streetGroundHeight.value,this.inside);
     if (this.streetLighting && dt>0) {
       const target=this.initial.exposure*(this.inside ? 1.11 : 1);
       renderer.toneMappingExposure=THREE.MathUtils.damp(renderer.toneMappingExposure,target,2.4,Math.min(dt,.1));
@@ -211,9 +219,17 @@ export class DistrictAtmosphere {
     const longFar=this.districtWidth?Math.max(this.fogFar,Math.min(255,this.districtWidth*3.35)):860;
     const near=THREE.MathUtils.lerp(this.fogNear,longNear,this.sceneryBlend);
     const far=THREE.MathUtils.lerp(this.fogFar,longFar,this.sceneryBlend);
+    if(dt>0){
+      // When the distant relief is still streaming, lose the edge in ground
+      // haze. Reopen the view gradually as the next ring becomes visible.
+      const coverage=THREE.MathUtils.clamp(visibleGround/far,.17,1);
+      this.coverageBlend=THREE.MathUtils.damp(this.coverageBlend??coverage,coverage,
+        coverage<this.coverageBlend?9:2.6,Math.min(dt,.1));
+    }
+    const coverage=this.coverageBlend??1;
     const orbitOffset = controls.enabled ? Math.max(0, eye.distanceTo(controls.target) - near * 0.5) : 0;
-    this.fog.near = near + orbitOffset;
-    this.fog.far = far + orbitOffset;
+    this.fog.near = near*coverage + orbitOffset;
+    this.fog.far = far*coverage + orbitOffset;
     if (this.centre.distanceToSquared(eye) <= 16) return;
     this.centre.copy(eye);
     const target=this.sun.target.position.copy(eye);

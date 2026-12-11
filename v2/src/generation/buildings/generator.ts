@@ -14,6 +14,7 @@ import type { TerrainHeightSource } from '../terrain/elevation-source.js';
 import { sampleTerrainPoint, terrainSegmentParameters } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import type { PlazaNeighbour } from '../environment/street-frontages.js';
+import { LAND_SURFACE_IDS } from '../environment/land-cover.js';
 import { entranceWall } from './mapped-entrances.js';
 import { buildingAccessPaths, isDriveway } from './access-paths.js';
 import type { AccessPath } from './access-paths.js';
@@ -21,13 +22,14 @@ import { balconyClearance, canPlanBalconies } from './balcony-frontage.js';
 import { BUILDING_LIMITS as L, BUILDING_PACKET_HEADER_BYTES, BUILDING_VERSION, HIGH_RISE_MIN_HEIGHT_METERS,
   buildingBytes, buildingSeed, profiledRoofStyles } from './model.js';
 import type { BuildingFootprint, BuildingNeighborhood, BuildingPacket, BuildingPoint, BuildingProfile, BuildingRoofMaterial,
-  BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, RoofStyle, StationEntrance,
+  BuildingTypology, BuildingUse, BuildingVertex, BuildingWallMaterial, GeneratedBuilding, GroundFloorUse, PublicEntranceObservation, RoofStyle, StationEntrance,
   StorefrontLocale } from './model.js';
 import { canFitRoofPlanes, compactRoofAxis, fitSurveyRoof, pitchedRoofFrame, roofDownhill, surveyedStoreyStep, surveyRoofHeightAt } from './roof.js';
 import { fitSurveyChurch } from './church-roof.js';
 import { fitSurveyStoreyFromWings, fitSurveyWings } from './roof-wings.js';
 import { entryCharacter, entryFlight } from './entry-stairs.js';
-import { parcelContainsSegment, parcelForFootprint } from '../environment/parcel.js';
+import { planPublicEntrances } from './public-entrances.js';
+import { parcelContains, parcelContainsSegment, parcelIntersectsSegment, residentialParcelForFootprint } from '../environment/parcel.js';
 import { ENTRY_RISER_METERS, facadeLevels, FINISHED_FLOOR_OFFSET, minimumFacadeHeight, PUBLIC_USES } from './storeys.js';
 
 export { syntheticBuildingFootprints } from './synthetic.js';
@@ -46,6 +48,7 @@ type WallSample = (fraction:number,depth:number)=>BuildingPoint;
 
 interface BuildingContext {
   readonly pedestrianAreas?: readonly PedestrianArea[];
+  readonly pedestrianPlanting?: readonly PedestrianArea[];
   readonly mappedPlazas?: readonly PedestrianArea[];
   readonly plazaNeighbours?: readonly PlazaNeighbour[];
   readonly approachNeighbours?: readonly PlazaNeighbour[];
@@ -53,6 +56,7 @@ interface BuildingContext {
   readonly roadGraph?: RoadGraph;
   readonly accessRoadGraph?: RoadGraph;
   readonly parcels?: readonly PedestrianArea[];
+  readonly observedSurfaceAt?: (u:number,v:number)=>number;
   readonly accessBarriers?: readonly (readonly BuildingPoint[])[];
   /** Scene sectors use the same housing planner without interactive cell limits. */
   readonly housePreview?: boolean;
@@ -573,10 +577,14 @@ function districtRoof(footprint: BuildingFootprint, local: readonly (readonly Bu
 
 interface NearbyBuilding { readonly id:string; readonly footprint:BuildingFootprint; readonly outer:readonly BuildingPoint[];
   readonly holes:BuildingFootprint['holes']; readonly box:Bounds }
+const FORECOURT_SURFACES=new Set<number>([LAND_SURFACE_IDS.HARDSCAPE,LAND_SURFACE_IDS.GRAVEL,LAND_SURFACE_IDS.ASPHALT,
+  LAND_SURFACE_IDS.PAVERS,LAND_SURFACE_IDS.CONCRETE]);
 interface HouseApproach {
   readonly floor:number;
   readonly ground:(point:BuildingPoint)=>number;
   readonly clear:(a:BuildingPoint,b:BuildingPoint, parcelGap?:boolean)=>boolean;
+  readonly reachesRoad:(a:BuildingPoint,b:BuildingPoint,halfWidth:number)=>boolean;
+  readonly onForecourt?: (point:BuildingPoint)=>boolean;
   readonly lowerVolume:boolean;
   readonly cadastralParcel:boolean;
 }
@@ -591,9 +599,12 @@ function houseApproach(footprint:BuildingFootprint,origin:BuildingPoint,rings:re
     !!outer&&inRing(point,outer)&&!holes.some(hole=>inRing(point,hole));
   const candidates=(context.parcels??[]).flatMap(ring=>{
     const aligned=ring.map(align);
-    return overlaps(scope,bounds(aligned[0]??[]))?[aligned]:[];
+    const box=bounds(aligned[0]??[]);
+    return overlaps(scope,box)?[{rings:aligned,box}]:[];
   });
-  const parcel=parcelForFootprint(rings[0]!,candidates);
+  const parcel=residentialParcelForFootprint(rings[0]!,candidates.map(candidate=>candidate.rings));
+  const otherLots=candidates.filter(candidate=>candidate.rings!==parcel&&
+    (parcel||!rings[0]!.some(point=>parcelContains(point,candidate.rings))));
   const nearby=(context.accessBarriers??[]).flatMap(path=>{
     const aligned=align(path);
     return overlaps(scope,bounds(aligned))?aligned.slice(1).map((b,i)=>[aligned[i]!,b] as const):[];
@@ -605,12 +616,31 @@ function houseApproach(footprint:BuildingFootprint,origin:BuildingPoint,rings:re
   const roof=footprint.surveyedRoofHeights?.heights;
   const lowerVolume=!!roof&&footprint.outer.length>4&&
     roof.filter(height=>height>=21&&height<=42).length>=6&&roof.filter(height=>height>=52).length>=6;
-  return {floor,ground,lowerVolume,cadastralParcel:parcel!==undefined,clear:(a,b,parcelGap=false)=>
+  const clear=(a:BuildingPoint,b:BuildingPoint,parcelGap=false)=>
     !nearby.some(([c,d])=>crosses(a,b,c,d))&&!water.some(rings=>
       contains(a,rings)||contains(b,rings)||rings[0]?.some((c,i)=>crosses(a,b,c,rings[0]![(i+1)%rings[0]!.length]!)))&&
-    (!parcelGap||!parcel||parcelContainsSegment(a,b,parcel))};
+    (!parcelGap||!parcel||parcelContainsSegment(a,b,parcel));
+  const [mx,mz]=metricAt(origin);
+  const reachesRoad=(a:BuildingPoint,b:BuildingPoint,halfWidth:number):boolean=>{
+    if(!clear(a,b))return false;
+    const length=Math.hypot((b[0]-a[0])*mx,(b[1]-a[1])*mz);
+    const t=Math.max(0,1-(halfWidth+.35)/Math.max(.01,length));
+    const verge:BuildingPoint=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+    const span=bounds([a,b]);
+    // The last metres can enter the cadastral strip carrying the lane.
+    // An intervening lot cannot serve as an inferred shortcut to a road.
+    return otherLots.every(other=>!overlaps(span,other.box)||
+      !parcelIntersectsSegment(a,parcelContains(b,other.rings)?verge:b,other.rings));
+  };
+  const observed=context.observedSurfaceAt;
+  const onForecourt=parcel&&observed? (point:BuildingPoint)=>
+    parcelContains(point,parcel)&&FORECOURT_SURFACES.has(observed(...point)):undefined;
+  return {floor,ground,lowerVolume,cadastralParcel:parcel!==undefined,clear,reachesRoad,
+    ...(onForecourt?{onForecourt}:{})};
 }
 interface PlazaAccess {
+  readonly apron?: PedestrianAreaQuery;
+  readonly planting?: PedestrianAreaQuery;
   readonly surveyed?: PedestrianAreaQuery;
   readonly mapped?: PedestrianAreaQuery;
 }
@@ -631,6 +661,9 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
   let bestMidpoint: BuildingPoint = [Infinity,Infinity];
   let surveyedFrontage=false;
   let plazaEntry:{edge:number; score:number; midpoint:BuildingPoint}|undefined;
+  let shopApron:{edge:number;fraction:number;width:number}|undefined;
+  const plantedFronts=new Set<number>();
+  const {apron,planting}=plazas;
   const better=(score:number,mid:BuildingPoint,current:number,at:BuildingPoint)=>
     score<current-.001 || Math.abs(score-current)<=.001 && (mid[1]<at[1] || mid[1]===at[1] && mid[0]<at[0]);
   const streetEdges:number[]=[];
@@ -652,6 +685,9 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     return match?[{...marker,...match}]:[];
   }) : [];
   const footpathByEdge=new Map<number,{distance:number;fraction:number}>();
+  const inferPublic=groundFloor==='public'&&footprint.kind==='civic'&&
+    !footprint.publicEntrances?.length&&!footprint.stationEntrances?.length;
+  const publicPaths: {candidate:PublicEntranceObservation;gap:number}[]=[];
   const frontageEdges=new Set<number>();
   let blockedGarage=false;
   const loading=groundFloor==='loading'||groundFloor==='service';
@@ -674,6 +710,33 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       if (height!==undefined&&Number.isFinite(height)&&height>0) partyWallHeights.push([i,height]);
       continue;
     }
+    // A broad paved apron is stronger evidence of a public storefront than
+    // a narrow walkway between a side wall and a planted part of a square.
+    if(groundFloor==='retail'&&apron&&clearApproach&&length>=4.5){
+      const onApron=(f:number)=>[1.3,3,5].every(d=>{
+        const point=sample(f,d);
+        return apron(point)&&!blocked(point)&&!inRing(point,outer);
+      });
+      if(planting&&(planting(sample(.5,3))||planting(sample(.5,5))))plantedFronts.add(i);
+      if(onApron(.5)){
+        const width=length*(1+Number(onApron(.2))+Number(onApron(.8)))/3;
+        if(width>=3.5&&(!shopApron||width>shopApron.width)){
+          const fraction=[.5,.34,.66].find(f=>onApron(f)&&clearApproach(sample,length,f));
+          if(fraction!==undefined)shopApron={edge:i,fraction,width};
+        }
+      }
+    }
+    // A house can face an apron reached by turning off a side lane. A narrow
+    // strip along a wall is weaker evidence than an open court outside it.
+    const forecourt=house?.onForecourt;
+    const bays=forecourt&&length>=4.5 ? [.16,.33,.5,.67,.84].flatMap(f=>{
+      const depth=[1.15,2.7,4.35].every(d=>{
+        const point=sample(f,d);
+        return forecourt(point)&&!inRing(point,outer)&&!blocked(point);
+      });
+      return depth?[sample(f,2.7)]:[];
+    }) : [];
+    const apronWidth=bays.length*length/5;
     // Keep an approach clear on both sides of the leaf and check that a car can fit inside.
     const offerGarage=(fraction:number,cost:number,meters?:number,observed=false)=>{
       if(length<2.8||Math.min(fraction,1-fraction)*length<1.38)return;
@@ -750,6 +813,19 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       const x=ax+t*rx, z=az+t*rz, outward=x*nx+z*nz, lateral=Math.abs(x*tx+z*tz);
       const setback=Math.hypot(x,z);
       const alignment=Math.abs(rx*tx+rz*tz)/span;
+      if(house&&forecourt&&apronWidth>=3.1&&road.service&&setback<=15){
+        const joins=bays.some(point=>{
+          const dx=(point[0]-road.a[0])*m[0],dz=(point[1]-road.a[1])*m[1];
+          const t=Math.max(0,Math.min(1,(dx*rx+dz*rz)/(span*span)));
+          const target:BuildingPoint=[road.a[0]+t*rx/m[0],road.a[1]+t*rz/m[1]];
+          const gap=Math.hypot(dx-t*rx,dz-t*rz);
+          if(gap>9||!house.reachesRoad(point,target,road.halfWidth))return false;
+          // A majority of the approach must run over the same observed court.
+          return [.25,.5,.75].filter(t=>forecourt([point[0]+(target[0]-point[0])*t,
+            point[1]+(target[1]-point[1])*t])).length>=2;
+        });
+        if(joins)distance=Math.min(distance,-4-apronWidth);
+      }
       if(groundFloor==='retail'&&road.crossing&&clearApproach&&length>=3.1&&setback<=15&&alignment<.88){
         for(const crossing of [road.a,road.b]){
           const dx=(crossing[0]-a[0])*m[0],dz=(crossing[1]-a[1])*m[1],gap=dx*nx+dz*nz,along=dx*tx+dz*tz;
@@ -783,10 +859,11 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
       }
       if (outward>.1 && setback<=60 && lateral<=outward+length*.35) {
         const score=setback + lateral*.5 + (1-alignment)*3 +
-          (road.service && !loading ? 12 : road.street || road.service ? 0 : 4);
+          (road.service && !loading ? house?.cadastralParcel ? 2 : 12 : road.street || road.service ? 0 : 4);
         const facadePoint=sample(.5,.32);
         const roadPoint:BuildingPoint=[mid[0]+x/m[0],mid[1]+z/m[1]];
-        const visible=!house||!blocked(sample(.5,Math.min(outward*.5,4)))&&house.clear(facadePoint,roadPoint);
+        const visible=!house||!blocked(sample(.5,Math.min(outward*.5,4)))&&
+          house.reachesRoad(facadePoint,roadPoint,road.halfWidth);
         if (visible&&score<distance) { distance=score; access=undefined; }
         if(visible&&road.street)frontageEdges.add(i);
         if (road.street && alignment>.77 && setback<=20 && lateral<length*.35) alongStreet=true;
@@ -838,6 +915,14 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
           const prior=footpathByEdge.get(i);
           if(!prior||path.length<prior.distance)footpathByEdge.set(i,{distance:path.length,fraction});
         }
+        if(inferPublic&&gap>=0&&Math.min(fraction,1-fraction)*length>=1&&
+          [.2,Math.max(.2,gap/2),Math.max(.2,gap)].every(depth=>{
+            const point=sample(fraction,depth);
+            return !blocked(point)&&!inRing(point,outer);
+          })){
+          const id=`path-${Math.round(wrap(end[0])*2**32)}-${Math.round(end[1]*2**32)}`;
+          publicPaths.push({gap,candidate:{id,position:sample(fraction,0),width:1.35,authority:'estimated'}});
+        }
         if(groundFloor==='retail'&&clearApproach&&Math.min(fraction,1-fraction)*length>=.95&&
           clearApproach(sample,length,fraction))serviceEntries.push({edge:i,fraction,point:sample(fraction,0),cost});
       }
@@ -882,10 +967,12 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     entryEdge=retailFront.edge;
     entryFraction=.5;
   }
+  const apronEntry=shopApron&&(!retailFront||plantedFronts.has(retailFront.edge)) ? shopApron : undefined;
+  if(apronEntry){entryEdge=apronEntry.edge;entryFraction=apronEntry.fraction;}
   mappedEntries.sort((a,b)=>Number(b.main)-Number(a.main)||Number(b.edge===entryEdge)-Number(a.edge===entryEdge)||
     Number(streetEdges.includes(b.edge))-Number(streetEdges.includes(a.edge))||a.id.localeCompare(b.id));
   const primary=footprint.entryEdge===undefined ? mappedEntries.find(candidate=>
-    candidate.main||!retailFront||candidate.edge===entryEdge) : undefined;
+    candidate.main||!retailFront&&!apronEntry||candidate.edge===entryEdge) : undefined;
   if(primary){entryEdge=primary.edge;entryFraction=primary.fraction;}
   if(footprint.entryEdge!==undefined){entryEdge=footprint.entryEdge;entryFraction=undefined;}
   const separation=(a:BuildingPoint,b:BuildingPoint)=>Math.hypot((a[0]-b[0])*m[0],(a[1]-b[1])*m[1]);
@@ -947,13 +1034,15 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     return Math.max(0,setback);
   };
   let entryBlocked=false;
-  if(slopeApproach&&!primary&&footprint.entryEdge===undefined&&!footprint.mappedEntrances?.length){
+  if(slopeApproach&&(groundFloor!=='retail'||apronEntry)&&!primary&&!publicCrossing&&
+    footprint.entryEdge===undefined&&!footprint.mappedEntrances?.length){
     const {floor,ground,character,obstructed}=slopeApproach;
     const current=approachWalls.find(wall=>wall.edge===entryEdge);
     const exteriorClear=(point:BuildingPoint)=>!inRing(point,outer)&&!obstructed?.(point)&&
       !neighbours.some(({outer,holes})=>inRing(point,outer)&&!holes.some(hole=>inRing(point,hole)));
     const fits=(wall:typeof approachWalls[number], fraction:number)=>{
       const {sample,length,edge}=wall;
+      if(groundFloor==='retail'&&clearApproach&&!clearApproach(sample,length,fraction))return false;
       const half=.43/length, stations=[fraction-half,fraction,fraction+half];
       if(Math.min(fraction,1-fraction)*length<.78)return false;
       if(!stations.every(f=>inRing(sample(f,-.76),outer)&&!footprint.holes.some(hole=>inRing(sample(f,-.76),hole))&&
@@ -1055,7 +1144,9 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
     ...(footpath?{footpathMeters:footpath.distance}:{}),
     ...(connectedGarage?.meters?{drivewayMeters:connectedGarage.meters}:{}),
   }:undefined;
-  return {entryEdge,...(entryFraction === undefined ? {} : {entryFraction}),...(entryBlocked?{entryBlocked:true as const}:{}),
+  const inferredPublicEntrances=publicPaths.sort((a,b)=>a.gap-b.gap||a.candidate.id.localeCompare(b.candidate.id))
+    .slice(0,L.maxPublicEntrances).map(path=>path.candidate);
+  return {entryEdge,inferredPublicEntrances,...(entryFraction === undefined ? {} : {entryFraction}),...(entryBlocked?{entryBlocked:true as const}:{}),
     ...(publicCrossing?{publicCrossing:true as const}:{}),
     ...(publicExitCandidate?{publicExit:{edge:publicExitCandidate.edge,fraction:publicExitCandidate.fraction,
       setback:setbackAt(publicExitCandidate.edge,publicExitCandidate.fraction)}}:{}),
@@ -1132,20 +1223,30 @@ function makeBuilding(
       return inside===(depth<0)&&!plazaObstructed(point);
     }))&&reachable(sample(fraction,0))&&reachable(sample(fraction,.8));
   } : undefined;
-  const house=lift===undefined&&!footprint.stationEntrances?.length&&houseTypology(style)
+  // Generic low residential footprints still need a clear approach when the
+  // cadastral map distinguishes neighbouring properties and their access lanes.
+  const unclassifiedHome=style.kind==='residential'&&style.typology==='unknown'&&
+    (style.groundFloorUse==='unknown'||style.groundFloorUse==='residential')&&
+    style.floors<=2&&shortSpan>=4.5&&!!context.parcels?.length;
+  const house=lift===undefined&&!footprint.stationEntrances?.length&&(houseTypology(style)||unclassifiedHome)
     ? houseApproach(footprint,owner,rings,{west:plan.west-110/m[0],east:plan.east+110/m[0],
         north:plan.north-110/m[1],south:plan.south+110/m[1]},context,baseY+FINISHED_FLOOR_OFFSET,
       point=>localGround(point,terrain,elevation)[1]) : undefined;
-  const slopeApproach=lift===undefined&&(high-low>.65||house!==undefined)&&style.kind==='residential'&&
-    (style.groundFloorUse==='residential'||style.groundFloorUse==='unknown')
+  const slopeApproach=lift===undefined&&(style.groundFloorUse==='retail'&&plazas.apron!==undefined ||
+    (high-low>.65||house!==undefined)&&style.kind==='residential'&&
+    (style.groundFloorUse==='residential'||style.groundFloorUse==='unknown'))
     ? {floor:baseY+FINISHED_FLOOR_OFFSET,character:entryCharacter(style,style.groundFloorUse,false),
       ground:(point:BuildingPoint)=>localGround(point,terrain,elevation)[1],
       ...(approachObstructed?{obstructed:approachObstructed}:{})} : undefined;
   const balconyCandidate=lift===undefined&&!footprint.stationEntrances?.length&&
     canPlanBalconies({...style,sourceKey:footprint.sourceKey});
   const access=chooseEntry(rings[0]!,roads,m,neighbours,lift===undefined?style.groundFloorUse:'unknown',plazas,footprint,
-    house!==undefined&&style.height>=MIN_OCCUPIED_EAVE_METERS,
+    house!==undefined&&houseTypology(style)&&style.height>=MIN_OCCUPIED_EAVE_METERS,
     partialPartyWall,clearApproach,slopeApproach,balconyCandidate,house);
+  const {entrySetback,secondaryEntrance,inferredPublicEntrances,...facadeAccess}=access;
+  const publicEntrances=lift===undefined&&style.kind==='civic'&&style.groundFloorUse==='public'&&!footprint.stationEntrances?.length
+    ? planPublicEntrances(footprint,rings[0]!,local[0]!,m,access.partyWallEdges,inferredPublicEntrances) : [];
+  const publicPrimary=publicEntrances.find(entrance=>entrance.primary);
   const stationEntrances: StationEntrance[] = [];
   for (const {id,position,width,forecourt,connected} of footprint.stationEntrances?.slice(0,L.maxStationEntrances)??[]) {
     const match=entranceWall(position,rings[0]!,m);
@@ -1165,7 +1266,10 @@ function makeBuilding(
     ...(lift===undefined?{}:{minHeightMeters:lift}),
     ...(footprint.parentFeatureId===undefined?{}:{parentFeatureId:footprint.parentFeatureId}),
     ...(hasDepression ? {foundationFloors:floorsByEdge} : {}),
-    ...access,
+    ...facadeAccess,
+    ...(publicPrimary ? {publicEntrances,entryEdge:publicPrimary.edge,entryFraction:publicPrimary.fraction} : {
+      ...(entrySetback===undefined?{}:{entrySetback}),...(secondaryEntrance?{secondaryEntrance}:{}),
+    }),
     ...(stationEntrances.length ? {stationEntrances}:{}),
   };
 }
@@ -1287,7 +1391,10 @@ export function buildBuildingPacket(
     north:north-plazaReach/mz,south:south+plazaReach/mz};
   const surveyed=pedestrianAreaQuery(context.pedestrianAreas??[],centreU,plazaScope);
   const mapped=pedestrianAreaQuery(context.mappedPlazas??[],centreU,plazaScope);
-  const plazas={...(surveyed?{surveyed}:{}),...(mapped?{mapped}:{})};
+  const planting=surveyed&&pedestrianAreaQuery(context.pedestrianPlanting??[],centreU,plazaScope);
+  const plazas:PlazaAccess={...(surveyed?{surveyed,apron:(point:BuildingPoint)=>surveyed(point)&&!planting?.(point)}:{}),
+    ...(planting?{planting}:{}),
+    ...(mapped?{mapped}:{})};
   const roads=roadContext(context.roadGraph,terrain,context.accessRoadGraph), seen=new Set<string>();
   const hasCrossings=roads.some(road=>road.crossing);
   const useCrossings=(footprint:BuildingFootprint)=>hasCrossings&&footprint.minHeightMeters===undefined&&
@@ -1342,7 +1449,7 @@ export function buildBuildingPacket(
     const align=(ring:readonly BuildingPoint[]):BuildingPoint[]=>ring.map(([u,v])=>[unwrap(u,centreU),v]);
     return [{id,box,outer:align(outer),holes:holes.map(align)}];
   });
-  if(mapped||candidates.some(({footprint})=>useCrossings(footprint)||context.allowMappedEntrances!==false&&footprint.mappedEntrances?.length)){
+  if(mapped||surveyed||candidates.some(({footprint})=>useCrossings(footprint)||context.allowMappedEntrances!==false&&footprint.mappedEntrances?.length)){
     plazaObstacles.push(...neighbours);
     for(const {id,outer,holes} of context.plazaNeighbours??[]){
       const box=bounds(outer,centreU);
@@ -1374,7 +1481,7 @@ export function buildBuildingPacket(
     const touch={west:box.west-clearance/m[0],east:box.east+clearance/m[0],north:box.north-clearance/m[1],south:box.south+clearance/m[1]};
     const adjacent=raised ? [] : neighbours.filter(n=>n.id!==footprint.id && overlaps(n.box,touch));
     const useMarkers=context.allowMappedEntrances!==false&&!!footprint.mappedEntrances?.length;
-    const plazaObstructed=mapped||useMarkers||crossingApproach ? (point:BuildingPoint)=>plazaObstacles.some(({id,box,outer,holes})=>
+    const plazaObstructed=mapped||surveyed||useMarkers||crossingApproach ? (point:BuildingPoint)=>plazaObstacles.some(({id,box,outer,holes})=>
       id!==footprint.id&&box.west<=point[0]&&point[0]<=box.east&&box.north<=point[1]&&point[1]<=box.south&&
       inRing(point,outer)&&!holes.some(hole=>inRing(point,hole))) : undefined;
     const borderObstacles=!raised&&footprint.kind==='residential'

@@ -10,6 +10,7 @@ import { Minimap } from './minimap.mjs';
 import { ARRIVAL, INTRO } from './story.mjs';
 import { loadSave, MAX_PLAYER_HEALTH, MAX_PLAYER_NAME_LENGTH, validatePlayerName, writeSave } from './save.mjs';
 import { newShelter } from './shelter-state.mjs';
+import { radiancePreference, saveRadiancePreference } from '../render/radiance/preference.mjs';
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -52,6 +53,8 @@ function startGame() {
     status: $('game-inventory-status'), onEquip: equipItem, onConsume: consumeSupply,
   });
   const controls = $('game-controls-settings');
+  const radianceToggle = $('game-gi');
+  radianceToggle.checked = radiancePreference(params);
   const bindingStatus = $('game-binding-status');
   const bindingButtons = new Map();
   const bindingHint = 'Choisis une action pour modifier sa touche.';
@@ -81,7 +84,7 @@ function startGame() {
   const addressIndex = INTRO.findIndex(beat => beat.action === 'address');
   const token = String(import.meta.env.VITE_MAPBOX_API_KEY || '').trim();
   let state, scene, track, timer, deadline, worldModule, runtime, preparation, nextAction, modalAction, modalOtherAction;
-  let ambienceScene, handoffTimer, wheelInput, combatTimer;
+  let ambienceScene, handoffTimer, loadingHintTimer, wheelInput, combatTimer;
   let doorAction, shelterAction, shelterActionAfterDoor, previousPhase, completedFirstNight;
   let skipIntro = false, quickDemo = false;
   let remaining = null;
@@ -131,6 +134,7 @@ function startGame() {
       combatStatus.textContent = '';
     }
     clearTimeout(timer);
+    clearTimeout(loadingHintTimer);
     timer = undefined;
     remaining = null;
     state = nextState;
@@ -141,7 +145,8 @@ function startGame() {
     menu.hidden = state !== 'menu';
     dialogue.hidden = !['demo-address', 'intro', 'arrival', 'loading', 'error'].includes(state);
     hud.hidden = state !== 'playing';
-    $('game-loading-progress').hidden = state !== 'loading';
+    delete game.dataset.loadingCover;
+    delete game.dataset.waiting;
     clearTimeout(handoffTimer);
     handoffFrame.hidden = true;
     delete handoffFrame.dataset.transition;
@@ -152,6 +157,7 @@ function startGame() {
     $('game-address-step').hidden = true;
     $('game-shot-description').textContent = '';
     $('game-next').hidden = true;
+    $('game-next').removeAttribute('aria-disabled');
     $('game-back').textContent = ['intro', 'arrival'].includes(state) ? 'Quitter l’intro' : 'Menu principal';
     if (sceneChanged) art.show(scene);
     syncAmbience();
@@ -235,9 +241,7 @@ function startGame() {
     if (next < beats.length) {
       beat = next;
       renderBeat(state);
-    } else if (state === 'arrival') {
-      handOff(true);
-    } else {
+    } else if (state === 'intro') {
       void loadWorld(destination, false);
     }
   }
@@ -279,15 +283,19 @@ function startGame() {
     return { revision, outcome: promise.then(view => ({ view }), error => ({ error })) };
   }
 
+  function prepareRuntime() {
+    worldModule ??= import('../main.mjs').catch(error => {
+      worldModule = undefined;
+      throw error;
+    });
+    return worldModule;
+  }
+
   function prepareWorld(point, continuing = false) {
     const revision = ++attempt;
     layout.hidden = false;
     const outcome = (async () => {
-      worldModule ??= import('../main.mjs').catch(error => {
-        worldModule = undefined;
-        throw error;
-      });
-      runtime = await worldModule;
+      runtime = await prepareRuntime();
       if (revision !== attempt) return;
       doorAction=undefined;
       shelterAction=undefined;
@@ -306,10 +314,33 @@ function startGame() {
   async function loadWorld(point, continuing, retryView = false) {
     const pending = preparation ?? (retryView ? observePreparation(attempt, runtime.waitForGameView()) : prepareWorld(point, continuing));
     preparation = undefined;
-    const showArrival = !continuing && !quickDemo;
-    show('loading', showArrival ? ARRIVAL[0].scene : undefined, showArrival ? 'arrival' : null);
-    setLine('', quickDemo ? 'Ouverture de la démo…' : 'Chargement des environs…');
-    $('game-back').textContent = 'Annuler';
+    const showArrival = !continuing && !skipIntro;
+    const cover = showArrival ? 'door' : 'street';
+    let doorRequested = false;
+    const openDoor = () => {
+      if (record) {
+        handOff('door');
+        return;
+      }
+      doorRequested = true;
+      $('game-next').setAttribute('aria-disabled', 'true');
+    };
+    if (showArrival) {
+      beat = 0;
+      renderBeat('arrival');
+      nextAction = openDoor;
+    } else {
+      show('loading', undefined, 'outdoors');
+      game.dataset.loadingCover = cover;
+      setLine('', '');
+      $('game-back').textContent = 'Annuler';
+      $('game-back').focus({ preventScroll: true });
+      loadingHintTimer = setTimeout(() => {
+        if (pending.revision !== attempt) return;
+        setLine('', quickDemo ? 'En route…' : 'Reprise de la partie…');
+        game.dataset.waiting = '';
+      }, 850);
+    }
     let { view, error } = await pending.outcome;
     if (pending.revision !== attempt) return;
     if (!error && !view?.ready) error = new Error('Le quartier n’est pas encore prêt. Réessayez.');
@@ -320,20 +351,17 @@ function startGame() {
       if (!continuing) $('game-back').textContent = 'Modifier le lieu';
       $('game-next').focus();
     } else if (continuing) {
-      handOff(false);
+      handOff(cover);
     } else {
       record = { name, homeQuery, health: MAX_PLAYER_HEALTH, inventory: normalizeInventory(), shelter:runtime.gameShelterSnapshot() };
-      if (skipIntro) handOff(false);
-      else {
-        beat = 0;
-        renderBeat('arrival');
-      }
+      $('game-next').removeAttribute('aria-disabled');
+      if (skipIntro || doorRequested) handOff(cover);
     }
   }
 
-  function handOff(openDoor) {
-    play(openDoor && !reducedMotion.matches);
-    if (openDoor && ambienceScene) ambience.cue('door');
+  function handOff(transition) {
+    play(reducedMotion.matches ? undefined : transition);
+    if (transition === 'door' && ambienceScene) ambience.cue('door');
   }
 
   function save() {
@@ -359,20 +387,20 @@ function startGame() {
     health.toggleAttribute('data-critical', healthPercent <= 25);
   }
 
-  function play(openingDoor = false) {
+  function play(transition) {
     inventory.render(record.inventory);
     renderHealth();
     show('playing');
     shelterCard.hidden=!record.shelter;
     strikeButton.hidden=Boolean(record.shelter && previousPhase!=='night');
     refreshInteraction();
-    if (openingDoor) {
-      handoffFrame.dataset.transition = 'door';
+    if (transition) {
+      handoffFrame.dataset.transition = transition;
       handoffFrame.hidden = false;
       handoffTimer = setTimeout(() => {
         handoffFrame.hidden = true;
         delete handoffFrame.dataset.transition;
-      }, 520);
+      }, transition === 'door' ? 520 : 320);
     }
     runtime.setGameBindings(bindings);
     runtime.setGameControls(true);
@@ -574,6 +602,7 @@ function startGame() {
     $('game-modal-description').hidden = !description;
     $('game-auto-label').hidden = !settings;
     $('game-sound-label').hidden = !settings;
+    $('game-gi-label').hidden = !settings;
     $('game-modal-primary').textContent = primary;
     $('game-modal-secondary').textContent = secondary || '';
     $('game-modal-secondary').hidden = !secondary;
@@ -627,6 +656,12 @@ function startGame() {
   }
 
   function openSettings() {
+    const lighting = runtime?.gameGlobalIlluminationInfo();
+    if (lighting) {
+      radianceToggle.checked = lighting.enabled;
+      radianceToggle.disabled = !lighting.supported || Boolean(lighting.error);
+      $('game-gi-label').title = radianceToggle.disabled ? 'Éclairage global indisponible sur ce navigateur.' : '';
+    }
     showModal('Paramètres', { settings: true, action: state === 'paused' ? pauseMenu : () => modal.close() });
   }
 
@@ -694,6 +729,9 @@ function startGame() {
   }
   shopButton.addEventListener('click', () => void openShop());
   window.addEventListener('hashchange', openShopFromLink);
+  $('game-continue').addEventListener('pointerenter', () => {
+    if (!$('game-continue').disabled) void prepareRuntime().catch(() => {});
+  });
   $('game-continue').addEventListener('click', () => {
     record = loadSave();
     if (record) {
@@ -703,6 +741,11 @@ function startGame() {
     else showMenu();
   });
   $('game-settings').addEventListener('click', openSettings);
+  radianceToggle.addEventListener('change', () => {
+    const enabled = radianceToggle.checked;
+    radianceToggle.checked = runtime ? runtime.setGameGlobalIllumination(enabled) : enabled;
+    saveRadiancePreference(radianceToggle.checked);
+  });
   $('game-open-credits').addEventListener('click', () => {
     const target = $('game-provider-credits');
     const current = $('provider-attribution');
@@ -792,6 +835,11 @@ function startGame() {
     actions[(index + direction + actions.length) % actions.length].focus();
   });
   window.addEventListener('keydown', event => {
+    if (state === 'loading' && event.code === 'Escape') {
+      event.preventDefault();
+      showMenu();
+      return;
+    }
     if (modal.open && !controls.hidden && pendingBinding && event.key !== 'Tab') {
       event.stopImmediatePropagation();
       event.preventDefault();
@@ -830,7 +878,7 @@ function startGame() {
       else if (directions[event.code] && event.code !== wheelInput) inventory.select(directions[event.code]);
       return;
     }
-    const action = ['pause', 'quickSelect', 'inventory', 'strike', 'interact'].find(id => bindings[id].includes(event.code));
+    const action = ['pause', 'quickSelect', 'inventory', 'strike', 'interact', 'summonVehicle'].find(id => bindings[id].includes(event.code));
     if (!action) return;
     event.stopImmediatePropagation();
     event.preventDefault();
@@ -839,6 +887,11 @@ function startGame() {
     else if (action === 'inventory') openBag();
     else if (action === 'strike') strike();
     else if (action === 'interact') interactDoor();
+    else if (action === 'summonVehicle') {
+      const result=runtime.summonGameVehicle();
+      if(result?.message)combatMessage(result.message);
+      if(result?.action==='summoned')refreshInteraction();
+    }
     else openWheel(event.code);
   }, { capture: true });
   window.addEventListener('keyup', event => {

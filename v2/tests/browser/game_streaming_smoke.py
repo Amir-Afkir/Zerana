@@ -85,7 +85,7 @@ async def verify_resume(browser, url):
         await context.close()
 
 
-async def verify_slow_resume_retains_world(browser, url):
+async def verify_optional_texture_does_not_block_resume(browser, url):
     requested, release = asyncio.Event(), asyncio.Event()
 
     async def hold_door_texture(route):
@@ -98,22 +98,15 @@ async def verify_slow_resume_retains_world(browser, url):
         await context.route('**/assets/door-wood-*.webp', hold_door_texture)
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await asyncio.wait_for(requested.wait(), 20)
-        await page.wait_for_timeout(33000)
-        state = await page.locator('#game').get_attribute('data-state')
-        assert state == 'loading', (state, await page.evaluate('window.__ZERANA_GAME_VIEW_DEBUG__'))
-        assert await page.locator('#viewport').evaluate('el => getComputedStyle(el).visibility') == 'hidden'
-        await page.locator('#game[data-state="error"]').wait_for(timeout=22000)
-        expired = await page.evaluate('window.__ZERANA_GAME_VIEW_DEBUG__')
-        assert expired['extended'] and expired['canRetryView'] and expired['reason'] == 'nearby-details', expired
-        before = await page.evaluate('''() => ({epoch:window.__ZERANA_STREAM_DEBUG__.epoch,
-          geometry:window.__ZERANA_TERRAIN_DEBUG__.geometryIds})''')
-        release.set()
-        await page.get_by_role('button', name='Réessayer', exact=True).click()
         ready = await playing(page)
-        after = await page.evaluate('''() => ({epoch:window.__ZERANA_STREAM_DEBUG__.epoch,
-          geometry:window.__ZERANA_TERRAIN_DEBUG__.geometryIds})''')
-        assert ready['revision'] == expired['revision'] and after['epoch'] == before['epoch'], (ready, expired)
-        assert set(before['geometry']).issubset(after['geometry']) and not errors, (before, after, errors)
+        assert await page.locator('#viewport').evaluate('el => getComputedStyle(el).visibility') == 'visible'
+        assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.doorWood') == 'fallback'
+        before = await page.evaluate('window.__ZERANA_STREAM_DEBUG__.epoch')
+        release.set()
+        await page.wait_for_function('window.__ZERANA_DISTRICT_DEBUG__.doorWood === "poly-haven"')
+        assert await page.evaluate('window.__ZERANA_STREAM_DEBUG__.epoch') == before
+        assert (await playing(page))['revision'] == ready['revision']
+        assert not errors, errors
     finally:
         release.set()
         await context.close()
@@ -133,6 +126,7 @@ async def verify_crossing(browser, url):
         }''', timeout=20000)
         before = await page.evaluate('window.__ZERANA_STREAM_DEBUG__')
         assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.cells.every(cell=>cell.interiors===0)')
+        await page.wait_for_function('window.__ZERANA_SCENERY_DEBUG__?.sectors >= 9')
         horizon = await page.evaluate('window.__ZERANA_SCENERY_DEBUG__')
         assert horizon['sectors'] >= 9 and all(horizon['visible'].get(kind, 0) > 0
                                                for kind in ('cover','road','buildings','trees')), horizon
@@ -249,6 +243,29 @@ async def verify_vehicle(browser, url):
         assert not await speed.is_visible()
         await page.keyboard.press('KeyE')
         await exit_car.wait_for(timeout=5000)
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_summoned_vehicle(browser, url):
+    context, page, errors = await setup(browser, url, STREET)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        await page.keyboard.press('KeyV')
+        await page.get_by_text('Une voiture est apparue près de toi.', exact=True).wait_for(timeout=5000)
+        await page.get_by_role('button', name='Monter en voiture').wait_for(timeout=5000)
+        await page.keyboard.press('KeyE')
+        await page.get_by_role('button', name='Sortir de la voiture').wait_for(timeout=5000)
+        await page.keyboard.press('KeyV')
+        await page.get_by_text('Descends de la voiture pour en faire apparaître une.', exact=True).wait_for(timeout=5000)
+        await page.keyboard.down('ArrowUp')
+        try:
+            await page.wait_for_function(
+                "() => parseInt(document.querySelector('#game-driving-speed').textContent) >= 5")
+        finally:
+            await page.keyboard.up('ArrowUp')
         assert not errors, errors
     finally:
         await context.close()
@@ -477,9 +494,10 @@ async def run(url):
         browser = await playwright.chromium.launch(**options)
         try:
             await verify_resume(browser, url)
-            await verify_slow_resume_retains_world(browser, url)
+            await verify_optional_texture_does_not_block_resume(browser, url)
             await verify_crossing(browser, url)
             await verify_vehicle(browser, url)
+            await verify_summoned_vehicle(browser, url)
             await verify_curb(browser, url)
             await verify_lazy_door(browser, url)
             await verify_stairs(browser, url)

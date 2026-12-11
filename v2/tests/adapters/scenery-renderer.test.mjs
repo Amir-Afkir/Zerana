@@ -5,6 +5,7 @@ import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { frameTransform } from '../../src/geo/floating-origin.ts';
 import { ReliefHorizon } from '../../demo/render/relief-horizon.mjs';
+import { DetailReveal } from '../../demo/render/detail-reveal.mjs';
 import { DAYLIGHT } from '../../demo/render/district-atmosphere.mjs';
 import { updateGroundPlants } from '../../demo/render/ground-plants.mjs';
 import { StreetGreeneryView } from '../../demo/render/street-greenery.mjs';
@@ -136,6 +137,47 @@ test('distant scenery hands each layer to its ready, visible cell independently'
   assert.equal(horizon.scenerySnapshot().bytes,0);
 });
 
+test('only building and vegetation masks follow an in-flight detail reveal',()=>{
+  const horizon = new ReliefHorizon(new Scene());
+  const id = detailCell(0,0), name = `${id.level}/${id.x}/${id.y}`;
+  const progress = new Map([[name,.5]]);
+  const coverage = {cover:[id],roads:[id],buildings:[id],vegetation:[id]};
+  horizon.sync(anchor,[id],[],coverage,progress);
+  horizon.installScenery([{id:tile,revision:'reveal',anchor,layers:['cover','road','buildings','trees'].map(triangle)}],anchor);
+  const layers = horizon.scenery.values().next().value.layers;
+  assert.deepEqual(layers.map(layer=>layer.coverage.value.image.data[0]),[255,255,128,128]);
+  progress.set(name,.75);
+  horizon.syncSceneryReveal(progress);
+  assert.deepEqual(layers.map(layer=>layer.coverage.value.image.data[0]),[255,255,191,191]);
+  progress.clear();
+  horizon.syncSceneryReveal(progress);
+  assert.deepEqual(layers.map(layer=>layer.coverage.value.image.data[0]),[255,255,255,255]);
+  horizon.clear();
+});
+
+test('distant cells dissolve once while a cell close to the player is revealed immediately',()=>{
+  const reveal = new DetailReveal(), id = detailCell(0,0);
+  const key = `${id.level}/${id.x}/${id.y}`;
+  const root = new Group();
+  root.matrix.makeTranslation(80,0,0);
+  const cell = {root,packet:{id,bounds:{min:[-10,0,-10],max:[10,0,10]}}};
+  const detail = {key:'web-mercator/'+key,stage:'ready'};
+  const records = new Map([[detail.key,detail]]);
+  reveal.update([cell],records,[0,0,0],1000);
+  assert.equal(reveal.progress.get(key),0);
+  reveal.update([cell],records,[0,0,0],1240);
+  assert.ok(reveal.progress.get(key)>0&&reveal.progress.get(key)<1);
+  assert.equal(reveal.uniforms.detailRevealTiles.value[0].x,80);
+  reveal.update([cell],records,[64,0,0],1250);
+  assert.equal(reveal.progress.size,0);
+  assert.equal(reveal.uniforms.detailRevealCount.value,0);
+  root.visible = false;
+  reveal.update([cell],records,[0,0,0],1260);
+  root.visible = true;
+  reveal.update([cell],records,[0,0,0],1270);
+  assert.equal(reveal.progress.size,0);
+});
+
 test('scenery refresh deduplicates sectors and preserves the last valid revision on a rejected update', () => {
   const scene = new Scene(), horizon = new ReliefHorizon(scene);
   const packet = {id:tile,revision:'first',anchor,layers:[triangle('road'),triangle('cover')]};
@@ -151,6 +193,32 @@ test('scenery refresh deduplicates sectors and preserves the last valid revision
   assert.equal(disposed,2);
   assert.equal(horizon.scenery.values().next().value.revision,'next');
   horizon.clear();
+  assert.equal(scene.children.length,0);
+});
+
+test('a scenery revision keeps the old sector visible until its shaders are ready', async () => {
+  const scene=new Scene(),horizon=new ReliefHorizon(scene);
+  const first={id:tile,revision:'first',anchor,layers:[triangle('cover')]};
+  horizon.installScenery([first],anchor);
+  let release;
+  const compiling=new Promise(resolve=>{release=resolve;});
+  const replacement=horizon.installScenery([{...first,revision:'next'}],anchor,[0,0,0],undefined,()=>compiling);
+  assert.equal(horizon.scenery.values().next().value.revision,'first');
+  release();
+  await replacement;
+  assert.equal(horizon.scenery.values().next().value.revision,'next');
+
+  let staged;
+  const cancelled=horizon.installScenery([{...first,revision:'cancelled'}],anchor,[0,0,0],undefined,
+    group=>{staged=group;return new Promise(resolve=>{release=resolve;});});
+  await Promise.resolve();
+  let disposed=0;
+  staged.children[0].geometry.addEventListener('dispose',()=>disposed++);
+  horizon.clear();
+  release();
+  await cancelled;
+  assert.equal(disposed,1);
+  assert.equal(horizon.scenery.size,0);
   assert.equal(scene.children.length,0);
 });
 

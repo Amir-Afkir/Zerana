@@ -9,12 +9,14 @@ import { frameTransform, transformDirection, transformPoint } from '../../src/ge
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { streamCellKey } from '../../src/streaming/selection.ts';
 import { vehicleBatch } from '../render/vehicle-models.mjs';
-import { driveStep } from '../../src/runtime/vehicle-motion.ts';
+import { driveStep, forecastDriveSpeed, placeVehicle } from '../../src/runtime/vehicle-motion.ts';
+import { insideBuilding } from '../buildings/portal-plan.mjs';
 
 const scheme = new MercatorCellScheme();
 const hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 const vertical = [0, 1, 0];
 const lerp = (a, b, t) => add(a, scale(sub(b, a), t));
+const summonOffsets = [[2.15,1.4],[-2.15,1.4],[2.65,.25],[-2.65,.25],[0,3.55],[2.3,-1.45],[-2.3,-1.45]];
 
 function inFrame(pose, transform) {
   return { ...pose, position: transformPoint(pose.position, transform),
@@ -37,6 +39,7 @@ export class DrivingSession {
     }
     this.taken.clear();
     this.parked.clear();
+    this.summoned=null;
     this.active = null;
     this.candidate = null;
     this.nextPrompt = 0;
@@ -64,30 +67,105 @@ export class DrivingSession {
     return `${detail.key}:${vehicle.seed}`;
   }
 
-  assess() {
+  approach(car, point, limit) {
     const { player, physics } = this.player;
+    const { width, length: size } = VEHICLE_BODY[car.pose.body];
+    const relative = sub(point, car.pose.position);
+    const gap = Math.max(0, Math.abs(dot(relative, car.pose.right)) - width / 2);
+    const endGap = Math.max(0, Math.abs(dot(relative, car.pose.forward)) - size / 2);
+    const score = Math.hypot(gap, endGap, dot(relative, car.pose.up) * 1.8);
+    if (score >= limit) return null;
+    const side = Math.sign(dot(relative, car.pose.right)) || 1;
+    const along = Math.max(-size / 2 - .45, Math.min(size / 2 + .45, dot(relative, car.pose.forward)));
+    const to = vehiclePoint(car.pose, [side * (width / 2 + .36), 0, along]);
+    const delta = frameTransform(car.anchor, player.frame);
+    const foot = ecefToThreeLocal(player.state.ecefPosition, player.frame);
+    const access = transformPoint(to, delta);
+    const up = transformDirection(vertical, delta);
+    const travel = sub(access, foot);
+    const move = physics.move({ foot: add(foot, scale(up, .04)), up, radius: PLAYER.radiusMeters,
+      height: PLAYER.heightMeters }, sub(travel, scale(up, dot(travel, up))));
+    return move.limited || length(sub(sub(move.position, foot), travel)) > .65 ? null : {car,side,score};
+  }
+
+  park(car) {
+    let parked=this.parked.get(car.key);
+    if(!parked)this.parked.set(car.key,parked=new Set());
+    parked.add(car);
+  }
+
+  unpark(car) {
+    const parked=this.parked.get(car.key);
+    parked?.delete(car);
+    if(!parked?.size)this.parked.delete(car.key);
+  }
+
+  summon() {
+    if(this.active)return {message:'Descends de la voiture pour en faire apparaître une.'};
+    const {player,physics,view}=this.player;
+    if(!player?.state.grounded||!physics)return {message:'Attends d’avoir les pieds au sol.'};
+    const {frame,state}=player;
+    const gravity=frameTransform(createGeoAnchor(ecefToGeodetic(state.ecefPosition)),frame);
+    const up=transformDirection(vertical,gravity);
+    const forward=transformDirection([Math.sin(state.headingRad),0,-Math.cos(state.headingRad)],gravity);
+    const right=cross(up,forward);
+    const foot=ecefToThreeLocal(state.ecefPosition,frame);
+    for(const [side,ahead] of summonOffsets){
+      const position=add(foot,add(scale(right,side),scale(forward,ahead)));
+      const destination=threeLocalToEcef(position,frame);
+      const key=streamCellKey(scheme.getCellAt(ecefToGeodetic(destination),this.district.stream.config.level));
+      const detail=this.district.records.get(key);
+      if(detail?.stage!=='ready'||!detail.road.cell.root.visible)continue;
+      const pose=placeVehicle(physics,{body:'estate',seed:42,position,up,forward,right});
+      if(!pose)continue;
+      const car={id:'summoned-vehicle',key,anchor:frame,pose};
+      const local=frameTransform(frame,detail.road.bundle.packet.anchor);
+      const [x,y,z]=transformPoint(pose.position,local);
+      if(detail.road.buildings?.buildings.some(b=>y>=b.baseY-.8&&y<b.baseY+b.height&&insideBuilding(x,z,b))||
+        !this.approach(car,foot,2.2))continue;
+      const previous=this.summoned;
+      if(previous){
+        this.unpark(previous);
+        previous.mesh.removeFromParent();
+        previous.mesh.dispose();
+        const oldDetail=this.district.records.get(previous.key);
+        if(oldDetail?.stage==='ready'&&oldDetail!==detail)this.district.refreshVehicles(oldDetail);
+      }
+      const greenery=this.district.greenery;
+      const appearance=greenery.vehicleAppearance(pose.body);
+      car.mesh=vehicleBatch(appearance.geometry,appearance.material,[{...pose,position:[0,0,0],
+        right:[1,0,0],up:vertical,forward:[0,0,1]}]);
+      greenery.applyModel(car.mesh,appearance);
+      car.mesh.name='summoned-'+pose.body;
+      car.mesh.matrixAutoUpdate=false;
+      view.scene.add(car.mesh);
+      this.summoned=car;
+      if(!greenery.vehicleModels)greenery.loadVehicles().then(models=>{
+        const model=models?.get(pose.body);
+        if(!model||this.summoned!==car)return;
+        greenery.applyModel(car.mesh,model.near);
+        view.renderer.shadowMap.needsUpdate=true;
+      });
+      this.taken.set(car.id,car);
+      this.park(car);
+      this.district.refreshVehicles(detail);
+      this.candidate=this.assess();
+      view.renderer.shadowMap.needsUpdate=true;
+      this.draw(1);
+      return {action:'summoned',message:'Une voiture est apparue près de toi.'};
+    }
+    return {message:'Il faut un peu plus de place pour faire apparaître une voiture.'};
+  }
+
+  assess() {
+    const { player } = this.player;
     if (!player?.state.grounded || this.active) return null;
     let best = null, nearest = 2.2;
     const consider = (car, point) => {
-      const { width, length: size } = VEHICLE_BODY[car.pose.body];
-      const relative = sub(point, car.pose.position);
-      const gap = Math.max(0, Math.abs(dot(relative, car.pose.right)) - width / 2);
-      const endGap = Math.max(0, Math.abs(dot(relative, car.pose.forward)) - size / 2);
-      const score = Math.hypot(gap, endGap, dot(relative, car.pose.up) * 1.8);
-      if (score >= nearest) return;
-      const side = Math.sign(dot(relative, car.pose.right)) || 1;
-      const along = Math.max(-size / 2 - .45, Math.min(size / 2 + .45, dot(relative, car.pose.forward)));
-      const to = vehiclePoint(car.pose, [side * (width / 2 + .36), 0, along]);
-      const delta = frameTransform(car.anchor, player.frame);
-      const foot = ecefToThreeLocal(player.state.ecefPosition, player.frame);
-      const access = transformPoint(to, delta);
-      const up = transformDirection(vertical, delta);
-      const travel = sub(access, foot);
-      const move = physics.move({ foot: add(foot, scale(up, .04)), up, radius: PLAYER.radiusMeters,
-        height: PLAYER.heightMeters }, sub(travel, scale(up, dot(travel, up))));
-      if (move.limited || length(sub(sub(move.position, foot), travel)) > .65) return;
-      nearest = score;
-      best = { car, side };
+      const candidate=this.approach(car,point,nearest);
+      if(!candidate)return;
+      nearest=candidate.score;
+      best=candidate;
     };
     for (const detail of this.district.records.values()) {
       if (detail.stage !== 'ready' || !detail.road.cell.root.visible) continue;
@@ -121,11 +199,7 @@ export class DrivingSession {
       view.scene.add(car.mesh);
       this.taken.set(car.id, car);
       delete car.near;
-    } else {
-      const parked = this.parked.get(car.key);
-      parked.delete(car);
-      if (!parked.size) this.parked.delete(car.key);
-    }
+    } else this.unpark(car);
     this.active = { car, side, speed: 0, previous: car.pose, checkpoint: player.state, yaw: 0, pitch: .37 };
     const detail = this.district.records.get(car.key);
     if (detail?.stage === 'ready') this.district.refreshVehicles(detail);
@@ -168,9 +242,7 @@ export class DrivingSession {
           Math.abs(dot(sub(next, car.pose.position), car.pose.forward)) > size / 2) continue;
       walking.look(player.state.headingRad, -.15, true);
       car.key = key;
-      let parked = this.parked.get(key);
-      if (!parked) this.parked.set(key, parked = new Set());
-      parked.add(car);
+      this.park(car);
       this.active = null;
       this.player.touchBrake = false;
       this.player.view.renderer.shadowMap.needsUpdate = true;
@@ -212,7 +284,14 @@ export class DrivingSession {
     }
     active.speed = next.speed;
     active.blocked = next.blocked;
+    active.input = input;
     this.updatePlayer(dt);
+  }
+
+  forecastSpeed(seconds) {
+    const active=this.active;
+    if(!active)return null;
+    return active.input?forecastDriveSpeed(active.speed,active.input,seconds):active.speed;
   }
 
   draw(alpha) {

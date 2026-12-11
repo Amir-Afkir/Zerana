@@ -10,11 +10,60 @@ const approach = (value:number, target:number, amount:number) =>
 interface DriveInput { readonly forward:number; readonly right:number; readonly jump:boolean; }
 interface DriveMotion { readonly pose:ParkedVehicle; readonly speed:number; readonly blocked:'obstacle'|'streaming'|null; }
 
+function longitudinalMotion(speed:number, input:DriveInput) {
+  const throttle=input.forward;
+  const braking=input.jump || (throttle && Math.sign(throttle)!==Math.sign(speed) && Math.abs(speed)>.05);
+  return {target:braking?0:throttle*(throttle<0?5:18), acceleration:braking?10:throttle?4:2};
+}
+
+/** Use the average speed over the forecast, including the acceleration ramp. */
+export function forecastDriveSpeed(speed:number, input:DriveInput, seconds:number):number {
+  const {target,acceleration}=longitudinalMotion(speed,input);
+  // Briefly lifting the throttle or braking should keep the next band warm.
+  if(Math.abs(target)<=Math.abs(speed)||target*speed<0)return speed;
+  const ramp=Math.min(seconds,Math.abs(target-speed)/acceleration);
+  const reached=approach(speed,target,acceleration*ramp);
+  return ((speed+reached)*.5*ramp+reached*(seconds-ramp))/seconds;
+}
+
+function groundVehicle(physics:PhysicsWorld, pose:ParkedVehicle, center:Vec3, heading:Vec3, gravityUp:Vec3):ParkedVehicle|undefined {
+  const {width,wheelbase}=VEHICLE_BODY[pose.body];
+  const right=cross(gravityUp,heading),down=scale(gravityUp,-1);
+  const wheels=[-1,1].flatMap(axle=>[-1,1].map(side=>{
+    const point=add(center,add(scale(heading,axle*wheelbase/2),scale(right,side*width*.39)));
+    const from=add(point,scale(gravityUp,.85));
+    const hit=physics.raycast(from,down,1.7);
+    return hit&&dot(hit.normal,gravityUp)>=.78?add(from,scale(down,hit.distance)):null;
+  }));
+  const [rearLeft,rearRight,frontLeft,frontRight]=wheels;
+  if(!rearLeft||!rearRight||!frontLeft||!frontRight)return undefined;
+  const rear=scale(add(rearLeft,rearRight),.5),front=scale(add(frontLeft,frontRight),.5);
+  const forward=unit(sub(front,rear));
+  const across=add(sub(rearRight,rearLeft),sub(frontRight,frontLeft));
+  const up=unit(cross(forward,across));
+  return {...pose,position:scale(add(front,rear),.5),forward,up,right:cross(up,forward)};
+}
+
+export function placeVehicle(physics:PhysicsWorld, candidate:ParkedVehicle):ParkedVehicle|undefined {
+  const gravityUp=candidate.up;
+  const pose=groundVehicle(physics,candidate,candidate.position,candidate.forward,gravityUp);
+  if(!pose||dot(pose.up,gravityUp)<.91)return undefined;
+  const {width,length:bodyLength,roof}=VEHICLE_BODY[pose.body];
+  const radius=width*.46, overhang=bodyLength*.5-radius;
+  const across=scale(pose.right,.32);
+  for(const z of [-overhang,0,overhang]){
+    const foot=vehiclePoint(pose,[0,.25,z]);
+    if(!physics.hasSupport(foot,gravityUp,radius))return undefined;
+    const start=sub(foot,scale(across,.5)),end=add(start,across);
+    const move=physics.move({foot:start,up:gravityUp,radius,height:Math.max(radius*2,roof-.15)},across);
+    if(move.limited||length(sub(move.position,end))>.045)return undefined;
+  }
+  return pose;
+}
+
 export function driveStep(physics:PhysicsWorld, pose:ParkedVehicle, gravityUp:Vec3, speed:number, input:DriveInput, dt:number):DriveMotion {
-  const throttle = input.forward;
-  const target = throttle * (throttle < 0 ? 5 : 18);
-  const braking = input.jump || (throttle && Math.sign(throttle) !== Math.sign(speed) && Math.abs(speed) > .05);
-  speed = approach(speed, braking ? 0 : target, (braking ? 10 : throttle ? 4 : 2) * dt);
+  const {target,acceleration}=longitudinalMotion(speed,input);
+  speed=approach(speed,target,acceleration*dt);
   if (!speed) return { pose, speed, blocked: null };
 
   const { width, length: bodyLength, roof, wheelbase } = VEHICLE_BODY[pose.body];
@@ -23,26 +72,12 @@ export function driveStep(physics:PhysicsWorld, pose:ParkedVehicle, gravityUp:Ve
   const side = cross(gravityUp, horizontal);
   const heading = add(scale(horizontal, Math.cos(turn)), scale(side, -Math.sin(turn)));
   const center = add(pose.position, scale(unit(add(horizontal, heading)), speed * dt));
-  const right = cross(gravityUp, heading);
-  const down = scale(gravityUp, -1);
-  const wheels = [-1, 1].flatMap(axle => [-1, 1].map(sideSign => {
-    const point = add(center, add(scale(heading, axle * wheelbase / 2), scale(right, sideSign * width * .39)));
-    const from = add(point, scale(gravityUp, .85));
-    const hit = physics.raycast(from, down, 1.7);
-    return hit && dot(hit.normal, gravityUp) >= .78 ? add(from, scale(down, hit.distance)) : null;
-  }));
-  const [rearLeft,rearRight,frontLeft,frontRight] = wheels;
-  if (!rearLeft || !rearRight || !frontLeft || !frontRight) {
+  const next=groundVehicle(physics,pose,center,heading,gravityUp);
+  if (!next) {
     const supported = physics.hasSupport(center, gravityUp, width / 2);
     return { pose, speed: 0, blocked: supported ? 'obstacle' : 'streaming' };
   }
-  const rear = scale(add(rearLeft, rearRight), .5);
-  const front = scale(add(frontLeft, frontRight), .5);
-  const forward = unit(sub(front, rear));
-  const across = add(sub(rearRight, rearLeft), sub(frontRight, frontLeft));
-  const up = unit(cross(forward, across));
-  if (dot(up, gravityUp) < .82) return { pose, speed: 0, blocked: 'obstacle' };
-  const next = { ...pose, position: scale(add(front, rear), .5), forward, up, right: cross(up, forward) };
+  if (dot(next.up, gravityUp) < .82) return { pose, speed: 0, blocked: 'obstacle' };
 
   // Sweep the front, cabin and rear, including the lateral motion during a turn.
   const radius = width * .48;

@@ -9,6 +9,7 @@ import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts
 import { meters } from '../../src/geo/units.ts';
 import { clipEnvironmentCell, environmentAt } from '../../src/generation/environment/kernel.ts';
 import { buildLandCover, LAND_COVER_SIZE, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
+import { royaleAvignonStreet } from '../regional/sites/orleans/royale-avignon-street.mjs';
 import { mappedPedestrianPlazas } from '../../src/generation/environment/street-frontages.ts';
 import { catalogParcels, surveyedStoneBankCover } from '../regional/assembly.mjs';
 import { buildBuildingPacket, buildingGradeSampler, buildingVisualStyle, pedestrianAreaQuery, pedestrianFrontageScore,
@@ -18,6 +19,8 @@ import { pitchedRoofFrame } from '../../src/generation/buildings/roof.ts';
 import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
 import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 import { buildingRoofFaces, lowerStoreyRoof } from '../buildings/roof-planes.mjs';
+import { semoyShopRoof } from '../regional/sites/semoy/shop-roof.mjs';
+import { semoyShopPart, semoyShopVolume } from '../regional/sites/semoy/shop-survey.mjs';
 import { sceneryWindowGrid } from '../buildings/scenery-grid.mjs';
 import { planHouseFacades } from '../buildings/house-facades.mjs';
 import { canPlanBalconies } from '../../src/generation/buildings/balcony-frontage.ts';
@@ -31,6 +34,7 @@ import { DEFAULT_ROAD_WIDTHS, QUAY_WATERLINE_OFFSET, ROAD_MATERIAL_MODE, resolve
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { ROAD_SIDEWALK_WIDTH_METERS } from '../../src/generation/roads/street-layout.ts';
 import { buildRetainingWallGeometry } from '../../src/generation/bridges/retaining-wall-mesh.ts';
+import { masonryVaultStrips } from '../../src/generation/bridges/profiles.ts';
 import { loireQuaysInCell } from './loire-elevation.mjs';
 import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
 import { syntheticElevation } from '../../src/generation/terrain/synthetic-elevation.ts';
@@ -294,25 +298,41 @@ function roadLayer(frame, tile, bridgeProfiles, cover, quays) {
     }
     return {...layer,quay};
   };
-  for (const {stations,widthMeters,thicknessMeters} of bridgeProfiles) for (let i = 1; i < stations.length; i++) {
-    const endpoints = [stations[i-1],stations[i]].map(s => frame.toUV(s.u,s.v));
-    const strip = ribbon(...endpoints,widthMeters,frame.metric);
-    if (!strip) continue;
+  const bridgeStrip=(from,to,width,upper,lowerFrom,lowerTo,masonry=false)=>{
+    const endpoints = [from,to].map(s => frame.toUV(s.u,s.v));
+    const strip = ribbon(...endpoints,width,frame.metric);
+    if (!strip) return;
     const [west,north,east,south] = footprintBounds(strip);
-    if (west > 1 || east < 0 || north > 1 || south < 0) continue;
+    if (west > 1 || east < 0 || north > 1 || south < 0) return;
     const deck = boxClip(strip,0,0,1,1);
     const [a,b] = endpoints, dx=b[0]-a[0], dz=b[1]-a[1];
-    const atDeck = (p, lift) => {
-      const t=clamp(((p[0]-a[0])*dx+(p[1]-a[1])*dz)/(dx*dx+dz*dz),0,1);
-      return frame.atHeight(p,stations[i-1].heightMeters*(1-t)+stations[i].heightMeters*t+lift);
-    };
-    const points = deck.map(uv => atDeck(uv,.1));
-    road.face(points,deck,[.11,.12,.13],true);
+    const along=p=>clamp(((p[0]-a[0])*dx+(p[1]-a[1])*dz)/(dx*dx+dz*dz),0,1);
+    const atDeck=(p,lift,t)=>frame.atHeight(p,from.heightMeters*(1-t)+to.heightMeters*t+lift);
+    const points=deck.map(uv=>atDeck(uv,upper,along(uv)));
+    if(!masonry)road.face(points,deck,[.11,.12,.13],true);
+    const low=(p,t)=>atDeck(p,lowerFrom*(1-t)+lowerTo*t,t);
     for (let j = 0; j < deck.length; j++) {
       const k = (j+1) % deck.length, u = deck[j], v = deck[k];
       // The vertical faces belong to the deck sides, not to sector boundaries.
       if (u.some((coord,axis) => (coord === 0 || coord === 1) && coord === v[axis])) continue;
-      road.face([points[j],points[k],atDeck(v,-thicknessMeters),atDeck(u,-thicknessMeters)], [u,v,v,u],[.33,.30,.25]);
+      const first=along(u),last=along(v);
+      if(masonry&&Math.abs(first-last)<1e-6)continue;
+      road.face([points[j],points[k],low(v,last),low(u,first)], [u,v,v,u],[.33,.30,.25]);
+    }
+  };
+  for(const bridge of bridgeProfiles){
+    const {stations,widthMeters,thicknessMeters,masonryVault}=bridge;
+    for(let i=1;i<stations.length;i++)bridgeStrip(stations[i-1],stations[i],widthMeters,.1,-thicknessMeters,-thicknessMeters);
+    if(!masonryVault)continue;
+    const at=distance=>{
+      const right=stations.findIndex(s=>s.distanceMeters>=distance);
+      if(right<=0)return stations[right===0?0:stations.length-1];
+      const a=stations[right-1],b=stations[right],t=(distance-a.distanceMeters)/(b.distanceMeters-a.distanceMeters);
+      const [u,v,heightMeters]=interpolate([a.u,a.v,a.heightMeters],[b.u,b.v,b.heightMeters],t);
+      return {u,v,heightMeters};
+    };
+    for(const {from,to,fromDepth,toDepth} of masonryVaultStrips(bridge,stations.at(-1).distanceMeters)){
+      bridgeStrip(at(from),at(to),widthMeters,-thicknessMeters,-fromDepth,-toDepth,true);
     }
   }
   const usable = tile.features.map(({ attributes, lines }) => ({ attributes, lines, style: resolveRoadSurfaceStyle(attributes) }))
@@ -384,7 +404,8 @@ function waterLayer(frame, profile, cover) {
 
 function roofFaces(builder, frame, rings, ground, top, style, owner, roofReserve=0) {
   const roofColor = colorsOf(style.roofColor);
-  const profiles=buildingRoofFaces({...style,outer:ground[0],holes:ground.slice(1)},top);
+  const volume={...style,outer:ground[0],holes:ground.slice(1)};
+  const profiles=semoyShopRoof(volume,top,frame.anchor)??buildingRoofFaces(volume,top);
   if(profiles&&builder.room(roofReserve+profiles.reduce((sum,survey)=>sum+
     [...survey.surface,...survey.walls,...survey.clerestories,...survey.towerOpenings]
       .reduce((vertices,face)=>vertices+face.length,0),0))){
@@ -509,6 +530,9 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
   const buildings = layerBuilder('buildings',withFacades), seen = new Set(), deferredRoofs=[];
   const balconyCandidates=[],houseOpenings=[];
   const gradeFor=buildingGradeSampler(frame.gradeAt);
+  const shopReference=footprints.find(footprint=>semoyShopPart(footprint.id)?.datum);
+  const shopGrade=shopReference?.outer.map(p=>frame.sample(frame.toUV(...p))?.[1]);
+  const shopDatum=shopGrade?.every(Number.isFinite)?Math.max(...shopGrade):undefined;
   let elevatedBuildings=0, roofReserve=0;
   const ordered = [...footprints].sort((a,b) => (b.heightMeters??0) - (a.heightMeters??0) || a.id.localeCompare(b.id));
   for (const footprint of ordered) {
@@ -534,7 +558,9 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     const baseY=grade+(lift??0);
     const soffit=lift===undefined?null:triangulate(rings).indices;
     if (soffit&&!buildings.room(pointCount*9+soffit.length+roofReserve)) continue;
-    const style = buildingVisualStyle(footprint,frame.geographic(owner),ground,high,low,Math.min(width,depth),reference);
+    let style=buildingVisualStyle(footprint,frame.geographic(owner),ground,high,low,Math.min(width,depth),reference);
+    if(semoyShopPart(footprint.id))style=semoyShopVolume({...style,id:footprint.id,baseY,outer:ground[0],
+      holes:ground.slice(1),minHeightMeters:lift},frame.anchor,shopDatum);
     const top = baseY + style.height, wallColor = colorsOf(style.wallColor);
     const volume=lift===undefined?style:{...style,minHeightMeters:lift};
     const levels = facadeLevels(volume,style.height,style.groundFloorUse);
@@ -700,7 +726,8 @@ export function buildSceneryPreview({ tiles = [], relief = [], source, revision,
     const environment = tile.environment && clipEnvironmentCell([tile.environment],id);
     const footprints = tile.buildings??[];
     const survey=landscape?.intersects(id)?landscape:null;
-    const cover = urbanGround(frame,environment ? buildLandCover(environment,id,surveyedStoneBankCover(id),
+    const coverAreas = [...surveyedStoneBankCover(id),...(royaleAvignonStreet(id)?.coverAreas??[])];
+    const cover = urbanGround(frame,environment ? buildLandCover(environment,id,coverAreas,
       [],profile?.footprints,undefined,survey?.surfaces,tile.streetGround) : null,footprints.filter(b=>b.minHeightMeters===undefined));
     const ground = cover&&groundCover(frame,cover);
     const streets=footprints.length ? frontageSegments(frame,tile) : null;

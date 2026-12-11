@@ -7,15 +7,23 @@ import { BUILDING_LIMITS, BUILDING_USE_COLORS, buildingFoundationBottom, buildin
 import { pitchedRoofFrame, roofDownhill } from '../../src/generation/buildings/roof.ts';
 import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
 import { buildingRoofFaces, lowerStoreyRoof } from '../buildings/roof-planes.mjs';
+import { semoyShopRoof } from '../regional/sites/semoy/shop-roof.mjs';
+import { semoyShopFrame, semoyShopPart, semoyStorefrontCategory } from '../regional/sites/semoy/shop-survey.mjs';
 import { doorKey, facadeDoorBand, facadeLevels, facadeWindowBand, insideBuilding, planInterior, portalDimensions, validDoorKey } from '../buildings/portal-plan.mjs';
 import { shelterPlacement } from '../buildings/shelter-layout.mjs';
 import { entranceGround, entryCharacter, planEntryApproach, planEntryCover } from '../buildings/entry-approach.mjs';
 import { districtGarden } from './district-frontage.mjs';
 import { districtApproach } from './district-paving.mjs';
 import { facadeWeathering, RUNOFF_DRAIN, RUNOFF_DROP_SCALE, RUNOFF_RANGE } from './facade-weathering.mjs';
-import { HOUSE_GLASS, HOUSE_WINDOW_SLOT, houseWindowFunctions, houseWindowSurface, houseWindowShadow } from './facade-glazing.mjs';
+import { HOUSE_GLASS, HOUSE_WINDOW_SLOT, houseWindowFunctions, houseWindowLight, houseWindowNight,
+  houseWindowSurface, houseWindowShadow } from './facade-glazing.mjs';
 import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, PLAIN_WINDOW_SLOT, windowCondition, windowConditionPhase, windowConditionFunctions } from './window-condition.mjs';
 import { STOREFRONT_ASPECT, STOREFRONT_SLOT, drawStorefrontMask, storefrontSignFunctions, storefrontSlot, storefrontTexture } from './storefront-signs.mjs';
+import { shopArchitecture, shopRoomFunctions } from './shop-architecture.mjs';
+import { storefrontInsert, storefrontKit, streetFacadeKit, SURVEY_WINDOW_PROFILE } from './modular-facade-kit.mjs';
+import { orleansTimberFront } from '../regional/orleans-timber-fronts.mjs';
+import { orleansShopCorner } from '../regional/sites/orleans/shop-corner.mjs';
+import { jeanneDArcFrontage } from '../regional/sites/orleans/jeanne-d-arc.mjs';
 import { windowRevealFunctions } from './window-reveal.mjs';
 import { planHouseFacades } from '../buildings/house-facades.mjs';
 import { canPlanBalconies } from '../../src/generation/buildings/balcony-frontage.ts';
@@ -25,6 +33,7 @@ import { APARTMENT_FACADE, CONTEMPORARY_FACADE, WINDOW_RHYTHMS, apartmentComposi
 import { bounds, rayTriangle } from '../../src/physics/geometry.ts';
 
 const MAX_DETAILED_BAYS = 120;
+const MAX_ADDED_STREET_DISPLAY_BAYS = 48;
 const MAX_RECESSED_BAYS = 240;
 const RECESSED_FACADE_HEIGHT = 20;
 const MAX_BALCONY_DETAIL_BUILDINGS = 12;
@@ -40,7 +49,8 @@ const WINDOW_PARITY_GRID_STRIDE = 16;
 const ATLAS_SLOT = { window: 1, door: 2, surround: 3, cornice: 4 };
 const FINISH = { smooth: 0, plaster: 1, stone: 2, tile: 3, gravel: 4, glass: 5, brick: 6,
   wood: 7, metal: 8, slate: 9, concrete: 10, shutter: 11, curtainedGlass: 12, aluminium: 13, floorboards: 14,
-  paintedBoards: 15, paintedRails: 16, cutStone: HOUSE_GLASS+1 };
+  paintedBoards: 15, paintedRails: 16, cutStone: HOUSE_GLASS+1,
+  shopTimber: 19, shopTimberGlass: 20, shopMetalGlass: 21, stoneTrim: 22, limeRender: 23, awning: 24 };
 const REGIONAL_SHOP_ACCENTS={
   maghreb:[0x367675,0x426b94,0x805a39,0x994e39],
   japanese:[0x334862,0x594137,0x823e38,0x5e6552],
@@ -170,6 +180,7 @@ function meshData() {
             + (grid.urban ? URBAN_WINDOW_GRID_OFFSET : 0) + (grid.damage ? DAMAGE_GRID_FLAG : 0)) * 256) : 0);
       }
       if(grid)windowBands.push(grid.bottom,grid.top);
+      else if(moduleUv?.light!==undefined)windowBands.push(Math.round(65535*moduleUv.light),0);
       else if(runoff){
         const {edge,station,sill,reach}=runoff;
         const distance=(x-edge.a[0])*edge.dx+(z-edge.a[2])*edge.dz-station;
@@ -266,13 +277,31 @@ function zincDrainage(data,edge,building,top) {
   data.polygon([gutter(left,top-.136,.165),gutter(left,top-.122,.052),gutter(right,top-.122,.052),gutter(right,top-.136,.165)],shadow,FINISH.metal);
 }
 
-function buildFoundation(data, edge, building, color) {
+function buildFoundation(data, edge, building, color, openings = []) {
   const {baseY} = building;
   const bottomA = buildingFoundationBottom(building, edge.ringIndex, edge.index, edge.a[1], .12);
   const bottomB = buildingFoundationBottom(building, edge.ringIndex, edge.index, edge.b[1], .12);
   const a = wallPoint(edge, 0, bottomA), b = wallPoint(edge, edge.length, bottomB);
   const topA = wallPoint(edge, 0, baseY), topB = wallPoint(edge, edge.length, baseY);
   const runoff=edge.drainage===undefined ? undefined : {edge,station:edge.drainage};
+  if(openings.some(opening=>opening.floor<baseY)){
+    const strip=(left,right,top,minimum=-Infinity)=>{
+      if(right-left<.001)return;
+      const bottom=station=>Math.min(top,Math.max(minimum,bottomA+(bottomB-bottomA)*station/edge.length));
+      data.polygon([wallPoint(edge,left,bottom(left)),wallPoint(edge,left,top),wallPoint(edge,right,top),
+        wallPoint(edge,right,bottom(right))],color,FINISH.stone);
+    };
+    let start=0;
+    for(const {left,right,floor,lintel} of openings){
+      if(floor>=baseY)continue;
+      strip(start,left,baseY);
+      strip(left,right,floor);
+      if(lintel<baseY)strip(left,right,baseY,lintel);
+      start=right;
+    }
+    strip(start,edge.length,baseY);
+    return;
+  }
   // Triangles keep the foundation attached when only one end of this edge is downhill.
   data.polygon([a, topA, topB], color, FINISH.stone,false,undefined,undefined,runoff);
   data.polygon([a, topB, b], color, FINISH.stone,false,undefined,undefined,runoff);
@@ -291,7 +320,19 @@ function openingReveal(data, edge, left, right, low, high, palette, depth) {
 
 function windowSill(data,edge,left,right,low,high,palette){
   const ledgeStart=Math.max(0,left-.05), ledgeEnd=Math.min(edge.length,right+.05);
-  if(palette.masonryTrim&&edge.isEntrance&&left>.12&&right<edge.length-.12){
+  const stone=edge.streetModules?.stone??palette.streetStone;
+  if(stone&&edge.streetRelief&&left>.14&&right<edge.length-.14){
+    const block=(a,b,y,top,depth)=>facadeBlock(data,edge,a,b,y,top,depth,stone,FINISH.stoneTrim);
+    block(left-.095,right+.095,low-.108,low-.047,.115);
+    block(left-.135,right+.135,low-.047,low-.012,.193);
+    const point=(s,y,offset)=>wallPoint(edge,s,y,offset);
+    data.polygon([point(left-.135,low-.012,.193),point(left-.135,low,.011),
+      point(right+.135,low,.011),point(right+.135,low-.012,.193)],stone,FINISH.stoneTrim);
+    block(left-.092,left,low,high,.054);
+    block(right,right+.092,low,high,.054);
+    block(left-.107,right+.107,high,high+.113,.092);
+    block(left-.129,right+.129,high+.113,high+.148,.133);
+  }else if(palette.masonryTrim&&edge.isEntrance&&left>.12&&right<edge.length-.12){
     facadeBlock(data,edge,left-.085,right+.085,low-.090,low-.016,.137,palette.masonryTrim,FINISH.stone);
     for(const [a,b] of [[left-.062,left],[right,right+.062]])
       facadeBlock(data,edge,a,b,low,high,.038,palette.masonryTrim,FINISH.stone);
@@ -302,11 +343,22 @@ function windowSill(data,edge,left,right,low,high,palette){
     data.polygon([point(ledgeStart,low-.018,.095),point(ledgeStart,low),
       point(ledgeEnd,low),point(ledgeEnd,low-.018,.095)],palette.trim,FINISH.stone);
   }
-  if(!palette.masonryTrim&&palette.domestic&&edge.isEntrance){
+  if(!edge.streetRelief&&!palette.masonryTrim&&palette.domestic&&edge.isEntrance){
     for(const [a,b] of [[left-.041,left],[right,right+.041]])
       wall(data,edge,a,b,low,high,palette.trim,.019,FINISH.stone);
     wall(data,edge,left-.041,right+.041,high,high+.075,palette.trim,.026,FINISH.stone);
   }
+}
+
+function fittedWindowTrim(data,edge,left,right,low,high,ceiling,color,fullHeight){
+  const {jamb,head,sill,sillDepth}=SURVEY_WINDOW_PROFILE;
+  if(left<jamb||edge.length-right<jamb)return;
+  const block=(a,b,y,top,depth)=>facadeBlock(data,edge,a,b,y,top,depth,color,FINISH.stoneTrim);
+  block(left-jamb,left,low,high,.055);
+  block(right,right+jamb,low,high,.055);
+  const cap=Math.min(ceiling,high+head);
+  if(cap>high+.018)block(left-jamb,right+jamb,high,cap,.10);
+  if(!fullHeight)block(left-jamb,right+jamb,low-sill,low-.012,sillDepth);
 }
 
 function glazingBar(data,edge,left,right,low,high,face,back,color,finish,horizontal){
@@ -344,8 +396,9 @@ function houseWindow(data,edge,left,right,low,high,palette,variant,damage){
   const x0=left+clear,x1=right-clear,y0=low+clear,y1=high-clear;
   const glassTint=palette.glass.clone().multiplyScalar(.89+.22*variant);
   const slot=HOUSE_WINDOW_SLOT+(variant<.26 ? 0 : variant<.54 ? 1 : variant<.86 ? 2 : 3);
+  const light=houseWindowLight(edge.lightSeed??0,edge.index,(left+right)*.5,low-(edge.lightBase??low));
   wall(data,edge,x0-.012,x1+.012,y0-.012,y1+.012,glassTint,-depth,HOUSE_GLASS,
-    {edge,left:x0,low:y0,width:x1-x0,height:y1-y0,slot:slot+damage});
+    {edge,left:x0,low:y0,width:x1-x0,height:y1-y0,slot:slot+damage,light});
   if(x1-x0>.47){
     const centre=x0+(x1-x0)*(traditional || variant<.64 ? .5 : .64);
     const half=traditional ? .023 : .025;
@@ -425,6 +478,234 @@ function shopDisplay(data, edge, left, right, low, high, palette, variant, damag
   data.shopDisplays=(data.shopDisplays??0)+1;
 }
 
+function modularShopDisplay(data,edge,left,right,low,high,palette,variant,damage,bay) {
+  const {detail,family,frame,stone,shutter}=palette.shop;
+  const {depth,panel,fillet}=detail;
+  const {stile,kick,transom,mullion}=storefrontInsert(left,right,low,high,detail,bay);
+  const timber=family==='timber', finish=timber?FINISH.shopTimber:FINISH.aluminium;
+  const x0=left+stile,x1=right-stile,y0=low+kick,y1=high-stile,back=-depth;
+  const bar=(a,b,c,d,horizontal)=>glazingBar(data,edge,a,b,c,d,back+.076,back+.008,frame,finish,horizontal);
+  openingReveal(data,edge,left,right,low,high,palette,depth);
+  bar(left,x0,low,high,false);
+  bar(x1,right,low,high,false);
+  bar(x0,x1,y1,high,true);
+  wall(data,edge,x0,x1,low,y0,panel,back+.031,finish);
+  if(family==='shutter'){
+    wall(data,edge,x0,x1,y0,y1,shutter,back+.012,FINISH.shutter);
+    bar(x0,x1,high-.146,high-.038,true);
+    wall(data,edge,x0,x1,y0+.007,y0+.043,fillet,back+.048,FINISH.metal);
+  }else{
+    const pane=palette.glass.clone().multiplyScalar(.92+.20*variant);
+    const glass=(a,b,c,d,color,surface)=>wall(data,edge,a,b,c,d,color,back+.012,surface,
+      {edge,left:x0,low:c,width:x1-x0,height:d-c,slot:PLAIN_WINDOW_SLOT+damage});
+    if(edge.shopCorner||edge.streetModules){
+      const lowerRail=y0+(transom-y0)*(timber?.36:.28+.12*(bay%2));
+      const veil=!timber&&bay%3!==1;
+      glass(x0,x1,y0,lowerRail,pane.clone().lerp(panel,veil?.46:.26),veil?FINISH.curtainedGlass:FINISH.glass);
+      glass(x0,x1,lowerRail,transom,pane,FINISH.glass);
+      if(timber)bar(x0,x1,lowerRail-.016,lowerRail+.016,true);
+    }else{
+      glass(x0,x1,y0,transom,pane,timber?FINISH.shopTimberGlass:FINISH.shopMetalGlass);
+      data.shopWindows=(data.shopWindows??0)+1;
+    }
+    glass(x0,x1,transom,y1,pane.clone().multiplyScalar(1.40),FINISH.glass);
+    bar(x0,x1,transom-.023,transom+.023,true);
+    if(mullion!==undefined)bar(mullion-.027,mullion+.027,y0,transom,false);
+    wall(data,edge,x0,x1,y0-.026,y0+.004,fillet,back+.081,finish);
+    if(timber&&x1-x0>.58){
+      wall(data,edge,x0+.068,x1-.068,low+.071,y0-.052,frame,back+.048,finish);
+      wall(data,edge,x0+.068,x1-.068,low+.071,low+.091,fillet,back+.050,finish);
+    }
+  }
+  const lip=Math.min(.09,left,edge.length-right);
+  if(lip>.014)facadeBlock(data,edge,left-lip,right+lip,low-.072,low+.011,.095,stone,FINISH.stoneTrim);
+  data.shopDisplays=(data.shopDisplays??0)+1;
+}
+
+function detailedShopDisplay(data,edge,left,right,low,high,palette,variant,damage,bay) {
+  if(palette.shop.detail&&high-low>1.10){
+    modularShopDisplay(data,edge,left,right,low,high,palette,variant,damage,bay);
+    return;
+  }
+  const { family, frame }=palette.shop;
+  const timber=family==='timber', width=right-left, height=high-low;
+  const depth=timber?.207:.174;
+  const rail=Math.min(timber?.087:.047,width*.09);
+  const finish=timber?FINISH.shopTimber:FINISH.aluminium;
+  const shade=frame.clone().multiplyScalar(.69);
+  openingReveal(data,edge,left,right,low,high,palette,depth);
+  wall(data,edge,left,right,low,high,shade,-depth,finish);
+  if(family==='shutter'){
+    const side=Math.min(.058,width*.10);
+    wall(data,edge,left+side,right-side,low+.025,high-.09,palette.shop.shutter??palette.shutter,-depth+.014,FINISH.shutter);
+    wall(data,edge,left,right,high-.124,high,frame,-depth+.052,FINISH.metal);
+    wall(data,edge,left+side,right-side,low+.032,low+.078,frame,-depth+.036,FINISH.metal);
+  }else{
+    const x0=left+rail,x1=right-rail,y0=low+Math.min(timber?.235:.068,height*.22),y1=high-rail;
+    const transom=y1-Math.min(timber?.31:.43,height*.24), paneDepth=-depth+.009;
+    const pane=palette.glass.clone().multiplyScalar(.81+.24*variant);
+    const uv={edge,left:x0,low:y0,width:x1-x0,height:y1-y0,slot:PLAIN_WINDOW_SLOT+damage};
+    if(edge.shopCorner){
+      // These large panes use the standard glass pass. The recessed frames
+      // and the upper transom give them depth without shading a room per pixel.
+      wall(data,edge,x0,x1,y0,transom,pane,paneDepth,FINISH.glass,uv);
+      const upperUv={...uv,low:transom,height:y1-transom};
+      wall(data,edge,x0,x1,transom,y1,pane.clone().multiplyScalar(1.34),paneDepth,FINISH.glass,upperUv);
+    }else{
+      wall(data,edge,x0,x1,y0,y1,pane,paneDepth,timber?FINISH.shopTimberGlass:FINISH.shopMetalGlass,uv);
+      data.shopWindows=(data.shopWindows??0)+1;
+    }
+    const bar=(a,b,c,d,horizontal)=>glazingBar(data,edge,a,b,c,d,-depth+.069,paneDepth,frame,finish,horizontal);
+    bar(left,x0,low,high,false);
+    bar(x1,right,low,high,false);
+    bar(x0,x1,y1,high,true);
+    bar(x0,x1,transom-rail*.37,transom+rail*.37,true);
+    if(width>1.17){
+      const centre=(x0+x1)*.5;
+      bar(centre-rail*.42,centre+rail*.42,y0,transom+rail*.37,false);
+    }
+    if(timber){
+      bar(x0,x1,low,low+.049,true);
+      bar(x0,x1,y0-.044,y0,true);
+      const centre=(x0+x1)*.5;
+      bar(centre-.027,centre+.027,low+.045,y0-.04,false);
+      wall(data,edge,x0+.044,x1-.044,low+.061,y0-.053,frame,-depth+.040,finish);
+    }
+  }
+  const overhang=Math.min(.075,left,edge.length-right);
+  if(overhang>.014)facadeBlock(data,edge,left-overhang,right+overhang,low-.072,low+.012,.071,palette.shop.stone,FINISH.stoneTrim);
+  data.shopDisplays=(data.shopDisplays??0)+1;
+}
+
+function shopSurround(data,edge,start,end,left,right,bottom,top,signTop,palette,lettering,portal,awning) {
+  const {family,frame,fascia,stone,cloth}=palette.shop;
+  const timber=family==='timber', rail=timber?FINISH.shopTimber:FINISH.aluminium;
+  const pilaster=Math.min(timber?.175:.073,left-start-.021,end-right-.021);
+  const y=top+.021, outset=timber?.115:.076;
+  if(pilaster>.035){
+    for(const [a,b] of [[left-pilaster,left],[right,right+pilaster]]){
+      facadeBlock(data,edge,a,b,bottom,top,outset,frame,rail);
+      if(timber)facadeBlock(data,edge,a-.008,b+.008,top-.119,top,outset+.023,fascia,rail);
+      if(palette.shop.detail&&b-a>.052){
+        const margin=(b-a)*.22;
+        wall(data,edge,a+margin,b-margin,bottom+.17,top-.15,palette.shop.detail.panel,outset+.002,rail);
+        facadeBlock(data,edge,a,b,bottom,bottom+.135,outset+.022,stone,FINISH.stoneTrim);
+      }
+    }
+  }
+  const x0=Math.max(start+.014,left-Math.max(.045,pilaster)),x1=Math.min(end-.014,right+Math.max(.045,pilaster));
+  if(!edge.shopCorner&&signTop-y>=.18){
+    const cap=timber?.046:.029;
+    facadeBlock(data,edge,x0,x1,y,signTop,outset,fascia,rail);
+    facadeBlock(data,edge,x0-.009,x1+.009,signTop-cap,signTop,outset+.037,frame,rail);
+    wall(data,edge,x0+.025,x1-.025,y+.016,signTop-cap-.007,fascia,outset+.002,rail,
+      storefrontUv(data,edge,x0+.045,x1-.045,y+.021,signTop-cap-.013,lettering));
+  }
+  // The door's support and step heights come from its playable approach.
+  if(!portal&&bottom-palette.baseY>.10&&timber){
+    const supported=Math.min(.28,bottom-palette.baseY);
+    facadeBlock(data,edge,x0,x1,bottom-supported,bottom-.077,.049,stone,FINISH.stoneTrim);
+  }
+  if(awning){
+    const back=top+.010, front=top-.132, projection=.72;
+    const sheet=[wallPoint(edge,x0,front,projection),wallPoint(edge,x0,back,.082),
+      wallPoint(edge,x1,back,.082),wallPoint(edge,x1,front,projection)];
+    data.polygon(sheet,cloth,FINISH.awning);
+    data.polygon([...sheet].reverse(),cloth,FINISH.awning);
+    wall(data,edge,x0,x1,front-.082,front,cloth,projection,FINISH.awning);
+    const brackets=frame.clone().multiplyScalar(.69);
+    for(const x of [x0+.055,x1-.055]){
+      const brace=[wallPoint(edge,x,front-.096,.106),wallPoint(edge,x,front-.023,projection-.065),
+        wallPoint(edge,x,front+.009,projection-.065),wallPoint(edge,x,front-.073,.106)];
+      data.polygon(brace,brackets,FINISH.metal);
+      data.polygon([...brace].reverse(),brackets,FINISH.metal);
+    }
+  }
+}
+
+function shopCornerCornice(data,edge,left,right,bottom,top,depth,color,finish) {
+  const {startMiter,endMiter}=edge.shopCorner;
+  const a=wallPoint(edge,left,bottom), b=wallPoint(edge,left,top);
+  const c=wallPoint(edge,right,top), d=wallPoint(edge,right,bottom);
+  const outerLeft=left+depth*(startMiter??0), outerRight=right+depth*(endMiter??0);
+  const e=wallPoint(edge,outerLeft,bottom,depth), f=wallPoint(edge,outerLeft,top,depth);
+  const g=wallPoint(edge,outerRight,top,depth), h=wallPoint(edge,outerRight,bottom,depth);
+  for(const face of [[e,f,g,h],[b,c,g,f],[a,e,h,d]])data.polygon(face,color,finish);
+  if(startMiter===undefined)data.polygon([a,b,f,e],color,finish);
+  if(endMiter===undefined)data.polygon([d,h,g,c],color,finish);
+}
+
+function stripedShopAwning(data,edge,left,right,head,cloth,stripe) {
+  const projection=.91, lip=head-.18;
+  const stripes=Math.max(2,Math.round((right-left)/.29));
+  for(let i=0;i<stripes;i++){
+    const x0=left+(right-left)*i/stripes, x1=left+(right-left)*(i+1)/stripes;
+    const face=[wallPoint(edge,x0,lip,projection),wallPoint(edge,x0,head,.105),
+      wallPoint(edge,x1,head,.105),wallPoint(edge,x1,lip,projection)];
+    const color=i%2 ? stripe : cloth;
+    data.polygon(face,color,FINISH.awning);
+    data.polygon(face.reverse(),color,FINISH.awning);
+    wall(data,edge,x0,x1,lip-.085,lip,color,projection,FINISH.awning);
+  }
+}
+
+function shopCornerBands(data,building,edge,layout,palette,groundTop,head) {
+  const {startMiter,endMiter,category,trimOnly}=edge.shopCorner;
+  const {family,frame,fascia,cloth,stripe}=palette.shop;
+  const finish=family==='timber' ? FINISH.shopTimber : FINISH.aluminium;
+  const left=startMiter===undefined ? .10 : 0, right=edge.length-(endMiter===undefined ? .10 : 0);
+  const reference=building.baseY+head;
+  const low=Math.min(reference+.025,groundTop-.40), top=Math.min(low+.36,groundTop-.042);
+  shopCornerCornice(data,edge,left,right,low,top,.114,fascia,finish);
+  shopCornerCornice(data,edge,left,right,top-.041,top+.011,.161,frame,finish);
+  if(palette.shop.detail&&top-low>.13){
+    shopCornerCornice(data,edge,left,right,low+.028,low+.047,.133,palette.shop.detail.fillet,finish);
+  }
+  if(category&&!trimOnly){
+    wall(data,edge,left+.10,right-.10,low+.033,top-.051,fascia,.115,finish,
+      storefrontUv(data,edge,left+.16,right-.16,low+.042,top-.056,palette.storefrontSign,
+        category==='cafe' ? 8.4 : 6.4));
+  }
+  let awnings=0;
+  if(cloth&&stripe){
+    const {bays,width}=layout;
+    for(let i=0;i<bays;i+=2){
+      const a=i*width+.16, b=Math.min(i+2,bays)*width-.16;
+      const grade=Math.max(edge.a[1]+(edge.b[1]-edge.a[1])*a/edge.length,
+        edge.a[1]+(edge.b[1]-edge.a[1])*b/edge.length);
+      const attachment=low-.012;
+      if(attachment-grade<2.50)continue;
+      stripedShopAwning(data,edge,a,b,attachment,cloth,stripe);
+      awnings++;
+    }
+  }
+  data.shopCornerFaces??=[];
+  data.shopCornerFaces.push({id:building.id,edge:edge.index,family,
+    joined:startMiter!==undefined||endMiter!==undefined,trimOnly,awnings});
+  data.architectureMaterials=true;
+}
+
+function timberBay(data,edge,start,end,low,high,left,right,sill){
+  const oak=edge.timber, projection=.031, finish=FINISH.shopTimber;
+  const under=sill-low;
+  facadeBlock(data,edge,start,end,low,low+.105,projection,oak,finish);
+  facadeBlock(data,edge,start,end,high-.108,high,projection,oak,finish);
+  for(const [a,b] of [[left-.113,left],[right,right+.113]]){
+    if(a<start||b>end)continue;
+    facadeBlock(data,edge,a,b,low+.105,high-.108,projection,oak,finish);
+  }
+  if(under<.49||right-left<.64)return;
+  facadeBlock(data,edge,left,right,sill-.067,sill,projection,oak,finish);
+  const span=right-left;
+  const brace=(a,b)=>{
+    const bottom=low+.101,top=sill-.064,half=.052;
+    data.polygon([wallPoint(edge,a-half,bottom,projection),wallPoint(edge,b-half,top,projection),
+      wallPoint(edge,b+half,top,projection),wallPoint(edge,a+half,bottom,projection)],oak,finish);
+  };
+  brace(left+span*.12,left+span*.46);
+  brace(right-span*.12,right-span*.46);
+}
+
 function roomSurface(data,triangles,from,to,color,finish,horizontal=false) {
   for(let i=from;i<to;i+=3)data.polygon(triangles.slice(i,i+3),color,finish,horizontal);
 }
@@ -454,8 +735,8 @@ function addPortal(data, building, edge, left, right, dimensions, palette, use, 
   const hasInterior=data.doors.some(portal=>portal.building===building&&portal.storeys>0);
   const interior = houseGarage||hasInterior ? null :
     planInterior(building, {at, width:right-left, floor, ceiling, use, levels:palette.levels,
-      stairBudget:data.stairBudget, furnish:!building.stationEntrances&&!building.garageAccess&&!building.secondaryEntrance&&!building.publicExit,
-      shelter:data.shelterEnabled&&!building.stationEntrances});
+      stairBudget:data.stairBudget, furnish:!building.stationEntrances&&!building.publicEntrances&&!building.garageAccess&&!building.secondaryEntrance&&!building.publicExit,
+      shelter:data.shelterEnabled&&!building.stationEntrances&&!building.publicEntrances});
   if (interior && !interior.floorFaces) return false;
   const surfaces = [...approach.surfaces,...(interior?.floors??[]),...(interior?.upperFloors??[]),...(interior?.stairs?.ramps??[])];
   let room;
@@ -477,7 +758,8 @@ function addPortal(data, building, edge, left, right, dimensions, palette, use, 
     shelter:interior?.shelter,
     ...(interior?.shelter?{shelterOpening:{edge,left}}:{}),
     room:data.deferInteriors?room:undefined,
-    color: loading ? palette.shutter : glazed ? palette.frame : palette.finishedDoor,
+    color: loading ? palette.shutter : glazed ? palette.shop?.frame??palette.frame : palette.finishedDoor,
+    joinery: glazed&&use==='retail'&&palette.shop ? (palette.shop.family==='timber'?'shop-timber':'shop-metal') : undefined,
     glass: glazed && !loading ? palette.glass : null, loading, sliding:secondary?.sliding,
     collision: {edge:edge.index, left:edge.reverse ? 1-right/edge.length : left/edge.length,
       right:edge.reverse ? 1-left/edge.length : right/edge.length, floor, top:lintel,
@@ -552,8 +834,9 @@ function facadeBlock(data, edge, left, right, low, high, depth, color, finish, s
 
 function paintApproach(data,edge,approach,palette,character) {
   const masonry=character==='house'||character==='public'&&palette.wallFinish!==FINISH.concrete;
-  const finish=masonry ? FINISH.stone : FINISH.concrete;
-  const top=palette.trim.clone().multiplyScalar(masonry ? .75 : .65);
+  const stone=character==='street' ? palette.shop?.stone : undefined;
+  const finish=stone ? FINISH.stoneTrim : masonry ? FINISH.stone : FINISH.concrete;
+  const top=(stone??palette.trim).clone().multiplyScalar(stone||masonry ? .75 : .65);
   data.setRoofAxis(edge.a,edge.b);
   roomSurface(data,approach.treads,0,approach.treads.length,top,finish,true);
   const face=top.clone().multiplyScalar(.78);
@@ -705,10 +988,19 @@ function groundFloorUse(building) {
   return building.groundFloorUse ?? (building.kind === 'commercial' ? 'retail' : 'unknown');
 }
 
-function storefrontUv(data, edge, left, right, low, top, slot) {
+function shopPalette(frontage) {
+  const {detail}=frontage;
+  return {family:frontage.family,frame:fadedColor(frontage.frame),fascia:fadedColor(frontage.fascia,.86),
+    stone:fadedColor(frontage.stone??0xa59c85),cloth:frontage.awning ? fadedColor(frontage.awning) : undefined,
+    stripe:frontage.stripe ? fadedColor(frontage.stripe) : undefined,
+    shutter:frontage.shutter ? fadedColor(frontage.shutter) : undefined,
+    detail:detail&&{...detail,panel:fadedColor(detail.panel),fillet:fadedColor(detail.fillet)}};
+}
+
+function storefrontUv(data, edge, left, right, low, top, slot, aspect=STOREFRONT_ASPECT) {
   const height=top-low;
   if(slot===undefined||height<.075||right-left<.62)return undefined;
-  const width=Math.min(right-left,height*STOREFRONT_ASPECT);
+  const width=Math.min(right-left,height*aspect);
   data.storefrontSigns=(data.storefrontSigns??0)+1;
   return {edge,left:(left+right-width)*.5,low,width,height,slot};
 }
@@ -879,6 +1171,60 @@ function entranceSite(data,building,edge,left,right,floor,garage) {
   return {at,ground,setback:distance>0 ? Math.min(setback,distance) : setback};
 }
 
+function publicEntranceOpenings(data,building,edge,top,roomHeight) {
+  const use=groundFloorUse(building), low=building.baseY;
+  return edge.publicEntrances.map(entrance=>{
+    const centre=edge.length*(edge.reverse?1-entrance.fraction:entrance.fraction);
+    const {width}=entrance;
+    const left=centre-width*.5,right=centre+width*.5;
+    const dimensions=portalDimensions(low,roomHeight,edge.length,width,use,false);
+    const {at,ground,setback}=entranceSite(data,building,edge,left,right,dimensions?.floor??low,false);
+    const character=entryCharacter(building,use,false);
+    const approach=dimensions&&planEntryApproach({at,width,floor:dimensions.floor,ground,setback,
+      margin:Math.max(0,Math.min(left,edge.length-right)-.12),character});
+    const floor=approach?dimensions.floor:Math.min(low+.04,ground(width*.5,0)+.035);
+    const lintel=approach?dimensions.lintel:Math.min(top-.14,floor+2.27);
+    return {...entrance,left,right,floor,lintel,approach,dimensions,character};
+  }).filter(opening=>opening.lintel-opening.floor>=1.9).sort((a,b)=>a.left-b.left);
+}
+
+function drawPublicEntranceRow(data,building,edge,low,high,palette,bays,openings,drawBays) {
+  const use=groundFloorUse(building), width=edge.length/bays;
+  let attached=data.doors?.filter(door=>door.building===building).length??0;
+  // Keep the entry with the legacy save key first, even on a wall with several doors.
+  for(const slot of [...openings].sort((a,b)=>Number(!!b.primary)-Number(!!a.primary))){
+    const {left,right,floor,lintel,approach,dimensions,character}=slot;
+    const interactive=!!(data.doors&&approach&&attached<BUILDING_LIMITS.maxPublicPortalsPerBuilding&&
+      addPortal(data,building,edge,left,right,dimensions,palette,use,false,false,approach,[],attached===0?undefined:slot));
+    if(interactive){
+      attached++;
+      paintApproach(data,edge,approach,palette,character);
+    }else opening(data,edge,left,right,floor,lintel,palette,'public',.5,0);
+    data.publicEntranceStats.push({building:building.id,id:slot.id,edge:edge.index,
+      authority:slot.authority,primary:!!slot.primary,interactive});
+  }
+  const fill=(left,right,bottom=low,top=high)=>wall(data,edge,left,right,bottom,top,palette.groundFloor,0,palette.groundFinish);
+  let unused=0;
+  for(let bay=0;bay<bays;bay++){
+    const start=bay*width,end=start+width;
+    const touching=openings.filter(slot=>slot.lintel>low&&slot.right+.10>start&&slot.left-.10<end);
+    if(!touching.length)continue;
+    if(unused<bay)drawBays(unused,bay);
+    let cursor=start;
+    for(const slot of touching){
+      const left=Math.max(start,slot.left),right=Math.min(end,slot.right);
+      if(right<=left)continue;
+      fill(cursor,left);
+      fill(left,right,low,slot.floor);
+      fill(left,right,slot.lintel,high);
+      cursor=right;
+    }
+    fill(cursor,end);
+    unused=bay+1;
+  }
+  if(unused<bays)drawBays(unused,bays);
+}
+
 function drawHouseWall(data,building,edge,roof,palette,plan,remaining,ring=0) {
   const {baseY}=building;
   const {levels}=plan;
@@ -955,14 +1301,16 @@ function drawHouseWall(data,building,edge,roof,palette,plan,remaining,ring=0) {
 function rowFacade(data, edge, low, high, bays, palette, building, floor, style, roomHeight, windows, first = 0, last = bays, balconies) {
   const storey = high - low;
   const width = edge.length / bays;
-  const groundFloor = groundFloorUse(building);
+  const mappedUse=groundFloorUse(building);
+  const corner=edge.shopCorner&&!edge.shopCorner.trimOnly;
+  const groundFloor=corner ? 'retail' : mappedUse;
   const front = floor === 0 && edge.isEntrance;
   const { seed, composition } = palette;
   const rhythm = WINDOW_RHYTHMS[composition?.rhythm ?? 0];
   const balconyGroups=balconies?.get(floor-Number(building.minHeightMeters!==undefined));
   const domestic = style === FACADE_STYLES.house;
   const entryBay = entranceBay(edge, bays, palette, building, style);
-  const shop = floor === 0 && (edge.isEntrance || edge.shopFront) && groundFloor === 'retail';
+  const shop = floor === 0 && (corner || edge.isEntrance || edge.shopFront) && groundFloor === 'retail';
   const wallTint = floor === 0 ? palette.groundFloor : palette.wall;
   const finish = floor === 0 ? palette.groundFinish : palette.wallFinish;
   for (let bay = first; bay < last; bay++) {
@@ -970,11 +1318,15 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     const garage = floor === 0 && bay === edge.garageBay;
     const secondary=floor===0&&bay===edge.secondaryBay ? edge.secondaryAccess : undefined;
     const entrance = front && bay === entryBay || !!secondary;
-    const portalBay = entrance || garage;
-    const portalUse=secondary?.service?'residential':groundFloor;
+    const closed=edge.shopCorner?.family==='shutter';
+    const sealed=closed&&entrance&&!secondary&&mappedUse==='retail';
+    const portalBay = entrance&&!sealed || garage;
+    const portalUse=secondary?.service ? 'residential' : mappedUse;
     const loading = garage || entrance && ['loading','service'].includes(portalUse) && width >= 2.1;
     const publicDoor = entrance && ['retail','office','lobby','public'].includes(portalUse);
-    const modularRow = palette.urbanModules && !loading&&!secondary?.service;
+    const frontage=shop&&!secondary?.service&&!loading&&!(closed&&portalBay) ? palette.shop : undefined;
+    const streetShop=shop&&!secondary?.service&&!loading ? edge.streetModules?.shop : undefined;
+    const modularRow = palette.urbanModules && !frontage && !loading&&!secondary?.service;
     const nominalWidth = garage ? Math.min(3,width-.34) : entrance ? Math.min(width*(loading ? .84 : shop ? .85 : publicDoor ? .72 : .59),
       loading ? 5.2 : publicDoor ? 2.15 : modularRow ? 1.46 : 1.08) :
       windows && (!windows.parity || bay%2===windows.parity-1) ? windows.width : 0;
@@ -992,13 +1344,16 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     const left = Math.min(end-margin-openingWidth,Math.max(start+margin,target-openingWidth*.5));
     const right = left + openingWidth;
     const balcony=balconyGroups?.find(group=>group.bays.includes(bay));
-    const bottom = dimensions?.floor ?? low+(balcony?.threshold ?? band.bottom);
+    const bottom = dimensions?.floor ?? low+(sealed ? .07 : balcony?.threshold ?? band.bottom);
     const top = dimensions?.lintel ?? low+band.top;
     const clearance=Math.max(0,Math.min(left-start,end-right)-.025);
     const variant = ((seed + bay * 7 + floor * 11 + Math.floor(edge.length * 13)) % 17) / 17;
     const damage=floor===0&&!portalBay ? windowCondition(edge.conditionPhase,bay) : 0;
     const signTop=Math.min(high-.1,top+.38);
-    const awning=shop&&palette.seed%3===0&&signTop-building.baseY>2.55&&!palette.masonryShop;
+    const grade=Math.max(low,edge.a[1]+(edge.b[1]-edge.a[1])*start/edge.length,
+      edge.a[1]+(edge.b[1]-edge.a[1])*end/edge.length);
+    const awning=!edge.shopCorner&&(frontage ? !!frontage.cloth&&signTop-grade>2.56&&top-grade>2.30 :
+      shop&&palette.seed%3===0&&signTop-building.baseY>2.55&&!palette.masonryShop);
 
     wall(data, edge, start, left, low, high, wallTint, 0, finish);
     wall(data, edge, right, end, low, high, wallTint, 0, finish);
@@ -1012,7 +1367,7 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
       const setback=secondary?.setback??primarySetback;
       const character=secondary?.service?'service':entryCharacter(building,groundFloor,loading);
       const coverTop=top+(shop ? .36 : building.venue==='hospital' ? .43 : style.entrance?.head??0);
-      let cover=entrance&&!secondary&&!loading&&!awning ? planEntryCover({building,use:groundFloor,character,
+      let cover=entrance&&!secondary&&!loading&&!awning&&!frontage ? planEntryCover({building,use:groundFloor,character,
         head:coverTop,ceiling:high,setback,margin:clearance}) : null;
       const options={at,width:openingWidth,floor:bottom,ground,setback,margin:clearance,character,garage};
       let approach=planEntryApproach({...options,porch:cover?.kind==='porch'});
@@ -1028,6 +1383,8 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     if (balcony) {
       balconyOpening(data,building,edge,width,left,right,bottom,top,palette,balcony,variant,floor);
       if(bay===balcony.bays[0])paintBalcony(data,edge,{width,windows:{width:nominalWidth},rhythm:composition?.rhythm??0},low,palette,balcony);
+    } else if ((streetShop||frontage)&&!portalBay&&openingWidth>=.72) {
+      detailedShopDisplay(data,edge,left,right,bottom,top,streetShop?{...palette,shop:streetShop}:palette,variant,damage,bay);
     } else if (shop&&!portalBay&&!modularRow&&openingWidth>=.72) {
       shopDisplay(data,edge,left,right,bottom,top,palette,variant,damage);
     } else if (modularRow) {
@@ -1039,7 +1396,7 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
       opening(data, edge, left, right, bottom, top, palette,
         loading ? 'loading' : publicDoor ? 'public' : entrance ? 'door' : shop ? 'shop' : 'window', variant,damage);
     }
-    if (data.doors && floor===0 && !portalBay && !opticalWindow) {
+    if (data.doors && floor===0 && !portalBay && !opticalWindow && !((streetShop||frontage)&&openingWidth>=.72)) {
       wall(data,edge,left,right,bottom,top,palette.trim,-.161);
       wall(data,edge,left+.05,right-.05,bottom+.05,top-.05,palette.glass,-.165,FINISH.glass);
       const middle=(left+right)/2;
@@ -1061,8 +1418,14 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
     if (domestic && !garage && !shop && building.profile==='maghreb') {
       facadeBlock(data,edge,left-.08,right+.08,top,Math.min(high,top+.10),.085,palette.trim,finish);
     }
-    if (shop) {
-      const lettering=entrance&&secondary?.id!=='crossing'?palette.storefrontSign:undefined;
+    const lettering=entrance&&secondary?.id!=='crossing'?palette.storefrontSign:undefined;
+    if (streetShop||frontage) {
+      const design=streetShop?{...palette,shop:streetShop}:palette;
+      const canopy=streetShop ? !portalBay&&!!streetShop.cloth&&grade+2.56<signTop&&grade+2.30<top : awning;
+      shopSurround(data,edge,start,end,left,right,bottom,top,signTop,design,lettering,portalBay,canopy);
+      data.shopFrontages??={timber:0,aluminium:0,shutter:0};
+      data.shopFrontages[design.shop.family]++;
+    } else if (shop&&!edge.shopCorner) {
       if(awning){
         const x0=start+.02,x1=end-.02, lip=signTop-.26;
         data.polygon([wallPoint(edge,x0,lip,.85),wallPoint(edge,x0,signTop,.04),
@@ -1077,6 +1440,10 @@ function rowFacade(data, edge, low, high, bays, palette, building, floor, style,
       }
       wall(data,edge,start+.01,end-.01,signTop-.044,signTop,
         palette.masonryShop?palette.shopJoinery:palette.trim,.061,FINISH.aluminium);
+    }
+    if(floor>0&&edge.timber&&!balcony)timberBay(data,edge,start,end,low,high,left,right,bottom);
+    if(floor>0&&edge.shopCorner?.detail&&!edge.streetRelief&&!portalBay){
+      fittedWindowTrim(data,edge,left,right,bottom,top,high,palette.shop.stone,!!balcony);
     }
     if (publicDoor && !shop && style.entrance) {
       entranceDetail(data,edge,left,right,bottom,top,high,left - start - .04,palette.trim,style.entrance);
@@ -1110,6 +1477,10 @@ function recessedWindowRow(data,building,edge,bottom,storey,layout,palette,first
       urbanOpening(data,edge,left,right,sill,head,palette,false,false,variant,damage);
       windowSill(data,edge,left,right,sill,head,palette);
     }else opening(data,edge,left,right,sill,head,palette,'window',variant,damage);
+    if(row>0&&edge.timber&&!balcony)timberBay(data,edge,bay*width,(bay+1)*width,bottom,bottom+storey,left,right,sill);
+    if(row>0&&edge.shopCorner?.detail&&!edge.streetRelief){
+      fittedWindowTrim(data,edge,left,right,windowBottom,head,bottom+storey,fadedColor(edge.shopCorner.stone),!!balcony);
+    }
     cursor=right;
   }
   wall(data,edge,apron,end,bottom,sill,color,0,finish);
@@ -1122,8 +1493,9 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
   const { composition } = palette;
   const { rows, first:groundStorey, upper, roomHeight } = levels;
   const floorY = floor => floor === 0 ? baseY : floor === rows ? top : baseY + groundStorey + (floor-1)*upper;
+  const publicOpenings=edge.publicEntrances?.length ? publicEntranceOpenings(data,building,edge,floorY(1),roomHeight) : [];
   data.setFacade(edge,baseY);
-  if (!raised) buildFoundation(data, edge, building, palette.foundation);
+  if (!raised) buildFoundation(data, edge, building, palette.foundation,publicOpenings);
   if(building.windowlessShaft||edge.partyWall&&edge.partyWallHeight===undefined){
     wall(data,edge,0,edge.length,baseY,top,palette.wall,0,palette.wallFinish);
     return 0;
@@ -1158,8 +1530,9 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
   const upperBays=palette.highRise ? Math.max(bays,Math.min(MAX_TOWER_BAYS_PER_EDGE,desiredUpperBays)) :
     upperSpacing===1 ? bays : Math.max(1,Math.min(MAX_BAYS_PER_EDGE,desiredUpperBays));
   const upperBayWidth=edge.length/upperBays;
-  const use = groundFloorUse(building);
-  const shop = use === 'retail' && (edge.isEntrance || edge.shopFront);
+  const corner=edge.shopCorner&&!edge.shopCorner.trimOnly;
+  const use = corner ? 'retail' : groundFloorUse(building);
+  const shop = use === 'retail' && (corner || edge.isEntrance || edge.shopFront);
   const domestic = style === FACADE_STYLES.house;
   const side = edge.face==='side';
   const rear = edge.face==='rear';
@@ -1199,7 +1572,7 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
   const canDetail = edge.exterior && !edge.partyWall && groundStorey > 1.55 && (bayWidth > 1.08 || (data.doors && edge.isEntrance && bayWidth >= .97));
   const detailRows = canDetail&&remainingBays>=bays
     ? Math.min(rows,1+Math.floor((remainingBays-bays)/upperBays)) : 0;
-  for (let floor = 0; floor < detailRows; floor++) {
+  for (let floor = Number(publicOpenings.length>0); floor < detailRows; floor++) {
     rowFacade(data, edge, floorY(floor), floorY(floor+1), floor === 0 ? bays : upperBays, palette, building, floor+Number(raised), style,roomHeight,
       floor === 0 ? groundWindows : upperWindows,0,floor === 0 ? bays : upperBays,balconies);
   }
@@ -1268,7 +1641,12 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     return 0;
   }
   let partialBays = 0;
-  if (!detailRows) {
+  if(publicOpenings.length){
+    drawPublicEntranceRow(data,building,edge,baseY,groundFloorTop,palette,bays,publicOpenings,(from,to)=>{
+      if(detailRows)rowFacade(data,edge,baseY,groundFloorTop,bays,palette,building,0,style,roomHeight,groundWindows,from,to);
+      else panel(baseY,groundFloorTop,1,groundLayout,from,to);
+    });
+  }else if (!detailRows) {
     // A dense cell can still model its mapped entrance without stretching the
     // ground-floor windows or changing their rhythm on the floor above.
     if (canDetail && (edge.isEntrance || edge.shopFront)) {
@@ -1280,6 +1658,17 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
     const drawn=new Set(Array.from({length:partialBays},(_,i)=>start+i));
     if(edge.garageBay!==undefined)drawn.add(edge.garageBay);
     if(edge.secondaryBay!==undefined)drawn.add(edge.secondaryBay);
+    partialBays=drawn.size;
+    if(canDetail&&corner&&groundWindows)for(let bay=0;bay<bays;bay++)drawn.add(bay);
+    if(canDetail&&edge.streetModules?.shop&&groundWindows?.width>=.72){
+      // Spend the street's extra mesh budget only on displays. The normal
+      // door and garage budget stays identical on this wall and its neighbours.
+      for(let bay=0;bay<bays&&data.streetDisplayBudget>0;bay++){
+        if(drawn.has(bay)||(edge.isEntrance&&bay===entry))continue;
+        drawn.add(bay);
+        data.streetDisplayBudget--;
+      }
+    }
     const groundPanel=(from,to)=>panel(baseY,groundFloorTop,1,groundLayout,from,to);
     let cursor=0;
     for(const bay of [...drawn].sort((a,b)=>a-b)){
@@ -1288,16 +1677,26 @@ function buildFacade(data, building, edge, top, palette, style, remainingBays, l
       cursor=bay+1;
     }
     groundPanel(cursor,bays);
-    partialBays=drawn.size;
+  }
+  if((edge.shopCorner?.trimOnly||canDetail&&corner&&groundWindows)){
+    const head=facadeWindowBand(groundStorey,{...windowStyle,tall:false,roomHeight,use:'retail',shop:true})?.top;
+    if(head!==undefined)shopCornerBands(data,building,edge,groundLayout,palette,groundFloorTop,head);
   }
   const first=Math.max(1,detailRows);
   panel(floorY(first),top,rows-first,upperLayout,0,upperBays,first);
-  if (!raised && rows > 1 && profile !== 'modern' && !palette.urbanModules) {
+  const streetStone=edge.streetModules?.stone??palette.streetStone;
+  if (edge.streetRelief && rows>1) {
+    facadeBlock(data,edge,0,edge.length,groundFloorTop-.148,groundFloorTop-.041,.071,streetStone,FINISH.stoneTrim);
+    facadeBlock(data,edge,0,edge.length,groundFloorTop-.041,groundFloorTop,.125,streetStone,FINISH.stoneTrim);
+  } else if (!raised && rows > 1 && profile !== 'modern' && !palette.urbanModules) {
     wall(data, edge, 0, edge.length, groundFloorTop - Math.min(0.10, groundStorey * 0.06), groundFloorTop, palette.trim, 0.028);
   }
   const bandHeight = Math.min(0.15, groundStorey * 0.11);
   if (palette.urbanModules) {
     if (building.roofStyle !== 'terrace' || !building.roofHeight) urbanCornice(data, edge, top, bandHeight, palette);
+  } else if(edge.streetRelief){
+    facadeBlock(data,edge,0,edge.length,top-.181,top-.081,.087,streetStone,FINISH.stoneTrim);
+    facadeBlock(data,edge,0,edge.length,top-.081,top,.157,streetStone,FINISH.stoneTrim);
   } else if(palette.masonryShop&&edge.exterior){
     facadeBlock(data,edge,0,edge.length,top-bandHeight,top,.09,palette.shopJoinery,FINISH.metal);
   } else {
@@ -1447,8 +1846,43 @@ function stationGlazing(data,face,palette) {
   if(Math.min(topA,topB)-base>.16)bar(0,1,t=>top(t)-.13,top);
 }
 
-function buildRoof(data, building, top, palette) {
-  const profiles=buildingRoofFaces(building,top);
+function drawSemoyShopUpper(data,edge,low,top,palette,windows,axis,frame){
+  const a=frame.project(edge.a)[axis], b=frame.project(edge.b)[axis];
+  const units=edge.length/Math.abs(b-a);
+  const openings=windows.map(([station,width,sill,head,balcony])=>({
+    middle:(station-a)/(b-a)*edge.length,width:width*units,sill:low+sill,head:low+head,balcony,
+  })).sort((one,two)=>one.middle-two.middle);
+  const stone=fadedColor(SURVEY_WINDOW_PROFILE.trim);
+  const trim={...palette,frame:fadedColor(SURVEY_WINDOW_PROFILE.frame),glass:fadedColor(0x46606d)};
+  const rail=fadedColor(0x677675);
+  let cursor=0, count=0;
+  data.setFacade(edge,low);
+  for(const {middle,width,sill,head,balcony} of openings){
+    const left=middle-width/2, right=middle+width/2;
+    if(left<cursor+.03||right>edge.length-.03||head>top-.04)continue;
+    wall(data,edge,cursor,left,low,top,palette.wall,0,palette.wallFinish);
+    wall(data,edge,left,right,low,sill,palette.wall,0,palette.wallFinish);
+    wall(data,edge,left,right,head,top,palette.wall,0,palette.wallFinish);
+    opening(data,edge,left,right,sill,head,trim,balcony?'shop':'window',.55);
+    fittedWindowTrim(data,edge,left,right,sill,head,top,stone,!!balcony);
+    if(balcony){
+      const [span,depth]=balcony, start=Math.max(.08,middle-span/2), end=Math.min(edge.length-.08,middle+span/2);
+      facadeBlock(data,edge,start,end,low-.18,low+.02,depth,stone,FINISH.stoneTrim);
+      const deck=low+.02;
+      const guard=[[start,0],[start,depth-.04],[end,depth-.04],[end,0]]
+        .map(([along,offset])=>wallPoint(edge,along,deck,offset));
+      for(let i=1;i<guard.length;i++)balconyRail(data,guard[i-1],guard[i],deck,deck+1,rail,true);
+      data.balconies++;
+    }
+    cursor=right;
+    count++;
+  }
+  wall(data,edge,cursor,edge.length,low,top,palette.wall,0,palette.wallFinish);
+  return count;
+}
+
+function buildRoof(data, building, top, palette, anchor) {
+  const profiles=semoyShopRoof(building,top,anchor)??buildingRoofFaces(building,top);
   if(profiles){
     for(const survey of profiles){
       data.setRoofAxis([0,0,0],survey.axis);
@@ -1572,6 +2006,8 @@ function gardenMasonry(data, walls, solids) {
 
 export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,interactiveDoors,shelterEnabled,deferInteriors}, street, findNeighbour) {
   const data = meshData();
+  const streetFrontage=showUses ? undefined : jeanneDArcFrontage(terrain.anchor);
+  if(streetFrontage)data.streetDisplayBudget=MAX_ADDED_STREET_DISPLAY_BAYS;
   data.terrain=terrain;
   data.entryGround=entranceGround(terrain,street,findNeighbour);
   // The footprint's vertex grades remain the fallback across a streaming edge.
@@ -1594,6 +2030,7 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
   data.balconyFamilies={};
   data.balconyPlans=[];
   data.recessedBays=0;
+  data.publicEntranceStats=[];
   data.balconies=0;
   const lowRaisedBuildings=buildings.filter(building=>building.minHeightMeters!==undefined&&building.minHeightMeters<=SOFFIT_DETAIL_HEIGHT).length;
   const detailedBaysPerBuilding = Math.floor(MAX_DETAILED_BAYS / Math.max(1, groundBuildings));
@@ -1622,14 +2059,20 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
     const wallTint = showUses ? BUILDING_USE_COLORS[building.use ?? building.kind] : building.wallColor;
     const cutStone=building.neighborhood==='compact'&&building.profile==='masonry'&&building.wallMaterial==='stone'&&
       building.wallMaterialAuthority!=='tagged';
-    const wallFinish = cutStone ? FINISH.cutStone : FINISH[building.wallMaterial] ??
+    const retail=!showUses&&!raised&&groundFloorUse(building)==='retail';
+    const siteCategory=retail&&semoyStorefrontCategory(building.id);
+    const frontage=retail ? storefrontKit(siteCategory)??shopArchitecture(building,seed) : undefined;
+    const renderedMasonry=!showUses&&!raised&&!highRise&&building.wallMaterial==='plaster'&&
+      (frontage||building.profile==='loire');
+    const wallFinish = renderedMasonry ? FINISH.limeRender : cutStone ? FINISH.cutStone : FINISH[building.wallMaterial] ??
       (building.profile === 'masonry' ? FINISH.stone : FINISH.plaster);
     const roofFinish = FINISH[building.roofMaterial] ??
       (['flat','terrace'].includes(building.roofStyle) ? FINISH.gravel : FINISH.tile);
     const shopColors=REGIONAL_SHOP_ACCENTS[building.profile]??SHOP_ACCENTS;
     const masonryShop=!showUses&&!raised&&levels.rows===1&&wallFinish===FINISH.brick&&groundFloorUse(building)==='retail';
     const palette = {
-      seed, composition, levels, highRise, wall: fadedColor(wallTint), groundFloor: fadedColor(wallTint,composition?.heavyBase ? .76 : .83),
+      seed, composition, levels, highRise, baseY:building.baseY,
+      wall: fadedColor(wallTint), groundFloor: fadedColor(wallTint,composition?.heavyBase ? .76 : .83),
       wallFinish, roofFinish, groundFinish: wallFinish === FINISH.glass && !building.roofProfile ? FINISH.concrete : wallFinish,
       foundation: fadedColor(wallTint,0.52),
       trim: fadedColor(building.trimColor, 0.89), cornice: fadedColor(building.trimColor, 0.76),
@@ -1640,15 +2083,17 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
       glass: fadedColor(building.profile === 'makkah' ? 0x3e5d54 : building.profile === 'modern' ? 0x475d6a : 0x364d59),
       roof: fadedColor(building.roofColor), roofSide: fadedColor(building.roofColor, 0.87),
       accent: fadedColor(shopColors[seed % shopColors.length]),
+      shop: frontage&&shopPalette(frontage),
       masonryShop, shopJoinery:fadedColor(masonryShop?shopColors[seed%shopColors.length]:0x39464a,.84),
       shutter: fadedColor(building.profile==='loire' ? [0x7e958d,0x758795,0x998578][seed%3] : 0x818780),
       domestic: !showUses && building.kind==='residential',
+      streetStone:!showUses&&!raised&&!highRise&&!housePlan&&building.profile==='loire'&&building.neighborhood==='compact'&&
+        ['stone','plaster','brick'].includes(building.wallMaterial) ? fadedColor(0xdbcab0,.92) : undefined,
       masonryTrim: !showUses && building.kind==='residential' && building.constructionYear<1948 &&
         ['stone','plaster','brick'].includes(building.wallMaterial) ? fadedColor(0xe4d9c2,.88):null,
       windowJoinery:{traditional:traditionalWindow,color:fadedColor(traditionalWindow
         ? [0xd6cdb9,0xc8d1c6,0xc4c3b9][seed%3] : [0xcdd1ca,0xd5d4cb,0x646862][seed%3])},
-      storefrontSign:!showUses&&!raised&&groundFloorUse(building)==='retail'
-        ? storefrontSlot(building.storefrontLocale,building.storefrontCategory) : undefined,
+      storefrontSign:retail ? storefrontSlot(siteCategory?'fr':building.storefrontLocale,siteCategory||building.storefrontCategory) : undefined,
       swingShutters: !showUses && !highRise && building.kind==='residential' && (composition?.shutters ?? seed%3!==0) && !['modern','japanese','maghreb','makkah'].includes(building.profile)
         ? fadedColor([0x74867a,0x688090,0x80584c,0xb3ac97][(seed>>>4)%4]) : null,
     };
@@ -1680,6 +2125,10 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
         edge.conditionPhase=windowConditionPhase(seed,edge.index,shop||building.kind==='industrial');
       }
       if (raised) edge.isEntrance=edge.shopFront=false;
+      if(!raised&&!edge.partyWall&&building.publicEntrances?.length){
+        edge.publicEntrances=building.publicEntrances.filter(entrance=>entrance.edge===edge.index);
+        if(edge.publicEntrances.length)edge.isEntrance=false;
+      }
       if(!raised&&!edge.partyWall&&building.secondaryEntrance?.edge===edge.index){
         const {fraction}=building.secondaryEntrance;
         edge.secondaryAccess={...building.secondaryEntrance,fraction:edge.reverse?1-fraction:fraction};
@@ -1695,19 +2144,48 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
         edge.garageFraction=edge.reverse ? 1-fraction : fraction;
       }
     }
-    facadeEdges.sort((a, b) => Number(b.isEntrance) - Number(a.isEntrance) || Number(b.shopFront)-Number(a.shopFront) ||
+    const heritage=!showUses&&!housePlan&&orleansTimberFront(building,terrain.anchor,facadeEdges);
+    if(heritage){
+      facadeEdges.find(edge=>edge.index===heritage.index).timber=fadedColor(heritage.color);
+      data.timberFronts=(data.timberFronts??0)+1;
+    }
+    if(!showUses&&!housePlan&&!raised&&!building.stationEntrances)orleansShopCorner(building,terrain.anchor,facadeEdges);
+    facadeEdges.sort((a, b) => Number(!!b.publicEntrances?.some(entry=>entry.primary))-Number(!!a.publicEntrances?.some(entry=>entry.primary)) ||
+      Number(b.isEntrance) - Number(a.isEntrance) || Number(b.shopFront)-Number(a.shopFront) ||
       Number(b.secondaryAccess!==undefined)-Number(a.secondaryAccess!==undefined) ||
       Number(b.garageFraction!==undefined)-Number(a.garageFraction!==undefined) || b.length-a.length);
     const balconyContexts=showUses ? null : balconyFrontages(building,facadeEdges,data.balconyProfile);
     for (const edge of facadeEdges) {
+      edge.lightSeed=seed;
+      edge.lightBase=building.baseY;
       if(building.stationEntrances&&stationFacade(data,building,edge,lowerTop,palette))continue;
       if(building.stationEntrances)edge.isEntrance=false;
+      if(!raised&&!highRise&&!building.windowlessShaft&&!edge.shopCorner&&streetFrontage?.(edge)){
+        const category=retail&&(edge.isEntrance||edge.shopFront) ? building.storefrontCategory??'general' : undefined;
+        const kit=streetFacadeKit(category,seed,frontage?.family==='shutter');
+        edge.streetModules={stone:fadedColor(kit.stone),shop:kit.shop&&shopPalette(kit.shop)};
+      }
+      edge.streetRelief=!!edge.streetModules||!!palette.streetStone&&edge.exterior&&!edge.partyWall&&(edge.isEntrance||edge.shopFront)&&!edge.timber;
+      data.architectureMaterials||=edge.streetRelief;
       const sideGarage=building.garageAccess&&building.garageAccess.edge!==building.entryEdge;
       const reserve = edge.isEntrance ? Math.min(Math.max(0,remainingBays-1),(building.shopFrontEdges?.length ?? 0)+Number(!!sideGarage)) : 0;
       const edgeBudget = Math.min(remainingBays-reserve, Math.ceil(bayBudget * (edge.isEntrance ? 0.65 : 0.35)));
       edge.drainage=drainStation(edge,building);
-      const used=housePlan?drawHouseWall(data,building,edge,lowerTop,palette,housePlan,remainingBays):
-        buildFacade(data, building, edge, lowerTop, palette, style, edgeBudget, lowerLevels, recessed, balconyContexts?.get(edge.index));
+      const elevation=edge.shopCorner ? {...palette,shop:shopPalette(edge.shopCorner),
+        storefrontSign:storefrontSlot('fr',edge.shopCorner.category)} :
+        edge.timber ? {...palette,wall:fadedColor(0xe5d2af),wallFinish:FINISH.limeRender} :
+        edge.streetModules&&building.wallMaterialAuthority!=='tagged'&&['stone','plaster'].includes(building.wallMaterial)
+          ? {...palette,wall:palette.wall.clone().lerp(edge.streetModules.stone,.24),wallFinish:FINISH.limeRender}
+          : palette;
+      const relief=edge.timber ? {remaining:30,top, palette:elevation} : recessed;
+      const displaysBefore=data.shopDisplays??0;
+      const used=housePlan?drawHouseWall(data,building,edge,lowerTop,elevation,housePlan,remainingBays):
+        buildFacade(data, building, edge, lowerTop, elevation, style, edgeBudget, lowerLevels, relief, balconyContexts?.get(edge.index));
+      if(edge.streetModules){
+        data.modularStreetFaces??=[];
+        data.modularStreetFaces.push({id:building.id,edge:edge.index,length:edge.length,
+          family:edge.streetModules.shop?.family,displays:(data.shopDisplays??0)-displaysBefore});
+      }
       zincDrainage(data,edge,building,lowerTop);
       remainingBays = Math.max(0,remainingBays-used);
       detailedBays += used;
@@ -1730,16 +2208,21 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
           return source!==-1&&!partyWalls.has(source);
         }),
       } : undefined;
+      const semoy=semoyShopPart(building.id);
+      const semoyFrame=semoy&&semoyShopFrame(terrain.anchor);
       for(const edge of perimeterEdges(upper.outer,true,-1)){
         const source=facadeEdges.find(candidate=>candidate.index===stepped.upper.edges[edge.index]);
         edge.face=source?.face??'side';
         edge.partyWall=source?.partyWall??false;
-        const used=buildFacade(data,upper,edge,top,palette,style,remainingBays,upperLevels,recessed,source?undefined:terrace);
+        const windows=!edge.partyWall&&semoy?.windows[source?.index];
+        const used=windows?
+          drawSemoyShopUpper(data,edge,lowerTop,top,palette,windows,source.index===5?1:0,semoyFrame):
+          buildFacade(data,upper,edge,top,palette,style,remainingBays,upperLevels,recessed,source?undefined:terrace);
         remainingBays=Math.max(0,remainingBays-used);
         detailedBays+=used;
       }
       data.setFacade();
-      buildRoof(data,upper,top,palette);
+      buildRoof(data,upper,top,palette,terrain.anchor);
       const lower=lowerStoreyRoof(building,stepped.lower.ring);
       buildRoof(data,lower,lowerTop,lower.roofStyle==='flat'
         ? {...palette,roof:fadedColor(0x75716a),roofFinish:FINISH.gravel} : palette);
@@ -1753,7 +2236,10 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
       gardenMasonry(data,garden,gardenSolids);
       gardenWalls.push(...garden);
     }
-    if (data.indices.length > indicesBefore) renderedBuildings.push(building);
+    if (data.indices.length > indicesBefore) {
+      renderedBuildings.push(building);
+      data.architectureMaterials||=renderedMasonry||!!frontage||!!heritage;
+    }
   }
   if (!data.indices.length) return null;
   const {geometry,stairs,bytes}=modelGeometry(data);
@@ -1762,6 +2248,11 @@ export function prepareBuildingMeshes(packet, terrain, {showUses,useModules,inte
       facadeModules: data.facadeModules,hasShutters:!!data.hasShutters,
       houseWindows:data.houseWindows??0,
       storefrontSigns:data.storefrontSigns??0,shopDisplays:data.shopDisplays??0,
+      shopFrontages:data.shopFrontages,shopWindows:data.shopWindows??0,architectureMaterials:!!data.architectureMaterials,
+      shopCornerFaces:data.shopCornerFaces,
+      modularStreetFaces:data.modularStreetFaces,
+      publicEntrances:data.publicEntranceStats,
+      timberFronts:data.timberFronts??0,
       triangles: data.indices.length / 3 + (stairs?.attributes.position.count ?? 0) / 3, bytes } };
 }
 
@@ -1877,13 +2368,13 @@ function stairMaterial(wood) {
   return material;
 }
 
-function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, wood, houseGlazing, shopSigns) {
+function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, wood, houseGlazing, shopSigns, shopGlazing) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 });
   if (!detailTexture) return material;
 
   // Reuse the terrain's tiny mipmapped detail texture. Metric UVs keep the
   // finish fixed on the mesh, including while the terrain anchor rebases.
-  material.customProgramCacheKey = () => `zerana-building-finish-v22/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}/${!!shopSigns}`;
+  material.customProgramCacheKey = () => `zerana-building-finish-v25/${!!scans}/${!!sky}/${!!facadeAtlas}/${interiors}/${!!wood}/${houseGlazing}/${!!shopSigns}/${shopGlazing}`;
   material.onBeforeCompile = shader => {
     if(scans)Object.assign(shader.uniforms,scans.uniforms);
     if(sky)Object.assign(shader.uniforms,sky.uniforms);
@@ -1917,6 +2408,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       ${sky ? skySampling : ''}
       ${wood ? WOOD_UNIFORMS : ''}
       ${houseGlazing ? houseWindowFunctions : ''}
+      ${shopGlazing ? shopRoomFunctions : ''}
       ${facadeAtlas ? `
       uniform sampler2D zeranaFacadeAtlas;
       uniform float zeranaFacadeReady;
@@ -1943,6 +2435,9 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       #include <color_fragment>
       float finish = floor(vBuildingFinish + 0.5);
       bool cutStone = finish==${FINISH.cutStone}.;
+      bool limeRender = finish==${FINISH.limeRender}.;
+      bool stoneTrim = finish==${FINISH.stoneTrim}.;
+      bool shopTimber = finish==${FINISH.shopTimber}.;
       vec2 meters = vBuildingMetricUv;
       vec2 pixelWidth = max(fwidth(meters), vec2(.001));
       float viewDistance=length(vViewPosition);
@@ -1951,7 +2446,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       float facadeSlot=encodedSlot<${STOREFRONT_SLOT}.?floor(mod(encodedSlot,${DAMAGE_SLOT_STRIDE}.)):0.;
       ${interiors ? `
       bool interiorWall = !gl_FrontFacing && vBuildingGroundHeights.y<99. && vBuildingGroundHeights.y>.015 &&
-        (finish==0. || finish==1. || finish==2. || finish==6. || finish==10. || cutStone);
+        (finish==0. || finish==1. || finish==2. || finish==6. || finish==10. || cutStone || limeRender);
       if(interiorWall){
         float wood = 1.-smoothstep(.085,.104,vBuildingGroundHeights.y);
         vec2 condition=texture2D(zeranaBuildingGrain,meters*.37).rb;
@@ -1959,27 +2454,37 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         diffuseColor.rgb=mix(plaster,vec3(.135,.082,.043)*(.82+.28*condition.y),wood);
         finish=wood>.52 ? ${FINISH.wood}. : ${FINISH.plaster}.;
         cutStone=false;
+        limeRender=false;
       }` : 'bool interiorWall=false;'}
       float plinth = 1.0 - smoothstep(.15,.37,vBuildingGroundHeights.y);
-      float masonryBase = float(finish==0. || finish==1. || finish==2. || finish==6. || finish==10. || cutStone);
+      float masonryBase = float(finish==0. || finish==1. || finish==2. || finish==6. || finish==10. || cutStone || limeRender);
       plinth *= interiorWall ? 0. : masonryBase;
       float contact = 1.0 - smoothstep(.015,.72,interiorWall ? vBuildingGroundHeights.y : vBuildingGroundHeights.x);
       diffuseColor.rgb *= mix(vec3(1.),vec3(.87,.83,.76),plinth);
       ${scans ? facadeWeathering : 'float facadeDamp=0., plasterLoss=0.;'}
       ${scans ? `
       float scanLayer=-1., period=1.;
-      if (finish==1. || cutStone) scanLayer=${SCAN.plaster}.;
+      if (finish==1. || cutStone || limeRender) scanLayer=${SCAN.plaster}.;
       if (finish==2.) {scanLayer=${SCAN.stone}.; period=2.;}
       if (finish==3.) {scanLayer=${SCAN.tile}.; period=2.;}
       if (finish==4.) {scanLayer=${SCAN.gravel}.; period=2.;}
       if (finish==6.) scanLayer=${SCAN.brick}.;
       if (finish==9.) {scanLayer=${SCAN.slate}.; period=3.;}
       if (finish==10.) {scanLayer=${SCAN.concrete}.; period=2.;}
+      if(stoneTrim){scanLayer=architectureScansReady>.5?${SCAN.ashlar}.:${SCAN.stone}.; period=2.3;}
+      if(shopTimber&&architectureScansReady>.5){scanLayer=${SCAN.shutterWood}.; period=1.36;}
+      if(limeRender&&gl_FrontFacing){
+        float baseHeight=.36+.14*smoothstep(.35,.68,wallExposure.r);
+        float base=1.-smoothstep(baseHeight-.035,baseHeight+.024,max(vBuildingGroundHeights.x,vBuildingGroundHeights.y));
+        diffuseColor.rgb*=mix(vec3(1.),vec3(.69,.66,.58),.68*base);
+        if(architectureScansReady>.5&&base>.55){scanLayer=${SCAN.plasteredStone}.; period=1.65;}
+      }
       vec2 scanUv=meters/period;
       ${interiors ? sampleScan.replace('if(scanWeight>0.){','scanWeight*=interiorWall ? .42 : 1.;\n  if(scanWeight>0.){') : sampleScan}` : ''}
       float materialRoughness = roughness;
       ${houseGlazing ? houseWindowSurface : 'bool houseWindow=false; float curtain=0.;'}
-      float glazing = (houseWindow || finish == 5.0 || finish == 12.0) ? 1. : 0.;
+      bool shopGlass = ${shopGlazing ? `finish==${FINISH.shopTimberGlass}.||finish==${FINISH.shopMetalGlass}.` : 'false'};
+      float glazing = (houseWindow || shopGlass || finish == 5.0 || finish == 12.0) ? 1. : 0.;
       if (glazing>.0) {
         materialRoughness = .27;
         if(houseWindow)materialRoughness=mix(.22,.91,curtain);
@@ -2046,6 +2551,13 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
           float line = 1.0 - smoothstep(.024, .024 + min(.15, aa), seam);
           contrast -= .24 * line * (1.0 - smoothstep(.09, .44, aa));
           materialRoughness = finish == 7.0 ? .80 : .52;
+        } else if(shopTimber){
+          float paint=smoothstep(.66,.83,.5*grain.r+.5*grain.g);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.23,.15,.087),.31*paint*closeDetail);
+          materialRoughness=.72+.24*grain.g;
+        } else if(finish==${FINISH.awning}.){
+          contrast+=.085*(grain.r-.5)+.055*cos(meters.x*26.);
+          materialRoughness=.92;
         } else if (finish == 4.0 || finish == 10.0) {
           contrast += .16 * grain.g;
           materialRoughness = .90 + .08 * grain.g;
@@ -2149,6 +2661,10 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
       #include <aomap_fragment>
       reflectedLight.indirectDiffuse *= 1. - .47 * contact;
       reflectedLight.indirectSpecular *= 1. - .56 * contact;
+      ${sky ? `if(gl_FrontFacing&&!interiorWall&&(limeRender||stoneTrim||shopTimber)){
+        float bounce=(1.-districtSkyNight)*closeDetail*(1.-.61*contact);
+        reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(.19,.168,.135)*bounce;
+      }` : ''}
     `).replace('#include <roughnessmap_fragment>', /* glsl */`
       #include <roughnessmap_fragment>
       roughnessFactor = ${scans ? 'mix(materialRoughness,max(.35,scanSurface.b),scanWeight)' : 'materialRoughness'};
@@ -2158,9 +2674,14 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
     if(scans)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
       '#include <normal_fragment_maps>\n'+scanNormal);
     shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
+      ${shopGlazing ? `if(shopGlass&&gl_FrontFacing&&viewDistance<56.){
+        vec3 room=shopDisplayRoom(vBuildingGrid.xy,normalize(vViewPosition),normal,finish==${FINISH.shopTimberGlass}.);
+        ${sky ? 'room*=mix(1.,.26,districtSkyNight);' : ''}
+        outgoingLight=mix(room,outgoingLight,smoothstep(22.,56.,viewDistance));
+      }` : ''}
       ${houseGlazing ? `if(houseWindow&&gl_FrontFacing){
         vec3 room=houseRoomColor(vBuildingGrid.xy,normalize(vViewPosition),normal,facadeSlot);
-        ${sky ? 'room*=mix(1.,.095,districtSkyNight);' : ''}
+        ${sky ? houseWindowNight : ''}
         outgoingLight=mix(room,outgoingLight,curtain);
       }` : ''}
       ${sky ? `if(glazing>.001 && districtSkyEnabled>.5 && (!houseWindow || gl_FrontFacing)){
@@ -2168,7 +2689,7 @@ function buildingMaterial(detailTexture, scans, sky, facadeAtlas, interiors, woo
         vec3 ray=inverseTransformDirection(reflect(-eye,normal),viewMatrix);
         float fresnel=pow(1.-clamp(dot(eye,normal),0.,1.),3.);
         vec3 reflection=mix(vec3(.07,.09,.085)*(1.-.7*districtSkyNight),sampleDistrictSky(ray),smoothstep(-.12,.10,ray.y));
-        float amount=houseWindow ? .19+.62*fresnel-.09*curtain : .24+.48*fresnel;
+        float amount=${shopGlazing ? 'shopGlass ? shopGlassReflection(fresnel) :' : ''} houseWindow ? .19+.62*fresnel-.09*curtain : .24+.48*fresnel;
         outgoingLight=mix(outgoingLight,reflection,glazing*amount);
       }` : ''}
       if(fractureEdge>.001){
@@ -2310,6 +2831,7 @@ export class BuildingView {
     }
     const atlas = stats.facadeModules ? this.loadFacadeAtlas() : undefined;
     const wood = !this.showUses&&(stats.hasShutters||doors.some(door=>door.storeys>0))?this.loadInteriorWood():undefined;
+    if(stats.architectureMaterials)this.view.scans?.loadArchitecture?.();
     if(stats.storefrontSigns&&this.view.renderer&&this.shopSigns&&!this.storefrontAtlasLoading&&typeof document!=='undefined'){
       const controller=this.storefrontAtlasController=new AbortController();
       this.storefrontAtlasLoading=this.loadStorefrontAtlas(controller.signal).then(texture=>{
@@ -2318,9 +2840,12 @@ export class BuildingView {
       },()=>{ /* Storefronts keep their fascia if neither canvas can draw the lettering. */ });
     }
     const material = buildingMaterial(this.view.surfaceDetail,
-      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length,wood,!!stats.houseWindows,this.shopSigns);
+      this.showUses ? null : this.view.scans, this.showUses ? null : this.view.daySky, atlas,!!doors.length,wood,!!stats.houseWindows,
+      this.shopSigns,!!stats.shopWindows);
     if (doors.length) material.side = THREE.DoubleSide;
     const stairFinish=stairs ? stairMaterial(wood) : null;
+    this.view.detailReveal?.apply(material);
+    if(stairFinish)this.view.detailReveal?.apply(stairFinish);
     const resources=stairs ? [geometry,material,stairs,stairFinish] : [geometry,material];
     try {
       const mesh = new THREE.Mesh(geometry, material);
@@ -2377,7 +2902,7 @@ export class BuildingView {
     }
     mesh.castShadow=mesh.receiveShadow=true;
     for (const resource of resources) this.view.own(resource);
-    return {handle,plan,mesh,resources,bytes,uploads:[mesh,...mesh.children]};
+    return {handle,plan,mesh,resources,bytes,uploads:[mesh,...mesh.children.filter(child=>child.isMesh)]};
   }
 
   compileInterior({mesh}) {

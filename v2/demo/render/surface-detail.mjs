@@ -316,6 +316,11 @@ const ROAD = district => /* glsl */`
       diffuseColor.rgb*=mix(vec3(1.),vec3(.67,.69,.59),footing);
     }
     diffuseColor.rgb*=mix(.91,1.09,zeranaDetail.g);
+  } else if (stoneSetts || settFrontage) {
+    float channel=stoneSetts ? 1.-smoothstep(.028,.15+antialias,across) : 0.;
+    float moisture=smoothstep(.35,.76,zeranaDetail.r);
+    diffuseColor.rgb*=mix(vec3(1.),vec3(.69,.73,.75),channel*(.45+.30*moisture));
+    diffuseColor.rgb*=.91+.18*zeranaDetail.g;
   } else if (mode == ${ROAD_MATERIAL_MODE.steppingStones}.) {
     float station=vZeranaRoad.x/.77;
     float joint=1.-smoothstep(.078,.078+clamp(fwidth(station),.006,.17),abs(fract(station+.5)-.5));
@@ -383,9 +388,11 @@ const ROAD_CLASSIFICATION = district => /* glsl */`
   bool stoneWall = mode==${ROAD_MATERIAL_MODE.stoneWall}.||wetQuay;
   bool ballast = mode==${ROAD_MATERIAL_MODE.ballast}.;
   bool steelRail = mode==${ROAD_MATERIAL_MODE.steelRail}.;
+  bool stoneSetts = mode==${ROAD_MATERIAL_MODE.stoneSetts}.;
+  bool settFrontage = mode==${ROAD_MATERIAL_MODE.settFrontage}.;
   float quayFilm=0.;
   // Mode zero also carries the structure-only bridge faces.
-  bool concrete = mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}. || mode==${ROAD_MATERIAL_MODE.steppingStones}.
+  bool concrete = stoneSetts || settFrontage || mode==8. || mode==${ROAD_MATERIAL_MODE.paving}. || mode==${ROAD_MATERIAL_MODE.curb}. || mode==${ROAD_MATERIAL_MODE.steppingStones}.
     || (mode<.5 && dot(diffuseColor.rgb,vec3(.333))>.14) ${district ? '' : '|| (mode==3. && abs(vZeranaRoad.y)>.76)'};
   bool asphalt = !earth && !concrete && !stoneWall && !ballast && !steelRail && vZeranaRoadUp>.58;
 `;
@@ -442,6 +449,7 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     float scanLayer=${SCAN.asphalt}., scanPeriod=${road ? '2.7' : '4.'};
     ${road ? `
       if(concrete){scanLayer=${SCAN.concrete}.; scanPeriod=2.;}
+      if(stoneSetts||settFrontage){scanLayer=${SCAN.pavers}.; scanPeriod=1.48;}
       if(earth||ballast){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
       if(stoneWall){scanLayer=${SCAN.stone}.; scanPeriod=4.;}
     ` : shore || retaining ? `

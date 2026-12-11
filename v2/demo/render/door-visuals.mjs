@@ -3,6 +3,8 @@ import {
   RepeatWrapping, SphereGeometry, SRGBColorSpace, TextureLoader, Vector2,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { skySampling } from './day-sky.mjs';
+import { shopRoomFunctions } from './shop-architecture.mjs';
 
 const WOOD_TEXTURES=[
   new URL('../assets/streets/door-wood.webp',import.meta.url).href,
@@ -43,7 +45,7 @@ function timberGeometry() {
   return merge(parts);
 }
 
-function glazedFrame() {
+function glazedFrame(shop = false) {
   return merge([
     new BoxGeometry(.08,1,1).translate(-.46,0,0),
     new BoxGeometry(.08,1,1).translate(.46,0,0),
@@ -51,6 +53,7 @@ function glazedFrame() {
     new BoxGeometry(.84,.070,1).translate(0,-.465,0),
     new BoxGeometry(.84,.048,.8).translate(0,-.22,0),
     new BoxGeometry(.028,.73,.68).translate(0,.11,0),
+    ...(shop ? [new BoxGeometry(.84,.229,.64).translate(0,-.3595,0)] : []),
   ]);
 }
 
@@ -65,6 +68,19 @@ function hardwareGeometry() {
     );
   }
   return merge(parts);
+}
+
+function shopDoorFrame() {
+  return merge([
+    woodPart(-.5,-.397,-.5,.5,1,true),
+    woodPart(.397,.5,-.5,.5,1,true),
+    woodPart(-.397,.397,.418,.5,1,false),
+    woodPart(-.397,.397,-.5,-.176,.58,true),
+    woodPart(-.397,.397,-.5,-.418,1,false),
+    woodPart(-.397,.397,-.229,-.142,1,false),
+    woodPart(-.026,.026,-.426,-.211,.84,true),
+    woodPart(-.020,.020,-.142,.418,.72,true),
+  ]);
 }
 
 function rollerMaterial() {
@@ -84,6 +100,36 @@ function rollerMaterial() {
   return material;
 }
 
+function doorGlass(sky, timber) {
+  const material=new MeshStandardMaterial({roughness:.29,metalness:.21});
+  const paneVaryings='varying vec2 vDoorPane; varying float vDoorFace;\n';
+  material.customProgramCacheKey=()=>`district-door-glazing/${!!sky}/${timber}`;
+  material.onBeforeCompile=shader=>{
+    if(sky)Object.assign(shader.uniforms,sky);
+    shader.vertexShader=paneVaryings+shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\nvDoorPane=uv; vDoorFace=abs(normal.z);');
+    shader.fragmentShader=paneVaryings+shader.fragmentShader
+      .replace('#include <common>',`#include <common>
+        ${sky ? skySampling : ''}
+        ${shopRoomFunctions}`)
+      .replace('#include <opaque_fragment>',`
+        if(vDoorFace>.9){
+          vec3 eye=normalize(vViewPosition);
+          vec3 room=shopDisplayRoom(vec2(1.-vDoorPane.x,vDoorPane.y),eye,normal,${timber});
+          ${sky ? `room*=mix(1.,.26,districtSkyNight);
+            if(districtSkyEnabled>.5){
+              float fresnel=pow(1.-clamp(dot(eye,normal),0.,1.),3.);
+              vec3 ray=inverseTransformDirection(reflect(-eye,normal),viewMatrix);
+              vec3 reflection=mix(vec3(.07,.09,.085)*(1.-.7*districtSkyNight),sampleDistrictSky(ray),smoothstep(-.12,.10,ray.y));
+              room=mix(room,reflection,shopGlassReflection(fresnel));
+            }` : ''}
+          outgoingLight=mix(room,outgoingLight,smoothstep(22.,56.,length(vViewPosition)));
+        }
+        #include <opaque_fragment>`);
+  };
+  return material;
+}
+
 /** Repeated joinery shares one geometry and material per surface. Only the
  * instance matrices change as the same leaf used by collision moves. */
 export class DoorVisuals {
@@ -92,14 +138,21 @@ export class DoorVisuals {
     this.placement=new Object3D();
     this.textures=[];
     this.timber=new MeshStandardMaterial({roughness:.87,normalScale:new Vector2(.53,.53)});
+    this.shopTimber=new MeshStandardMaterial({roughness:.75,normalScale:new Vector2(.29,.29)});
     this.frame=new MeshStandardMaterial({roughness:.68,metalness:.11});
-    this.glass=new MeshStandardMaterial({roughness:.29,metalness:.21});
+    const glass=new MeshStandardMaterial({roughness:.29,metalness:.21});
+    const shopGlass=doorGlass(view?.daySky?.uniforms,false);
+    const timberGlass=doorGlass(view?.daySky?.uniforms,true);
     this.roller=rollerMaterial();
     this.brass=new MeshStandardMaterial({color:0x9a7951,roughness:.37,metalness:.56});
     const brass=hardwareGeometry();
     this.parts={
       timber:[[timberGeometry(),this.timber,true],[brass,this.brass,false]],
-      glazed:[[glazedFrame(),this.frame,true],[new BoxGeometry(.84,.89,.28).translate(0,.008,0),this.glass,true],[brass,this.brass,false]],
+      glazed:[[glazedFrame(),this.frame,true],[new BoxGeometry(.84,.89,.28).translate(0,.008,0),glass,true],[brass,this.brass,false]],
+      'shop-metal':[[glazedFrame(true),this.frame,true],
+        [new BoxGeometry(.84,.688,.28).translate(0,.100,0),shopGlass,false],[brass,this.brass,false]],
+      'shop-timber':[[shopDoorFrame(),this.shopTimber,true],
+        [new BoxGeometry(.795,.561,.26).translate(0,.138,0),timberGlass,false],[brass,this.brass,false]],
       roller:[[new BoxGeometry(1,1,1),this.roller,true],[new BoxGeometry(.15,.024,.10),this.brass,false]],
     };
   }
@@ -124,14 +177,28 @@ export class DoorVisuals {
       this.timber.normalMap=normal;
       this.timber.roughnessMap=roughness;
       this.timber.needsUpdate=true;
+      this.shopTimber.normalMap=normal;
+      this.shopTimber.roughnessMap=roughness;
+      this.shopTimber.needsUpdate=true;
     });
     await this.loading;
   }
 
+  compile(meshes) {
+    if(!this.view?.renderer || !meshes.length)return;
+    const staged=new Object3D();
+    staged.add(...meshes);
+    try {
+      return this.view.renderer.compileAsync(staged,this.view.camera,this.view.scene);
+    } finally {
+      staged.clear();
+    }
+  }
+
   stage(plans) {
-    const visuals=plans.map(()=>[]),meshes=[],families={timber:[],glazed:[],roller:[]};
+    const visuals=plans.map(()=>[]),meshes=[],families={timber:[],glazed:[],'shop-metal':[],'shop-timber':[],roller:[]};
     for(const [index,plan] of plans.entries()){
-      const family=families[plan.loading?'roller':plan.glass?'glazed':'timber'];
+      const family=families[plan.loading?'roller':plan.glass?plan.joinery??'glazed':'timber'];
       family.push(index);
       if(plan.sliding)family.push(index);
     }
@@ -139,6 +206,8 @@ export class DoorVisuals {
       if(!indices.length)continue;
       const parts=this.parts[style].map(([geometry,material,shadow],i)=>{
         this.view?.haze?.apply(material);
+        this.view?.radiance?.apply(material);
+        this.view?.detailReveal?.apply(material);
         const mesh=new InstancedMesh(geometry,material,indices.length);
         mesh.name=`door-${style}-${i}`;
         mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -148,7 +217,7 @@ export class DoorVisuals {
         return mesh;
       });
       meshes.push(...parts);
-      const leaf=parts[0],hardware=parts.at(-1),pane=style==='glazed'?parts[1]:null;
+      const leaf=parts[0],hardware=parts.at(-1),pane=parts.length===3?parts[1]:null;
       for(const [slot,index] of indices.entries()){
         const plan=plans[index];
         leaf.setColorAt(slot,plan.color);

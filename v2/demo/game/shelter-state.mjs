@@ -13,7 +13,8 @@ export function newShelter(seed = Math.floor(Math.random() * 2 ** 32)) {
 }
 
 const validRoom = value => typeof value === 'string' && value.length > 0 && value.length <= 384 && !/[\u0000-\u001f\u007f]/.test(value);
-const validItem = value => Number.isInteger(value) && value >= 0 && value < 32;
+// Indices 24–31 were reserved for the removed authored containers.
+const validItem = value => Number.isInteger(value) && value >= 0 && value < 24;
 const positionValid = value => Array.isArray(value) && value.length === 3 && value.every(n => Number.isFinite(n) && Math.abs(n) < 2000);
 const positive = value => Number.isFinite(value) && value > 0 ? value : 0;
 const changeKey = (room, item) => `${room}\u0000${item}`;

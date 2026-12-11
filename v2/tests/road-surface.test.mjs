@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRoadGraph } from '../dist/generation/roads/kernel.js';
 import { buildRoadSurface, validateRoadSurface, roadSurfaceBytes, ROAD_SURFACE_LIMITS } from '../dist/generation/roads/surface.js';
-import { roadFootprints, metricAt } from '../dist/generation/roads/footprint.js';
+import { collectRoadCrossings, roadFootprints, metricAt } from '../dist/generation/roads/footprint.js';
 import { resolveRoadSurfaceStyle, ROAD_MATERIAL_MODE } from '../dist/generation/roads/surface-style.js';
 import { cross2, intersectConvex, partitionConvex, signedArea } from '../dist/generation/roads/convex.js';
 import { normalizeMapboxRoad } from '../dist/providers/vectors/mapbox-roads.js';
@@ -60,6 +60,26 @@ test('ribbon whose centerline is exactly at the cell border covers BOTH cells',(
 test('a centerline outside a cell can still contribute its road edge inside',()=>{
  const g=graph([[[2050,-100],[2050,4200]]]);assert.ok(buildRoadSurface(g,terrain()).triangleCount>0);
 });
+test('sett frontage reaches the wall on the terrain without overlapping the roadway',()=>{
+ const t=terrain(), g=buildRoadGraph([tile([[[-100,1024],[4200,1024]]],
+   {props:{class:'pedestrian',type:'pedestrian',surface:'sett'}})]);
+ const [mx,my]=metricAt([.5,.5]);
+ const center=.5+1024/(4096*2**16);
+ const wall=center+4/my,oppositeWall=center-4/my;
+ const x=.5+10/mx,right=.5+50/mx, overlap=center+1/my;
+ const oppositeOverlap=center-1/my;
+ const p=buildRoadSurface(g,t,undefined,{streetDetails:true,paintOnly:true,
+   settFrontages:[[[x,overlap],[right,overlap],[right,wall],[x,wall]],
+     [[x,oppositeOverlap],[right,oppositeOverlap],[right,oppositeWall],[x,oppositeWall]]]});
+ validateRoadSurface(p,t);
+ const modes=new Set(p.paintCoordinates.filter((_,i)=>i%3===2));
+ assert.ok(modes.has(ROAD_MATERIAL_MODE.stoneSetts)&&modes.has(ROAD_MATERIAL_MODE.settFrontage));
+ const triangles=uvTriangles(p);
+ const frontageArea=triangles.reduce((area,triangle,i)=>p.paintCoordinates[p.indices[i*3]*3+2]===ROAD_MATERIAL_MODE.settFrontage?
+   area+Math.abs(signedArea(triangle)):area,0)/(2**34)*mx*my;
+ assert.ok(Math.abs(frontageArea-2*40*(4-1.5))<.05,`frontage area ${frontageArea}`);
+ assert.equal(p.walkableIndices.length,0);
+});
 for(const [roadClass,mode] of [['primary',2],['street',0]])test(`${roadClass} uses the same road metric and phase across WorldCell seams`,()=>{
  const g=buildRoadGraph([tile([[[-100,1024],[4200,1024]]],{props:{class:roadClass}})]);
  const details={streetDetails:true};
@@ -77,7 +97,7 @@ for(const [roadClass,mode] of [['primary',2],['street',0]])test(`${roadClass} us
  assert.ok(west.some(([along,across])=>along>1&&Math.abs(across)>.9));
  for(const [along,across] of west)assert.ok(east.some(p=>Math.abs(p[0]-along)<.001&&Math.abs(p[1]-across)<.001));
  const t=terrain();
- assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(ROAD_MATERIAL_MODE.steelRail+1)},t),/CONTRACT/);
+ assert.throws(()=>validateRoadSurface({...a,paintCoordinates:new Float32Array(a.paintCoordinates.length).fill(ROAD_MATERIAL_MODE.settFrontage+1)},t),/CONTRACT/);
 });
 test('ground railway rails cross asphalt while ballast stops at the road',()=>{
  const railway={attributes:props({class:'major_rail',type:'rail',surface:undefined,layer:undefined}),lines:[[[300,1024],[1700,1024]]]};
@@ -309,6 +329,36 @@ test('a crossing trace paints the carriageway without adding pavement over open 
   .filter(i=>painted.paintCoordinates[3*i+2]===4);
  assert.ok(zebra.length>0);
  assert.ok(zebra.every(i=>Math.abs(painted.positions[3*i+2])<2.76));
+});
+
+test('a surveyed crossing replaces source fragments and keeps the paint phase across a cell seam',()=>{
+ const coord=(x,y)=>[.5+x/(4096*2**16),.5+y/(4096*2**16)];
+ const source=tile([],{features:[
+  {attributes:props(),lines:[[[2048,200],[2048,1800]]]},
+  {attributes:props({class:'path',type:'crossing'}),lines:[[[2000,1024],[2048,1024],[2100,1025]]]},
+ ]});
+ const g=buildRoadGraph([source]);
+ const crossing={key:'survey',a:coord(2000,1024),b:coord(2100,1025)};
+ const [u,v]=coord(2048,1024);
+ const seam=(t,x)=>{
+  const crossings=collectRoadCrossings(g,t.id,[{u,v}], [crossing]);
+  assert.deepEqual(crossings.map(mark=>mark.key),['survey']);
+  const packet=buildRoadSurface(g,t,undefined,{streetDetails:true,crossings});
+  return [...packet.uvs.keys()].filter(i=>i%2===0&&Math.abs(packet.uvs[i]-x)<1e-7&&packet.paintCoordinates[i/2*3+2]===4)
+    .map(i=>[...packet.paintCoordinates.slice(i/2*3,i/2*3+2)]);
+ };
+ const west=seam(terrain(),1),east=seam(terrain(65537),0);
+ assert.ok(west.length>=2&&east.length>=2);
+ for(const [along,across] of west)assert.ok(east.some(([a,b])=>Math.abs(a-along)<.001&&Math.abs(b-across)<.001));
+});
+
+test('a mapped level platform excludes inferred curbs while the outer sidewalk stays raised',()=>{
+ const t=terrain(), g=graph([[[100,1024],[1950,1024]]]);
+ const coord=(x,y)=>[.5+x/(4096*2**16),.5+y/(4096*2**16)];
+ const levelRoadAreas=[[[90,1040],[1960,1040],[1960,1065],[90,1065]].map(([x,y])=>coord(x,y))];
+ const packet=buildRoadSurface(g,t,undefined,{streetDetails:true,levelRoadAreas});
+ assert.ok(packet.walkableIndices.length>0);
+ assert.ok(packet.walkableIndices.every(index=>packet.uvs[index*2+1]>.5));
 });
 
 test('a secondary road gains a walkable curb only where the frontage reaches the full sidewalk width',()=>{

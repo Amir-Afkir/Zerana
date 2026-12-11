@@ -29,6 +29,9 @@ export interface BridgeProfile {
   readonly attributes: RoadAttributes;
   readonly widthMeters: number;
   readonly roadwayWidthMeters?: number;
+  readonly sidewalkWidthsMeters?: readonly [negativeSide: number, positiveSide: number];
+  readonly parapetSides?: readonly (-1 | 1)[];
+  readonly markedRoadway?: false;
   readonly thicknessMeters: number;
   readonly structuralStyle?: BridgeStructuralStyle;
   readonly spanStartMeters?: number;
@@ -44,6 +47,13 @@ export interface BridgeProfile {
   readonly embeddedRoadway?: true;
   readonly coveredClearanceMeters?: number;
   readonly buriedSpan?: readonly [startMeters: number, endMeters: number];
+  readonly railOffsetsMeters?: readonly number[];
+  readonly masonryVault?: {
+    readonly openingsMeters: readonly number[];
+    readonly springingDepthMeters: number;
+    readonly crownDepthMeters: number;
+    readonly foundationDepthMeters: number;
+  };
   readonly rampSourceKeys?: readonly string[];
   readonly rampOpenings?: readonly {readonly distanceMeters:number;readonly radiusMeters:number;readonly side:-1|1}[];
   readonly stations: readonly BridgeStation[];
@@ -54,6 +64,31 @@ export const BRIDGE_PROFILE_LIMITS = Object.freeze({maxProfiles:64,maxStationsPe
   maxKeyLength:256,maxSpanMeters:450,maxApproachMeters:52,maxRampTaperMeters:64,maxGrade:.16,minUndersideClearanceMeters:2.2});
 
 export const bridgeSidewalkTaperMeters = (length: number): number => Math.min(5, length / 4);
+
+/** Share the stone silhouette between the detailed bridge and the distant scene. */
+export function* masonryVaultStrips(profile: BridgeProfile, length: number) {
+  const vault=profile.masonryVault;
+  if(!vault?.openingsMeters.length)return;
+  const {openingsMeters,springingDepthMeters,crownDepthMeters,foundationDepthMeters}=vault;
+  const begin=Math.max(0,profile.spanStartMeters??0),end=Math.min(length,profile.spanEndMeters??length);
+  const pierCount=openingsMeters.length-1;
+  const pierSpace=end-begin-openingsMeters.reduce((total,width)=>total+width,0);
+  if(pierSpace<0||pierCount>0&&pierSpace===0)return;
+  const pierWidth=pierCount ? pierSpace/pierCount : 0;
+  const steps=12;
+  const depth=(i:number)=>springingDepthMeters-(springingDepthMeters-crownDepthMeters)*Math.sqrt(1-(2*i/steps-1)**2);
+  let start=begin;
+  for(const [index,width] of openingsMeters.entries()){
+    for(let i=1;i<=steps;i++){
+      yield {from:start+width*(i-1)/steps,to:start+width*i/steps,
+        fromDepth:depth(i-1),toDepth:depth(i),pier:false};
+    }
+    start+=width;
+    if(index===openingsMeters.length-1)break;
+    yield {from:start,to:start+pierWidth,fromDepth:foundationDepthMeters,toDepth:foundationDepthMeters,pier:true};
+    start+=pierWidth;
+  }
+}
 
 const LIMITS=BRIDGE_PROFILE_LIMITS;
 const PORT_GAP_METERS=.25;

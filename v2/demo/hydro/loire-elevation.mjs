@@ -3,6 +3,7 @@ import { compileElevationSurvey, elevationSurveyTiles } from './elevation-survey
 import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { value } from '../../src/generation/roads/exact.ts';
 import { fetchSurveyAsset } from '../regional/survey-download.mjs';
+import { georgeVDeck, georgeVRoadEnds } from '../regional/sites/orleans/george-v.mjs';
 
 function surveySite(key,asset,[west,south,east,north],featherMeters,refinements,wallThicknessMeters){
   const tiles=elevationSurveyTiles([...regionalMercator([west,north]),...regionalMercator([east,south])]);
@@ -101,7 +102,8 @@ export async function applyLoireElevation(source,evidence){
   const quayWalls=survey.quays.map(wall=>({...wall,stations:wall.stations.map(station=>({...station,
     bottomMeters:station.bottomMeters+offset,topMeters:station.topMeters+offset,
   }))}));
-  const surveyedBridges=survey.bridges.map(bridge=>({...bridge,stations:bridge.stations.map(station=>({...station,
+  const bridges=site.key==='loire-lidar' ? [...survey.bridges,georgeVDeck] : survey.bridges;
+  const surveyedBridges=bridges.map(bridge=>({...bridge,stations:bridge.stations.map(station=>({...station,
     heightMeters:station.heightMeters+offset,
   }))}));
   return {...measured,refinedReliefTiles:site.refinedReliefTiles,quayWalls,surveyedBridges};
@@ -115,13 +117,26 @@ export function applyLoireBridgeSurvey(source,graph){
     const first=bridge.stations[0],last=bridge.stations.at(-1);
     const [mx,my]=metricAt([first.u,first.v]);
     const near=(p,end)=>Math.hypot((value(p.u)-end.u)*mx,(value(p.v)-end.v)*my)<8;
+    const shared=bridge.key===georgeVDeck.key;
+    const [start,end]=shared?georgeVRoadEnds.map(([u,v])=>({u,v})):[first,last];
     const matches=graph.edges.filter(({attributes,a,b})=>attributes.structure==='bridge'&&
-      (near(a,first)&&near(b,last)||near(b,first)&&near(a,last)));
+      (!shared||attributes.category==='TERTIARY')&&
+      (near(a,start)&&near(b,end)||near(b,start)&&near(a,end)));
     if(matches.length!==1)continue;
     const edge=matches[0];
     replaced.add(edge.key);
-    profiles.push({...bridge,attributes:edge.attributes,roadwayWidthMeters:bridge.widthMeters,
-      structuralStyle:'beam',supports:[]});
+    if(shared){
+      const dx=(last.u-first.u)*mx,dy=(last.v-first.v)*my,length=Math.hypot(dx,dy);
+      const onDeck=point=>{
+        const x=(value(point.u)-first.u)*mx,y=(value(point.v)-first.v)*my;
+        const station=(x*dx+y*dy)/length;
+        return station>=0&&station<=length&&Math.abs((dx*y-dy*x)/length)<=bridge.widthMeters/2;
+      };
+      for(const path of graph.edges)if(path.attributes.structure==='bridge'&&path.attributes.layer===edge.attributes.layer&&
+        onDeck(path.a)&&onDeck(path.b))replaced.add(path.key);
+    }
+    profiles.push({...bridge,attributes:edge.attributes,roadwayWidthMeters:bridge.roadwayWidthMeters??bridge.widthMeters,
+      structuralStyle:bridge.structuralStyle??'beam',supports:[]});
   }
   return {graph:replaced.size?{...graph,edges:graph.edges.filter(edge=>!replaced.has(edge.key))}:graph,profiles};
 }

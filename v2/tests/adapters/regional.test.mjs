@@ -59,6 +59,7 @@ test('cadastral extracts load by region and retain whole parcels at playable-cel
     [-122.4075973,37.7721662,'converse/2026-12-01'],
     [1.905035,47.906345,'orleans-centre/2026-09'],
     [1.94986988,47.9320312,'semoy/2026-09'],
+    [1.951859,47.931374,'semoy/2026-09'],
   ]){
     const position=geodeticDegrees(lon,lat,0);
     const region=scheme.getCellAt(position,16),cell=scheme.getCellAt(position,19);

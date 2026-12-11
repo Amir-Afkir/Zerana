@@ -131,6 +131,24 @@ export function planMapboxElevationTiles(cells, zoom, subdivisions) {
   return [...tiles.values()].sort((a,b) => a.y - b.y || a.x - b.x);
 }
 
+async function cachedRasterRequest(url,signal,elevation,onAttempt,byteCache) {
+  // Cache keys contain neither the public token nor the query string.
+  const key=new URL(url).pathname,hit=byteCache?.get(key);
+  if(hit){aborted(signal);return hit;}
+  const payload=await requestBytes(url,signal,elevation,onAttempt);
+  aborted(signal);
+  byteCache?.set(key,payload,payload.bytes.byteLength+256);
+  return payload;
+}
+
+export async function warmMapboxElevation({cells,subdivisions,token,signal,byteCache,onHttpAttempt}){
+  const zoom=Math.min(cells[0].level,15);
+  for(const id of planMapboxElevationTiles(cells,zoom,subdivisions)){
+    const url=mapboxTileUrl('elevation',id,token);
+    await cachedRasterRequest(url,signal,true,onHttpAttempt,byteCache);
+  }
+}
+
 /** Session-scoped, bounded parallel loading. No persistence, token storage or background prefetch. */
 export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview, signal, onProgress = () => {}, byteCache = null, elevationCache = null, onHttpAttempt = () => {}, layers = 'terrain', focus, onFirstRelief, concurrency = CONCURRENCY }) {
   if (!['all','terrain','imagery'].includes(layers)) throw new Error('INVALID_RASTER_LAYERS');
@@ -152,15 +170,7 @@ export async function loadMapboxPatch({ cells, subdivisions, token, allowPreview
   const heights = [], colours = [], evidence = [], attributions = []; let cursor = 0, completed = 0, failure, httpAttempts = 0;
   let previewPublished = false;
   const onAttempt = () => { onHttpAttempt(); httpAttempts++; };
-  const cachedRequest = async (url, signal, elevation, onAttempt) => {
-    // This cache is session-scoped and bound to one public-token/provider config.
-    // Neither the key nor persisted diagnostics contain the query/token.
-    const key = new URL(url).pathname, hit = byteCache?.get(key);
-    if (hit) { aborted(signal); return hit; }
-    const payload = await requestBytes(url, signal, elevation, onAttempt);
-    byteCache?.set(key, payload, payload.bytes.byteLength + 256);
-    return payload;
-  };
+  const cachedRequest=(url,signal,elevation,onAttempt)=>cachedRasterRequest(url,signal,elevation,onAttempt,byteCache);
   try {
     // Attribution is part of each provider response contract. It is never inserted as raw HTML.
     for (const layer of [...(dem.length ? ['elevation'] : []), ...(imagery.length ? ['imagery'] : [])]) {

@@ -4,6 +4,23 @@ import { DAMAGE_SLOT_STRIDE } from './window-condition.mjs';
 export const HOUSE_GLASS = 17;
 export const HOUSE_WINDOW_SLOT = 5;
 
+/** Stable light selection per window. Save and tile reloads preserve the pattern. */
+export function houseWindowLight(seed, edge, station, sill){
+  let state=(seed^Math.imul(edge+1,0x45d9f3b)^Math.imul(Math.round(station*10),0x27d4eb2d)^
+    Math.imul(Math.round(sill*10),0x165667b1))>>>0;
+  state=Math.imul(state^(state>>>16),0x7feb352d)>>>0;
+  return ((state^(state>>>15))>>>0)/4294967295;
+}
+
+export const houseWindowNight = /* glsl */`
+  float occupancy=vBuildingWindowBand.x;
+  float lamp=smoothstep(.35,.8,districtSkyNight)*smoothstep(.72,.93,occupancy)
+    *(1.-step(${DAMAGE_SLOT_STRIDE*3}.,damage));
+  vec3 lit=mix(vec3(.43,.24,.14),vec3(.69,.46,.24),smoothstep(.77,1.,occupancy));
+  room=room*mix(1.,.095,districtSkyNight)+lit*lamp;
+  outgoingLight+=lit*lamp*curtain*.22;
+`;
+
 const curtainWidth = /* glsl */`
   vec2 houseCurtainWidth(float slot) {
     if(slot>7.5) return vec2(0.,.24);

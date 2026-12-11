@@ -12,6 +12,7 @@ import { syntheticDistrictRoadLines } from '../../src/generation/buildings/synth
 import { applyRoofSurvey,loadRoofSurvey,ROOF_SURVEY_CREDIT } from '../regional/roof-survey.mjs';
 import { STATION_OSM_CREDIT } from '../regional/sites/orleans/station-survey.mjs';
 import { applyLoireTrailSurvey, LOIRE_TRAIL_CREDIT } from '../regional/trail-survey.mjs';
+import { applyAccessLaneSurvey } from '../regional/access-lane-survey.mjs';
 
 export const ROAD_HTTP_LIMIT=32;
 const TILESET='mapbox.mapbox-streets-v8';
@@ -65,7 +66,7 @@ export class RoadSource {
     this.token=null;this.metadata=null;this.decodedSnapshots=0;
   }
   get accountedBytes(){return this.cache.bytes+this.encoded.bytes;}
-  async load(cells,token,signal,grant,onHttpAttempt=()=>{},includeBuildings=false,concurrency=1){
+  async load(cells,token,signal,grant,onHttpAttempt=()=>{},includeBuildings=false,concurrency=1,encodedOnly=false){
     if(!isPublicMapboxToken(token)||!Number.isInteger(grant)||grant<0||grant>ROAD_HTTP_LIMIT||
       ![1,2].includes(concurrency))throw new Error('ROAD_REQUEST_CONTRACT');
     if(this.token!==token){this.cache.clear();this.encoded.clear();this.metadata=null;this.token=token;this.decodedSnapshots=0;}
@@ -94,6 +95,18 @@ export class RoadSource {
     try{
       if(!this.metadata){const bytes=await request(`${TILESET}.json`);this.metadata=parseRoadMetadata(JSON.parse(new TextDecoder().decode(bytes)));}
       const ids=planRoadTiles(cells,this.metadata.maxzoom),tiles=[];
+      if(encodedOnly){
+        // Warm the same byte cache that the terrain worker reads. Leave
+        // decoding and stitching to the actual terrain job.
+        for(const id of ids){
+          const key=tileKey(id);
+          if(this.encoded.get(key))continue;
+          const encoded=await download(key);
+          aborted(signal);
+          this.encoded.set(key,encoded,encoded.bytes.byteLength+256);
+        }
+        return {attempts};
+      }
       const z=ids[0].z, scale=2**(cells[0].level-z);
       // A requested cell needs its own building footprints. Context tiles can
       // only spend the remaining budget after the requested owners are read.
@@ -146,8 +159,8 @@ export class RoadSource {
             encoded=await (pending.get(key)??download(key));
             pending.delete(key);
           }
-          tile=applyLoireTrailSurvey(decodeVectorSnapshot(encoded.bytes,id,{providerId:TILESET,
-            version:this.metadata.version,digest:encoded.digest},includeBuildings));
+          tile=applyAccessLaneSurvey(applyLoireTrailSurvey(decodeVectorSnapshot(encoded.bytes,id,{providerId:TILESET,
+            version:this.metadata.version,digest:encoded.digest},includeBuildings)));
           if(tile.buildings?.length&&roofs.has(key)){
             const {observations,revision}=await roofs.get(key);
             tile=applyRoofSurvey(tile,observations,revision);

@@ -157,14 +157,22 @@ const readTriangle=(positions:Float32Array,indices:TriangleElements,offset:numbe
 function collisionSignature(){
   const coord=new Float32Array(1),bits=new Uint32Array(coord.buffer);
   let low=2166136261,high=0x9e3779b9;
+  const addBits=(word:number):void=>{
+    low=Math.imul(low^word,16777619);
+    high=Math.imul(high^word,0x85ebca6b);
+    high^=high>>>16;
+  };
   return {
     add({a,b,c}:Triangle){
       for(const point of [a,b,c])for(const axis of point){
         coord[0]=axis;
-        low=Math.imul(low^bits[0]!,16777619);
-        high=Math.imul(high^bits[0]!,0x85ebca6b);
-        high^=high>>>16;
+        addBits(bits[0]!);
       }
+    },
+    addIndexed(words:Uint32Array,a:number,b:number,c:number){
+      for(let axis=0;axis<3;axis++)addBits(words[a+axis]!);
+      for(let axis=0;axis<3;axis++)addBits(words[b+axis]!);
+      for(let axis=0;axis<3;axis++)addBits(words[c+axis]!);
     },
     value:()=>`${low>>>0}/${high>>>0}`,
   };
@@ -249,17 +257,24 @@ export class TriangleIndex {
     }
     const idsSeen = new Uint8Array(n), rangesSeen = new Uint8Array(n), parents = new Uint8Array(nodes);
     const signature=snapshot.version==='cell-bvh-v2'?collisionSignature():null;
+    const words=new Uint32Array(positions.buffer,positions.byteOffset,positions.length);
     for (let t = 0; t < n; t++) {
       const id = sourceIds[t]!;
       if (id >= n || idsSeen[id]) invalid(); idsSeen[id] = 1;
       const offset=id*3;
-      for(let j=0;j<3;j++)if(indices[offset+j]!*3>=positions.length)invalid();
-      const triangle=readTriangle(positions,indices,offset),{a,b,c}=triangle;
+      const a=indices[offset]!*3,b=indices[offset+1]!*3,c=indices[offset+2]!*3;
+      if(Math.max(a,b,c)>=positions.length)invalid();
       if(snapshot.version==='cell-bvh-v1'){
-        let j=t*9;
-        for(const vertex of [a,b,c])for(const axis of vertex)if(snapshot.triangles[j++]!==axis)invalid();
-      }else signature!.add(triangle);
-      if (length(cross(sub(b, a), sub(c, a))) < 1e-12) invalid();
+        const start=t*9;
+        for(let axis=0;axis<3;axis++){
+          if(snapshot.triangles[start+axis]!==positions[a+axis] ||
+            snapshot.triangles[start+3+axis]!==positions[b+axis] ||
+            snapshot.triangles[start+6+axis]!==positions[c+axis])invalid();
+        }
+      }else signature!.addIndexed(words,a,b,c);
+      const abx=positions[b]!-positions[a]!,aby=positions[b+1]!-positions[a+1]!,abz=positions[b+2]!-positions[a+2]!;
+      const acx=positions[c]!-positions[a]!,acy=positions[c+1]!-positions[a+1]!,acz=positions[c+2]!-positions[a+2]!;
+      if(Math.hypot(aby*acz-abz*acy,abz*acx-abx*acz,abx*acy-aby*acx)<1e-12)invalid();
       if (t % 128 === 127) yield;
     }
     if(snapshot.version==='cell-bvh-v2'&&signature!.value()!==snapshot.signature)invalid();

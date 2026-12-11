@@ -143,8 +143,12 @@ self.onmessage = async ({data}) => {
   const {ticket,job}=data,controller=new AbortController();
   const terrain=job.layer!=='imagery';
   if(terrain){clearTimeout(sceneryTimer);sceneryTimer=null;}
-  current={revision:ticket.revision,controller,terrain};let attempts=0,fallback='STREAM_JOB_ERROR';
+  current={revision:ticket.revision,controller,terrain};let attempts=0,regionMs=0,fallback='STREAM_JOB_ERROR';
   const started=performance.now();
+  const onHttpAttempt=()=>{
+    if(attempts>=job.httpGrant)throw new Error('STREAM_HTTP_BUDGET');
+    attempts++;
+  };
   const publishBundle=(bundle,cacheHit,sourceCacheBytes,sceneryPending=false,preparedHit=false)=>{
     fallback='STREAM_PACKET_PREPARATION_ERROR';
     validatePacket(bundle,job);
@@ -152,20 +156,29 @@ self.onmessage = async ({data}) => {
     if(!bundle.collider)throw new Error('INVALID_PREPARED_COLLIDER');
     fallback='STREAM_RESULT_TRANSFER_ERROR';
     self.postMessage({kind:'result',ticket,bundle,attempts,cacheHit,preparedHit,...(sceneryPending?{sceneryPending:true}:{}),
-      generationMs:performance.now()-started,sourceCacheBytes:sourceCacheBytes+imageryBytes.bytes},transferBuffers(bundle));
+      generationMs:performance.now()-started,regionMs,sourceCacheBytes:sourceCacheBytes+imageryBytes.bytes},transferBuffers(bundle));
   };
   try {
     if(!['synthetic','mapbox'].includes(job.source) || !['flat','waves','district','engineering','engineering-raw'].includes(job.profile) ||
       ![16,32].includes(job.subdivisions)) throw new Error('INVALID_STREAM_JOB');
     if(job.source==='mapbox' && (!Number.isSafeInteger(job.httpGrant) || job.httpGrant<0 || job.httpGrant>256))
       throw new Error('STREAM_HTTP_BUDGET');
+    if(job.layer==='source-prefetch'){
+      fallback='STREAM_SOURCE_PREFETCH_ERROR';
+      hydroSource ||= new HydroSource(byteCache,{regionalBase:import.meta.env?.ZERANA_DEMO_REGIONAL_URL});
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(900)]);
+      await hydroSource.warmSources(job,signal,onHttpAttempt);
+      if(signal.aborted)throw new DOMException('Cancelled','AbortError');
+      self.postMessage({kind:'result',ticket,attempts,sourceCacheBytes:hydroSource.accountedBytes+imageryBytes.bytes});
+      return;
+    }
     if (job.layer === 'imagery') {
       if (job.source !== 'mapbox' || job.imagery !== true) throw new Error('INVALID_STREAM_JOB');
       if(imageryToken!==job.token){imageryBytes.clear();imageryToken=job.token;}
       fallback='STREAM_IMAGERY_LOAD_ERROR';
       const result = await loadMapboxPatch({cells:[job.id],subdivisions:job.subdivisions,token:job.token,
         allowPreview:job.allowPreview,signal:controller.signal,byteCache:imageryBytes,layers:'imagery',
-        onHttpAttempt:()=>{if(attempts>=job.httpGrant)throw new Error('STREAM_HTTP_BUDGET');attempts++;}});
+        onHttpAttempt});
       const texture = result.textures.get(`${job.id.level}/${job.id.x}/${job.id.y}`);
       if (controller.signal.aborted) throw new DOMException('Cancelled','AbortError');
       fallback='STREAM_RESULT_TRANSFER_ERROR';
@@ -177,16 +190,13 @@ self.onmessage = async ({data}) => {
     if (job.hydro === true) {
       fallback='STREAM_HYDRO_BUILD_ERROR';
       hydroSource ||= new HydroSource(byteCache,{regionalBase:import.meta.env?.ZERANA_DEMO_REGIONAL_URL});
-      const onHttpAttempt=()=>{
-        if(attempts>=job.httpGrant)throw new Error('STREAM_HTTP_BUDGET');attempts++;
-      };
       let bundle=await hydroSource.build(job,controller.signal,onHttpAttempt,onRelief,(original,simplify)=>{
         const fitted=fitHydroBundle({...original});
         if(!simplify||packetBytes(fitted)<=STREAM_LIMITS.reservedCellBytes)return fitted;
         return fitHydroBundle({...simplify(),collider:fitted.collider});
-      });
+      },ms=>{regionMs+=ms;});
       if(job.streetDetails&&!job.visuals&&packetBytes(bundle)>STREAM_LIMITS.reservedCellBytes){
-        bundle=await hydroSource.build({...job,streetDetails:false},controller.signal,onHttpAttempt,undefined,fitHydroBundle);
+        bundle=await hydroSource.build({...job,streetDetails:false},controller.signal,onHttpAttempt,undefined,fitHydroBundle,ms=>{regionMs+=ms;});
       }
       // Negative revisions belong to spawn preparation. Publish a street cell
       // before expanding the decorative sectors during the live stream.

@@ -7,13 +7,16 @@ const LAYERS = 12;
 const SIZE = SCAN_SIZE;
 const SCAN_URL=new URL('../assets/streets/street-materials.webp',import.meta.url);
 const BIOME_URL=new URL('../assets/streets/biome-materials.webp',import.meta.url);
+const ARCHITECTURE_URL=new URL('../assets/streets/architecture-materials.webp',import.meta.url);
 export const SCAN = Object.freeze({ plaster:0, stone:1, tile:2, gravel:3, brick:4,
-  slate:5, concrete:6, asphalt:7, grass:8, pavers:9, sand:10, forestFloor:11, snow:12, beach:13, rock:14 });
+  slate:5, concrete:6, asphalt:7, grass:8, pavers:9, sand:10, forestFloor:11, snow:12, beach:13, rock:14,
+  plasteredStone:15, ashlar:16, shutterWood:17 });
 
 export function createScannedMaterials(anisotropy) {
-  const uniforms = { streetColor:{value:null}, streetNormalRough:{value:null}, streetScansReady:{value:0}, biomeScansReady:{value:0} };
-  let loading, extraLoading, disposed=false, extraRows, worker, serial=0, workerDecodes=0;
-  const total=LAYERS+3;
+  const uniforms = { streetColor:{value:null}, streetNormalRough:{value:null}, streetScansReady:{value:0},
+    biomeScansReady:{value:0}, architectureScansReady:{value:0} };
+  let loading, biomeLoading, architectureLoading, disposed=false, worker, serial=0, workerDecodes=0;
+  const total=SCAN.shutterWood+1;
   const layerBytes=SIZE*SIZE*4;
   const requests=new Map(), readyTextures=new WeakSet();
   const closeWorker=()=>{
@@ -70,31 +73,32 @@ export function createScannedMaterials(anisotropy) {
         target.value=texture;
       }
       uniforms.streetScansReady.value=1;
-      applyExtra();
     }).catch(()=>{/* The procedural materials remain available during image decoding failures. */});
     return loading;
   }
-  function applyExtra() {
-    if(disposed||!extraRows||!uniforms.streetScansReady.value)return;
-    for(const [row,target] of [uniforms.streetColor,uniforms.streetNormalRough].entries()){
-      const texture=target.value;
-      texture.image.data.set(extraRows[row],LAYERS*layerBytes);
-      if(readyTextures.has(texture))for(let layer=LAYERS;layer<total;layer++)texture.addLayerUpdate(layer);
-      texture.needsUpdate=true;
-    }
-    uniforms.biomeScansReady.value=1;
-    extraRows=null;
+  function loadLayers(url, firstLayer, ready) {
+    const layerCount=3;
+    return Promise.all([load(),decode(url,layerCount)]).then(([,rows])=>{
+      if(disposed||!rows||!uniforms.streetScansReady.value)return;
+      for(const [row,target] of [uniforms.streetColor,uniforms.streetNormalRough].entries()){
+        const texture=target.value;
+        texture.image.data.set(rows[row],firstLayer*layerBytes);
+        if(readyTextures.has(texture))
+          for(let layer=firstLayer;layer<firstLayer+layerCount;layer++)texture.addLayerUpdate(layer);
+        texture.needsUpdate=true;
+      }
+      ready.value=1;
+    }).catch(()=>{/* An optional finish can use the base atlas instead. */});
   }
   function loadBiomes() {
-    if(extraLoading || disposed)return extraLoading;
-    extraLoading=decode(BIOME_URL,3).then(rows=>{
-      if(disposed||!rows)return;
-      extraRows=rows;
-      applyExtra();
-    }).catch(()=>{});
-    return extraLoading;
+    if(!disposed)biomeLoading??=loadLayers(BIOME_URL,SCAN.snow,uniforms.biomeScansReady);
+    return biomeLoading;
   }
-  return {uniforms,load,loadBiomes,get workerDecodes(){return workerDecodes;},dispose(){
+  function loadArchitecture() {
+    if(!disposed)architectureLoading??=loadLayers(ARCHITECTURE_URL,SCAN.plasteredStone,uniforms.architectureScansReady);
+    return architectureLoading;
+  }
+  return {uniforms,load,loadBiomes,loadArchitecture,get workerDecodes(){return workerDecodes;},dispose(){
     disposed=true;
     closeWorker();
     uniforms.streetColor.value?.dispose();
@@ -107,6 +111,7 @@ export const scanUniforms = /* glsl */`
   uniform highp sampler2DArray streetNormalRough;
   uniform float streetScansReady;
   uniform float biomeScansReady;
+  uniform float architectureScansReady;
 `;
 
 // Form a tangent frame from metric UV derivatives. This handles both vertical

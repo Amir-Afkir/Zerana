@@ -14,6 +14,7 @@ export interface StreetGroundArea extends LandCoverArea {
   readonly pavementAuthority?: 'surface-tag' | 'mapped-footprint';
   readonly pedestrianPlaza?: true;
   readonly streetFrontage?: true;
+  readonly stoneSetts?: true;
 }
 export function mappedPedestrianPlazas(areas: readonly StreetGroundArea[] = []) {
   return areas.filter(area=>area.pedestrianPlaza).map(area=>area.rings);
@@ -51,6 +52,15 @@ export function residentialApproachNeighbours(tile:{z:number;x:number;y:number},
   return retainNeighbourFootprints(boxes,adjacent,budget);
 }
 
+/** A fence panel may straddle a render cell or the underlying source tile. */
+export function fenceNeighbourFootprints({z,x,y}:{z:number;x:number;y:number}, adjacent:readonly BuildingFootprint[],budget:number){
+  if(!adjacent.length||budget<=0)return null;
+  const scale=2**z,w=x/scale,n=y/scale,e=(x+1)/scale,s=(y+1)/scale;
+  const [mx,mz]=metricAt([(w+e)*.5,(n+s)*.5]),u=3/mx,v=3/mz;
+  return retainNeighbourFootprints([[w-u,n-v,w+u,s+v],[e-u,n-v,e+u,s+v],
+    [w-u,n-v,e+u,n+v],[w-u,s-v,e+u,s+v]],adjacent,budget);
+}
+
 function retainNeighbourFootprints(boxes:readonly Bounds[],adjacent:readonly BuildingFootprint[],budget:number){
   const footprints:PlazaNeighbour[]=[];
   let bytes=0;
@@ -81,6 +91,7 @@ interface Street {
   readonly width: number;
   readonly penalty: number;
   readonly parkingAisle: boolean;
+  readonly stoneSetts: boolean;
 }
 interface Wall {
   readonly a: Point2;
@@ -92,6 +103,7 @@ interface Band {
   readonly ring: readonly Point2[];
   readonly box: Bounds;
   readonly cover: 'PAVERS' | 'CONCRETE';
+  readonly stoneSetts?: boolean;
 }
 interface StreetBand extends Band {
   readonly side: -1 | 1;
@@ -102,6 +114,7 @@ interface FrontageEnd {
   readonly wall: Point2;
   readonly verge: Point2;
   readonly cost: number;
+  readonly stoneSetts: boolean;
 }
 
 const MAX_FRONTAGES = 512;
@@ -165,21 +178,25 @@ function obstructed(band: Band, owner: Building | null, neighbours: ReadonlySet<
 }
 
 function streetBand({a,tangent,outward,length}: Wall,street: Street,reach: number,cover: Band['cover']): StreetBand|null {
-  const {axis}=street;
+  const {axis,stoneSetts}=street;
   const roadSpan=dot(axis,tangent);
-  if(Math.abs(roadSpan)<.84*street.length)return null;
+  if(Math.abs(roadSpan)<(stoneSetts?.72:.84)*street.length)return null;
   const projected=dot(sub(street.a,a),tangent);
-  const from=max(.16,min(projected,projected+roadSpan)),to=min(length-.16,max(projected,projected+roadSpan));
-  if(to-from<min(3.2,length*.42,Math.abs(roadSpan)*.75))return null;
+  const endClearance=stoneSetts?.025:.16;
+  const from=max(endClearance,min(projected,projected+roadSpan)),to=min(length-endClearance,max(projected,projected+roadSpan));
+  if(to-from<min(stoneSetts?.85:3.2,length*.42,Math.abs(roadSpan)*.75))return null;
   const distance=(alongWall: number)=>dot(sub(along(street.a,axis,(alongWall-projected)/roadSpan),a),outward);
   const left=distance(from)-street.width*.5,right=distance(to)-street.width*.5;
-  if(min(left,right)<.55||max(left,right)>reach)return null;
+  if(min(left,right)<(stoneSetts?.25-street.width*.5:.55)||max(left,right)>reach)return null;
   const start=along(a,tangent,from),end=along(a,tangent,to);
-  const nearStart=along(start,outward,.04),nearEnd=along(end,outward,.04);
-  const roadStart=along(start,outward,left+.24),roadEnd=along(end,outward,right+.24);
+  const near=stoneSetts?-.025:.04;
+  const nearStart=along(start,outward,near),nearEnd=along(end,outward,near);
+  // Where the road already overlaps a wall, finish the other end of the band
+  // instead of rejecting the whole frontage. The road surface owns the overlap.
+  const roadStart=along(start,outward,max(.045,left+.24)),roadEnd=along(end,outward,max(.045,right+.24));
   const ring=roadSpan>0?[nearStart,nearEnd,roadEnd,roadStart]:[nearEnd,nearStart,roadStart,roadEnd];
   const station=(point: Point2)=>dot(sub(point,street.a),axis)/street.length;
-  return {ring,box:bounds(ring),cover,side:cross2(street.a,along(street.a,axis,1),start)>0?1:-1,
+  return {ring,box:bounds(ring),cover,stoneSetts,side:cross2(street.a,along(street.a,axis,1),start)>0?1:-1,
     from:station(ring[3]!),to:station(ring[2]!)};
 }
 
@@ -209,7 +226,7 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
       const a=roadPoint(line[i-1]!),b=roadPoint(line[i]!);
       const axis=sub(b,a),length=Math.hypot(...axis);
       if(length>=1)streets.push({a,axis,length,width:style.widthMeters,box:bounds([a,b]),penalty,
-        parkingAisle:PARKING_AISLES.has(attributes.sourceType)});
+        parkingAisle:PARKING_AISLES.has(attributes.sourceType),stoneSetts:attributes.pedestrianFinish==='stone-setts'});
     }
   }
   if(!streets.length)return [];
@@ -228,9 +245,17 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
       ? band.ring : intersectConvex(band.ring,core);
     if(clipped.length<3)return;
     const ring=clipped.map(([u,v])=>world([min(span[0],max(0,u)),min(span[1],max(0,v))]));
-    result.push({cover:band.cover,rings:[ring],bounds:bounds(ring),streetFrontage:true});
+    result.push({cover:band.cover,rings:[ring],bounds:bounds(ring),streetFrontage:true,
+      ...(band.stoneSetts ? {stoneSetts:true as const} : {})});
   };
-  const forms=ground.sort((a,b)=>a.source.id.localeCompare(b.source.id));
+  // Identified paving should not lose its frontage to inferred bands elsewhere
+  // in the source tile when the raster budget is reached.
+  const measured=streets.some(street=>street.stoneSetts) ?
+    new Set(ground.filter(({box:[w,n,e,s]})=>{
+      const box:Bounds=[w-9,n-9,e+9,s+9];
+      return [...roadNear(box)].some(street=>street.stoneSetts&&overlaps(street.box,box));
+    })) : undefined;
+  const forms=ground.sort((a,b)=>Number(!!measured?.has(b))-Number(!!measured?.has(a))||a.source.id.localeCompare(b.source.id));
   for(const building of forms){
     const {source,rings,area,box:[west,north,east,south]}=building;
     const work=source.neighborhood==='industrial'||source.neighborhood==='commercial';
@@ -245,12 +270,13 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
     for(let i=0;i<ring.length;i++){
       const next=(i+1)%ring.length,a=ring[i]!,b=ring[next]!;
       const edge=sub(b,a),length=Math.hypot(...edge);
-      if(length<3.6)continue;
+      if(length<1.1)continue;
       const tangent:Point2=[edge[0]/length,edge[1]/length];
       const wall:Wall={a,tangent,outward:[winding*tangent[1],-winding*tangent[0]],length};
       const query:Bounds=[min(a[0],b[0])-margin,min(a[1],b[1])-margin,max(a[0],b[0])+margin,max(a[1],b[1])+margin];
       const candidates=[...roads].filter(road=>overlaps(query,road.box)).sort((a,b)=>a.penalty-b.penalty);
       for(const road of candidates){
+        if(length<3.6&&!road.stoneSetts)continue;
         const band=streetBand(wall,road,reach,cover);
         if(!band||!overlaps(band.box,[-MAX_FRONTAGE_GAP,-MAX_FRONTAGE_GAP,span[0]+MAX_FRONTAGE_GAP,span[1]+MAX_FRONTAGE_GAP])||
           obstructed(band,building,buildingNear(band.box)))continue;
@@ -267,7 +293,7 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
           if(distance>.65)continue;
           const corner=corners[incoming?next:i]!,key=incoming?'incoming':'outgoing';
           const cost=Math.hypot(...sub(verge,wall))+road.penalty*.25+distance;
-          if(!corner[key]||cost<corner[key]!.cost)corner[key]={wall,verge,cost};
+          if(!corner[key]||cost<corner[key]!.cost)corner[key]={wall,verge,cost,stoneSetts:road.stoneSetts};
         }
       }
     }
@@ -281,7 +307,7 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
       if(edge.slice(1).some((end,j)=>winding*cross2(corner,edge[j]!,end)<-.001))continue;
       const joins=edge.slice(1).map((end,j)=>{
         const ring=[corner,edge[j]!,end];
-        return {ring,box:bounds(ring),cover};
+        return {ring,box:bounds(ring),cover,stoneSetts:incoming.stoneSetts&&outgoing.stoneSetts};
       }).filter(join=>Math.abs(signedArea(join.ring))>.002);
       if(joins.length&&joins.every(join=>!obstructed(join,building,buildingNear(join.box)))){
         for(const join of joins)emit(join);
@@ -295,7 +321,7 @@ export function inferStreetFrontages(footprints: readonly BuildingFootprint[],
         const [dx,dy]=sub(next.ring[0]!,previous.ring[1]!);
         if(Math.hypot(dx,dy)<=MAX_FRONTAGE_GAP){
           const ring=[previous.ring[1]!,next.ring[0]!,next.ring[3]!,previous.ring[2]!];
-          const join={ring,box:bounds(ring),cover:next.cover};
+          const join={ring,box:bounds(ring),cover:next.cover,stoneSetts:next.stoneSetts===true};
           if(!obstructed(join,null,buildingNear(join.box)))emit(join);
         }
       }

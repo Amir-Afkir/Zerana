@@ -94,6 +94,45 @@ test('5×5 movement preloads and recenters only the incoming cells',()=>{
     }
   }
 });
+test('5×5 anticipation follows speed and reverses the prefetch direction without moving the visible window',()=>{
+  const level=19,n=2**level,cell=cellId(level,n-1,n/2),start=geodeticToEcef(scheme.getCenter(cell));
+  const select=east=>selectSlidingWindow(start,velocity(180,0,east,0),level,5,6);
+  const slow=select(4),fast=select(24),reverse=select(-24);
+  assert.equal(slow.prefetchKeys.size,0);
+  assert.deepEqual(fast.activeKeys,slow.activeKeys);
+  assert.deepEqual(reverse.activeKeys,slow.activeKeys);
+  assert.equal(fast.activeKeys.size,25);
+  for(const [plan,columns] of [[fast,[2,3]],[reverse,[n-4,n-5]]]){
+    const speculative=plan.wanted.filter(cell=>plan.prefetchKeys.has(cell.key));
+    assert.equal(speculative.length,10);
+    assert.deepEqual(speculative.map(cell=>cell.id.x),columns.flatMap(column=>Array(5).fill(column)));
+    assert.ok(speculative.every(({visible,physics})=>!visible&&!physics));
+  }
+});
+test('5×5 anticipation does not speculate on the other axis before a diagonal reaches it',()=>{
+  const level=19,n=2**level,x=n/2,y=n/2;
+  const p=unprojectMercator({u:(x+.94)/n,v:(y+.10)/n});
+  const start=geodeticToEcef(geodeticRadians(p.longitudeRad,p.latitudeRad,meters(0)));
+  const plan=selectSlidingWindow(start,velocity(0,0,5,5),level,5,6);
+  assert.deepEqual(plan.prefetchKeys,new Set(cellWindow(cellId(level,x+1,y),0,0,5)
+    .map(key).filter(cell=>!plan.activeKeys.has(cell))));
+  assert.equal(plan.prefetchKeys.size,5);
+});
+test('the approaching 3×3 is prepared before decorative cells while the current core stays first',()=>{
+  const level=19,center=cellId(level,2**18,2**18);
+  const start=geodeticToEcef(scheme.getCenter(center));
+  const motion=velocity(0,0,29,0);
+  const baseline=selectSlidingWindow(start,motion,level,5,6,true);
+  const plan=selectSlidingWindow(start,motion,level,5,6,true,{prioritizeUpcomingSupport:true});
+  assert.deepEqual(plan.activeKeys,baseline.activeKeys);
+  assert.deepEqual(plan.prefetchKeys,baseline.prefetchKeys);
+  const approach = new Set([1,2].flatMap(dx=>cellWindow(cellId(level,center.x+dx,center.y)).map(key)));
+  const core = new Set(cellWindow(center).map(key));
+  assert.deepEqual(new Set(plan.wanted.filter(cell=>cell.priority===1.5).map(cell=>cell.key)),
+    new Set([...approach].filter(id=>!core.has(id))));
+  assert.ok(plan.wanted.slice(0,core.size).every(cell=>core.has(cell.key)));
+  assert.ok(plan.wanted.some(cell=>cell.priority===1.5&&!cell.visible&&!cell.physics));
+});
 test('a following 2×2 view keeps the same four cells across the antimeridian',()=>{
   const level=19,n=2**level;
   const atUv=(u,v)=>{

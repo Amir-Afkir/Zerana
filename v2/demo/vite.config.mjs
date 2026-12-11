@@ -24,6 +24,10 @@ export default defineConfig(({ mode }) => {
     plugins: [regionalRoofPacks()],
     worker: { format: 'es', plugins: () => [regionalRoofPacks()] },
     build: {
+      rollupOptions: { input: {
+        game:fileURLToPath(new URL('./index.html',import.meta.url)),
+        survey:fileURLToPath(new URL('./survey.html',import.meta.url)),
+      } },
       outDir: fileURLToPath(new URL('../demo-dist/', import.meta.url)),
       emptyOutDir: true,
       sourcemap: true,

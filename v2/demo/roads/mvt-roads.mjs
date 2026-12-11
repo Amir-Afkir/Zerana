@@ -68,7 +68,12 @@ export function decodeRoadLayer(tile,id,metadata,includeTraffic=false,readArea){
     if(feature.type!==2){ignoredGeometries++;continue;}
     const attributes=normalizeMapboxRoad(feature.properties);if(!attributes)continue;
     const decoded=boundedLines(feature,ROAD_LIMITS.maxPoints-count);count+=decoded.points;
-    features.push({attributes,lines:decoded.lines});
+    const {name,iso_3166_2:region}=feature.properties;
+    // The municipal survey describes the paved historic centre. Use a sett
+    // finish for this pilot frontage while keeping its provider centreline.
+    const bourgogne=feature.id===537916671&&name==='Rue de Bourgogne'&&region==='FR-CVL'&&
+      attributes.category==='PEDESTRIAN'&&attributes.surface==='paved';
+    features.push({attributes:bourgogne ? {...attributes,pedestrianFinish:'stone-setts'} : attributes,lines:decoded.lines});
   }
   const trafficBytes=controls.length*144;
   return {...metadata,...id,extent:layer.extent,features,ignoredGeometries,...(trafficBytes?{controls,trafficBytes}:{}),

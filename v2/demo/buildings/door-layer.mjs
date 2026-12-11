@@ -69,10 +69,6 @@ export class DoorLayer {
     this.interiorReady=interiorReady;
   }
 
-  prepare(plans) {
-    if(plans?.some(plan=>!plan.loading&&!plan.glass))return this.visuals.prepare();
-  }
-
   restore(ids = [], interior, onPrompt, interiorHeight) {
     this.open = new Set(ids);
     this.resumeInterior = interior;

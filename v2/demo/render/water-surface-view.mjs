@@ -135,10 +135,12 @@ export function waterMaterial(cell,distantCoverage=null,view){
   const sky=view?.daySky, rippleField=!distantCoverage&&view?.waterRipples;
   const reflections=!distantCoverage&&view?.waterReflections;
   const bedScans=!distantCoverage&&view?.scans?.uniforms;
+  const radiance=!distantCoverage&&view?.radiance?.supported?view.radiance:null;
   Object.assign(uniforms,waterLightingUniforms(sky));
   if(reflections)Object.assign(uniforms,reflections.uniforms);
   if(rippleField)uniforms.waterRipples={value:rippleField};
   if(bedScans)Object.assign(uniforms,{waterBedScans:bedScans.streetColor,waterBedScansReady:bedScans.streetScansReady});
+  if(radiance)Object.assign(uniforms,radiance.uniforms);
   const material=new THREE.ShaderMaterial({uniforms,fog:true,depthTest:true,depthWrite:true,
     defines:distantCoverage?{DISTANT_WATER:1}:{},
     vertexShader:`
@@ -174,6 +176,7 @@ export function waterMaterial(cell,distantCoverage=null,view){
         #include <fog_vertex>
       }`,
     fragmentShader:`
+      ${radiance?.volumeChunk()??''}
       uniform float waterTime, waterPhotoMix;
       uniform sampler2D waterPhoto;
       uniform vec3 waterCellUv;
@@ -292,6 +295,9 @@ export function waterMaterial(cell,distantCoverage=null,view){
         }
         #endif
         water*=waterNightTint();
+        ${radiance?`float rcWaterDepth=length(waterView);
+          vec3 rcWaterRay=-(vec4(waterView,0.)*viewMatrix).xyz/max(rcWaterDepth,.001);
+          water=rcVolume(water,cameraPosition,rcWaterRay,rcWaterDepth);`:''}
         gl_FragColor=vec4(water,1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

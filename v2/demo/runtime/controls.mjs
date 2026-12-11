@@ -12,6 +12,7 @@ const extraActions = [
   ['inventory', 'Sac', ['KeyB']],
   ['strike', 'Frapper', ['KeyF']],
   ['interact', 'Interagir (portes, véhicules, objets)', ['KeyE']],
+  ['summonVehicle', 'Faire apparaître une voiture', ['KeyV']],
 ];
 export const actions = [...coreActions, ...extraActions];
 
@@ -31,7 +32,8 @@ export function resolveBindings(overrides) {
   for (const [id] of extraActions) if (overrides[id]) occupied.add(overrides[id].code);
   for (const [id, , [preferred]] of extraActions) {
     if (overrides[id]) continue;
-    const code = [preferred, 'KeyV', 'KeyN', 'KeyH', 'KeyM', 'KeyG', 'KeyC', 'KeyR', 'KeyT', 'KeyJ', 'KeyP']
+    const code = [preferred, 'KeyV', 'KeyN', 'KeyH', 'KeyM', 'KeyG', 'KeyC', 'KeyR', 'KeyT', 'KeyJ', 'KeyP',
+      ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ',letter=>`Key${letter}`)]
       .find(key => !occupied.has(key));
     bindings[id] = [code];
     occupied.add(code);

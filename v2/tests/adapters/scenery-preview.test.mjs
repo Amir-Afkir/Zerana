@@ -153,6 +153,20 @@ test('distant sector uses common terrain, real layers and one ownership UV per b
   assert.ok(relief[0].positions.byteLength>0,'moving scenery buffers does not detach the relief');
 });
 
+test('a vaulted bridge keeps its masonry silhouette in the distant road layer',()=>{
+  const deck={stations:stations.map((station,index)=>({...station,distanceMeters:120*index})),
+    widthMeters:8,thicknessMeters:1,spanStartMeters:5,spanEndMeters:115};
+  const layer=bridge=>buildSceneryPreview({tiles:[roadTile([])],source,relief,revision:'vault',
+    bridgeProfiles:[bridge]})[0].layers.find(part=>part.kind==='road');
+  const slab=layer(deck);
+  const vault=layer({...deck,masonryVault:{openingsMeters:[50,50],springingDepthMeters:8,crownDepthMeters:2,
+    foundationDepthMeters:12}});
+  const heights=part=>part.positions.filter((_,index)=>index%3===1);
+  assert.equal(Math.max(...heights(vault)),Math.max(...heights(slab)));
+  assert.ok(Math.min(...heights(vault))<Math.min(...heights(slab))-10);
+  assert.ok(vault.indices.length>slab.indices.length+24);
+});
+
 test('a surveyed quay shares wall geometry with the street layer and the road coverage mask', () => {
   const wall={key:'quay',thicknessMeters:.55,material:'stone',stations:[[-.03,.5],[1.1,.5]].map(uv=>{
     const [u,v]=ll(uv);

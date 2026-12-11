@@ -1,7 +1,7 @@
 import { probeWaterView } from '../../src/generation/hydro/view-probe.ts';
 import { HYDRO_VERSION } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { admitHydroCohort } from '../hydro/cohort.mjs';
-import { hydroSourceRegion } from '../hydro/region-address.mjs';
+import { hydroSourceHorizon, hydroSourceRegion } from '../hydro/region-address.mjs';
 import { assertReadSetsCompatible } from '../../src/generation/roads/snapshot-readset.ts';
 import { ROAD_SURFACE_LIMITS,roadSurfaceBytes } from '../../src/generation/roads/surface.ts';
 import './stream.css';
@@ -11,6 +11,7 @@ import { cellWindow, selectSlidingWindow } from '../../src/streaming/sliding-win
 import { RecyclingIndex } from '../../src/streaming/recycling.ts';
 import { MercatorCellScheme } from '../../src/geo/mercator-cell-scheme.ts';
 import { ecefToGeodetic } from '../../src/geo/ecef.ts';
+import { WGS84 } from '../../src/geo/wgs84.ts';
 import { terrainPatchCells } from '../../src/world/terrain-patch.ts';
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
 import { selectStreamCells, streamCellKey, STREAM_LIMITS, DEFAULT_STREAM } from '../../src/streaming/selection.ts';
@@ -24,6 +25,7 @@ import { COLLISION } from '../../src/physics/terrain-physics.ts';
 
 const HTTP_LIMIT=256;
 const scheme=new MercatorCellScheme();
+const CARDINALS=[[-1,0],[1,0],[0,-1],[0,1]];
 const payloadSizes=new WeakMap();
 function residentBytes(bundle){
   const imageBytes=bundle.texture?.rgba.byteLength||0;
@@ -186,6 +188,12 @@ export class StreamSession {
     this.pool=seed?.pool||new StreamWorkerPool(this.config.source==='mapbox'?1:Math.max(1,Math.min(2,(navigator.hardwareConcurrency||2)-2)));
     const seededHydro=seed?.bundles.at(-1)?.hydro;
     this.warmHydroRegion=seededHydro?.region??null;
+    this.sourceHorizon=[];this.sourcePrefetchSerial=0;
+    this.sourceReady=new Set((seed?.bundles??[]).flatMap(bundle=>bundle.hydro?[bundle.hydro.region]:[]));
+    this.sourceRetry=new Map();
+    this.sourceStats={started:0,completed:0,interrupted:0,failed:0,requests:0,ms:0};
+    this.arrivalStats={cells:0,baseReady:0,detailReady:0};this.workerRegionMs=0;
+    this.forecastVehicle=null;
     this.admission=null;this.imageFlight?.controller.abort();
     if(!this.imageFlight||this.imageFlight.pool!==this.imagePool)this.disposeImageryPool();
     this.maxStageMs={};this.maxCellWorkMs=0;this.currentCellWorkMs=0;
@@ -200,17 +208,34 @@ export class StreamSession {
   }
   select(position){
     if(!this.sliding)return selectStreamCells(position,this.velocity,this.settings);
-    let direction=this.velocity;
-    if(this.config.completeVisuals&&Math.hypot(...direction)<.25){
-      const {headingRad}=this.player.player.state;
-      const [ex,ey,ez,nx,ny,nz]=this.player.player.frame.ecefToEnu;
-      const east=Math.sin(headingRad),north=Math.cos(headingRad);
-      direction=[east*ex+north*nx,east*ey+north*ny,east*ez+north*nz];
+    if(this.predictiveWideWindow){
+      const speed=this.player.driving?.forecastSpeed(6);
+      const heading=this.player.player.state.headingRad;
+      const onRoute=this.player.active&&!this.preparingView?.();
+      const priority={prioritizeUpcomingSupport:onRoute};
+      const approach=this.config.hydro&&(speed??0)>=0&&this.approachHeading
+        ? this.approachHeading(ecefToGeodetic(position),heading) : undefined;
+      if(speed==null&&approach===undefined)
+        return selectSlidingWindow(position,this.velocity,this.config.level,5,6,onRoute,priority);
+      // Prime the next boundary on entry. With throttle, include the distance
+      // covered during acceleration while the centre stays on the actual car.
+      const travelSpeed=speed??0,moving=Math.abs(travelSpeed)>=.25;
+      const direction=this.headingVelocity(moving?travelSpeed:Math.sign(travelSpeed)||1,speed==null?approach:heading);
+      const plan=selectSlidingWindow(position,direction,this.config.level,5,moving?6:0,true,priority);
+      return {...plan,primeApproach:approach!==undefined};
     }
+    let direction=this.velocity;
+    if(this.config.completeVisuals&&Math.hypot(...direction)<.25)direction=this.headingVelocity(1);
     // At road speed the next row may enter view well before generation and
     // GPU upload finish. Extend only the speculative corridor, never support.
     const lookahead=this.player.driving?.active&&Math.hypot(...direction)>7 ? 6 : 0;
     return selectSlidingWindow(position,direction,this.config.level,this.windowSide===5?5:3,lookahead);
+  }
+  headingVelocity(speed,heading=this.player.player.state.headingRad){
+    const {frame}=this.player.player;
+    const [ex,ey,ez,nx,ny,nz]=frame.ecefToEnu;
+    const east=Math.sin(heading)*speed,north=Math.cos(heading)*speed;
+    return [east*ex+north*nx,east*ey+north*ny,east*ez+north*nz];
   }
   visibleWindow(position){
     return new Set(terrainPatchCells(ecefToGeodetic(position),this.config.level,this.windowSide,true).map(streamCellKey));
@@ -232,14 +257,18 @@ export class StreamSession {
     this.present(this.visibleWindow(position),this.supported);
   }
   protectedKeys(){return new Set([...(this.plan?.wanted||[]).map(i=>i.key),...this.shown,...this.supported,...this.pinned]);}
+  get predictiveWideWindow(){
+    return this.sliding&&this.windowSide===5&&this.config?.source==='mapbox'&&this.config.completeVisuals;
+  }
   /** Commit the visible cells and their collision support together. */
-  present(keys,support=keys){
+  present(keys,support=keys,verified=false){
     if(keys===this.shown&&support===this.supported)return true;
-    if([...support].some(key=>!this.loaded.has(key))||[...keys].some(key=>!support.has(key)))return false;
+    if([...support].some(key=>!this.loaded.has(key))||
+      [...keys].some(key=>verified?!this.loaded.has(key):!support.has(key)))return false;
     const sameView=keys.size===this.shown.size&&[...keys].every(k=>this.shown.has(k));
     const sameSupport=support.size===this.supported.size&&[...support].every(k=>this.supported.has(k));
     if(sameView&&sameSupport){this.shown=keys;this.supported=support;return true;}
-    if(this.config?.completeVisuals&&!sameView){
+    if(!verified&&this.config?.completeVisuals&&!sameView){
       for(const key of keys){
         if(this.shown.has(key))continue;
         const reason=this.visualReadiness(key,this.loaded.get(key));
@@ -282,15 +311,88 @@ export class StreamSession {
     }
     this.present(connected);
   }
-  playableWindow(){
+  nearbyDetailKeys(){
     const plan=this.plan;
-    if(!plan||!this.sliding||this.windowSide!==5||!this.config.completeVisuals||this.shown.size===25)
+    if(!plan||!this.sliding||this.windowSide!==5||!this.config.completeVisuals)
       return plan?.activeKeys;
     if(this.innerWindow?.plan!==plan.activeKeys){
       const center=plan.wanted.find(cell=>cell.key===plan.centerKey)?.id;
       this.innerWindow={plan:plan.activeKeys,keys:center ? new Set(cellWindow(center).map(streamCellKey)) : plan.activeKeys};
     }
     return this.innerWindow.keys;
+  }
+  playableWindow(){
+    if(this.predictiveWideWindow)return this.nearbyDetailKeys();
+    return this.shown.size===25 ? this.plan?.activeKeys : this.nearbyDetailKeys();
+  }
+  /** Nearest edge of the presented, fully detailed ground, in metres. */
+  visibleGroundRange(position){
+    if(!this.predictiveWideWindow||!this.shown.size||!position)return Infinity;
+    if(this.shown===this.plan?.activeKeys&&this.supported.size===this.shown.size)return Infinity;
+    const geo=ecefToGeodetic(position);
+    const {id,fractionX,fractionY}=scheme.locate(geo,this.config.level);
+    if(!this.shown.has(streamCellKey(id))||!this.supported.has(streamCellKey(id)))return Infinity;
+    const size=2**id.level;
+    const metresPerCell=2*Math.PI*WGS84.semiMajorMeters*Math.cos(geo.latitudeRad)/size;
+    let range=Infinity;
+    for(const [dx,dy] of CARDINALS){
+      let cells=0;
+      while(cells<this.windowSide){
+        const x=(id.x+dx*(cells+1)+size)%size,y=id.y+dy*(cells+1);
+        const key=`${id.scheme}/${id.level}/${x}/${y}`;
+        if(!this.shown.has(key)||!this.supported.has(key))break;
+        cells++;
+      }
+      const offset=dx<0?fractionX:dx>0?1-fractionX:dy<0?fractionY:1-fractionY;
+      range=Math.min(range,(cells+offset)*metresPerCell);
+    }
+    return range;
+  }
+  presentPredictiveWindow(){
+    const {activeKeys}=this.plan, inner=this.nearbyDetailKeys();
+    const support=new Set();
+    let sceneryReady=0;
+    for(const key of activeKeys){
+      const bundle=this.loaded.get(key);
+      const reason=bundle?this.visualReadiness(key,bundle):'nearby-terrain';
+      if(!reason)support.add(key);
+      if(!reason||bundle&&!this.visualReadiness(key,bundle,false))sceneryReady++;
+      if(reason&&inner.has(key)&&!this.presentationBlock)this.presentationBlock={key,reason};
+    }
+    if(this.presentationBlock){
+      // One incomplete neighbour must not hold back the colliders that have
+      // already finished inside the window the player can see.
+      this.extendPresentedSupport(support);
+      return false;
+    }
+    if(sceneryReady===activeKeys.size)return this.present(activeKeys,support,true);
+    if(this.shown.size<25||this.scheduler.terminalFailure(activeKeys))this.present(inner,inner);
+    else if([...inner].every(key=>this.shown.has(key))){
+      // Reuse the current 25-cell view during the handover. Enable colliders
+      // as they finish, and keep the player on the terrain already on screen.
+      this.extendPresentedSupport(support);
+    }
+    return false;
+  }
+  extendPresentedSupport(ready){
+    if(!this.shown.size||!this.supported.size)return;
+    let support;
+    for(const key of ready){
+      if(!this.shown.has(key)||this.supported.has(key))continue;
+      support??=new Set(this.supported);
+      support.add(key);
+    }
+    if(support)this.present(this.shown,support,true);
+  }
+  /** Free an outgoing detail cell without removing any of the player's next
+   * ring of support. The distant scene can represent it after the swap. */
+  releaseOuterCell(key){
+    const nearby=this.nearbyDetailKeys();
+    if(!this.sliding||this.windowSide!==5||!this.config.completeVisuals||
+      !this.shown.has(key)||nearby?.has(key)||!this.shown.has(this.plan?.centerKey))return false;
+    const retain=set=>new Set([...set].filter(candidate=>candidate!==key));
+    if(this.predictiveWideWindow)return this.present(this.shown,retain(this.supported),true);
+    return this.present(retain(this.shown),retain(this.supported));
   }
   trimRecycled(reservedBytes=0,reservedCells=0){
     const key=this.recycling.victim(this.protectedKeys(),reservedBytes,reservedCells);
@@ -301,6 +403,7 @@ export class StreamSession {
   stop(reason=null) {
     this.epoch++;this.active=false;
     this.admission?.cancel();this.admission=null;
+    this.sourcePrefetchFlight?.controller.abort();this.sourcePrefetchFlight=null;
     this.imageFlight?.controller.abort();this.imageReady=null;
     for(const controller of this.controllers.values())controller.abort();this.controllers.clear();
     this.pool?.dispose();this.seedPool?.pool.dispose();this.seedPool=null;this.scheduler?.dispose();this.cache?.clear();
@@ -351,8 +454,11 @@ export class StreamSession {
       this.workerCompleted++;if(result.cacheHit)this.diskHits++;
       if(result.preparedHit)this.preparedHits++;
       this.workerBuildMs+=result.generationMs??0;
+      this.workerRegionMs+=result.regionMs??0;
       this.sourceCacheBytes=result.sourceCacheBytes;
       validatePacket(result.bundle,input);
+      const region=result.bundle.hydro?.region;
+      if(this.sourceHorizon?.some(candidate=>candidate.key===region))this.sourceReady.add(region);
       const bytes=residentBytes(result.bundle);
       if(!this.scheduler.complete(ticket,result.bundle,bytes)&&input.source==='mapbox')this.cache.set(ticket.key,result.bundle,bytes);
       this.peakQueuedBytes=Math.max(this.peakQueuedBytes,this.scheduler.queuedBytes);
@@ -369,10 +475,16 @@ export class StreamSession {
   nextTerrainJob(){
     const {plan,config,scheduler,warmHydroRegion,player}=this;
     const preparing=config.hydro&&config.completeVisuals&&this.sliding&&this.preparingView?.();
+    const priming=plan.primeApproach&&this.shown.size<25;
     const eligible=preparing?candidate=>plan.activeKeys.has(candidate.key):undefined;
-    if(preparing&&this.windowSide===5&&this.shown.size<9){
+    if((preparing||priming)&&this.windowSide===5&&this.shown.size<9){
       const inner=this.playableWindow();
       const first=scheduler.next(this.now,undefined,candidate=>inner.has(candidate.key));
+      if(first)return first;
+    }
+    // Let the first bridge band build while the core's uploads finish.
+    if(priming){
+      const first=scheduler.next(this.now,undefined,candidate=>candidate.priority===4);
       if(first)return first;
     }
     if(!config.hydro||!config.completeVisuals||!this.sliding||!this.waiting||!warmHydroRegion)
@@ -382,6 +494,72 @@ export class StreamSession {
     // A moving player still needs higher-priority collision support first.
     return scheduler.next(this.now,(candidate,nearest)=>plan.activeKeys.has(candidate.key)&&
       (!player.active||candidate.priority===nearest.priority)&&hydroSourceRegion(candidate.id).key===warmHydroRegion,eligible);
+  }
+  refreshSourceHorizon(next){
+    if(!this.predictiveWideWindow||!this.config.hydro){this.sourceHorizon=[];return;}
+    if(this.plan&&next.activeKeys!==this.plan.activeKeys&&this.shown.size===25){
+      for(const key of next.activeKeys){
+        if(this.plan.activeKeys.has(key))continue;
+        this.arrivalStats.cells++;
+        const bundle=this.loaded.get(key);
+        if(bundle&&!this.visualReadiness(key,bundle,false))this.arrivalStats.baseReady++;
+        if(bundle&&!this.visualReadiness(key,bundle))this.arrivalStats.detailReady++;
+      }
+    }
+    const center=next.wanted.find(cell=>cell.key===next.centerKey).id;
+    const forecast=next.wanted.filter(cell=>next.prefetchKeys.has(cell.key)).map(cell=>cell.id);
+    this.sourceHorizon=hydroSourceHorizon(center,forecast);
+    const keys=new Set(this.sourceHorizon.map(region=>region.key));
+    for(const key of this.sourceReady)if(!keys.has(key))this.sourceReady.delete(key);
+    for(const key of this.sourceRetry.keys())if(!keys.has(key))this.sourceRetry.delete(key);
+  }
+  prefetchSources(){
+    const pending=this.sourcePrefetchFlight;
+    if(pending){
+      if(this.scheduler.hasQueuedWork||!this.sourceHorizon.some(region=>region.key===pending.key))pending.controller.abort();
+      return;
+    }
+    // A scenery slice can still be running when the pool has no terrain
+    // ticket. Wait so a source cancellation cannot terminate that warm worker.
+    if(!this.sourceHorizon?.length||this.shown.size!==25||this.waiting||this.scheduler.hasQueuedWork||
+      !this.pool.available||this.pool.sceneryPending)return;
+    // Keep an allowance for the next playable source region in the shared quota.
+    const grant=Math.min(16,this.requestLimit-this.httpCharged-16);
+    if(grant<1)return;
+    const region=this.sourceHorizon.find(({key})=>{
+      const retry=this.sourceRetry.get(key);
+      return !this.sourceReady.has(key)&&(!retry||retry.at<=this.now&&retry.failures<3);
+    });
+    if(!region)return;
+    const {epoch,mapRevision}=this,controller=new AbortController(),started=performance.now();
+    const flight={key:region.key,controller};this.sourcePrefetchFlight=flight;
+    const ticket={key:region.key,revision:--this.sourcePrefetchSerial};
+    this.httpCharged+=grant;this.sourceStats.started++;
+    const account=attempts=>{
+      if(mapRevision!==this.mapRevision||!Number.isInteger(attempts)||attempts<0||attempts>grant)return;
+      this.httpCharged-=grant-attempts;this.httpActual+=attempts;
+      if(epoch===this.epoch)this.sourceStats.requests+=attempts;
+    };
+    this.pool.run(ticket,{...this.config,id:region.id,httpGrant:grant,layer:'source-prefetch'},controller.signal).then(result=>{
+      account(result.attempts);
+      if(epoch!==this.epoch)return;
+      this.sourceStats.completed++;
+      this.sourceCacheBytes=result.sourceCacheBytes;
+      if(this.sourceHorizon.some(candidate=>candidate.key===region.key))this.sourceReady.add(region.key);
+    },error=>{
+      account(error.attempts);
+      if(epoch!==this.epoch)return;
+      const interrupted=controller.signal.aborted;
+      this.sourceStats[interrupted?'interrupted':'failed']++;
+      if(this.sourceHorizon.some(candidate=>candidate.key===region.key)){
+        const failures=(this.sourceRetry.get(region.key)?.failures??0)+Number(!interrupted);
+        this.sourceRetry.set(region.key,{at:this.now+2000,failures});
+      }
+    }).finally(()=>{
+      if(this.sourcePrefetchFlight!==flight)return;
+      this.sourceStats.ms+=performance.now()-started;
+      this.sourcePrefetchFlight=null;
+    });
   }
   measureStage(stage,ms){
     if(stage==='imagery'||stage.endsWith('upload'))this.didGpuWork=true;
@@ -418,7 +596,7 @@ export class StreamSession {
     }
     if(this.imageFlight||this.imageryError==='PROVIDER_AUTH'||this.imageryError==='STREAM_HTTP_BUDGET')return;
     if(this.active&&(this.pool.available<1||this.scheduler.hasQueuedWork||
-      this.scheduler.queuedBytes+this.scheduler.reservedBytes+STREAM_LIMITS.reservedCellBytes>STREAM_LIMITS.maxQueuedBytes))return;
+      this.scheduler.queuedBytes+this.scheduler.reservedBytes+STREAM_LIMITS.reservedImageryBytes>STREAM_LIMITS.maxQueuedBytes))return;
     const wanted=this.active?this.plan.wanted:[...this.shown].map(key=>({key,id:this.loaded.get(key)?.packet.id,priority:0}));
     const interest=[...wanted].sort((a,b)=>a.priority-b.priority)
       .find(i=>this.shown.has(i.key)&&this.loaded.has(i.key)&&!this.loaded.get(i.key).texture&&!this.imageFailures.has(i.key));
@@ -467,11 +645,14 @@ export class StreamSession {
       // Exponential velocity filter; one authoritative player's ECEF velocity.
       const factor=1-Math.exp(-Math.min(dt,.1)/.25);
       this.velocity=this.velocity.map((v,i)=>v+(state.velocityEcefMetersPerSecond[i]-v)*factor);
-      if(this.now>=this.nextSelection){
+      const vehicle=this.predictiveWideWindow?this.player.driving?.active??null:null;
+      if(this.now>=this.nextSelection||vehicle!==(this.forecastVehicle??null)){
+        this.forecastVehicle=vehicle;
         const next=this.select(state.ecefPosition);
         if(this.sliding&&this.plan?.centerKey===next.centerKey&&this.plan.activeKeys.size===next.activeKeys.size){
           next.activeKeys=this.plan.activeKeys;
         }
+        this.refreshSourceHorizon(next);
         this.plan=next;this.checkCapacity(this.plan);this.nextSelection=this.now+100;
         // In window mode, residency is bounded by LRU/count/bytes, not distance.
         const plan=this.sliding?{...this.plan,retained:new Set([...this.plan.retained,...this.loaded.keys()])}:this.plan;
@@ -544,24 +725,25 @@ export class StreamSession {
         const displayPosition=(this.player.active?this.player.lastPose?.footEcef:null)??state.ecefPosition;
         const visible=this.windowSide>=3?this.plan.activeKeys:this.visibleWindow(displayPosition);
         this.presentationBlock=null;
-        this.waiting=!this.present(visible,this.plan.activeKeys);
-        if(this.waiting&&this.windowSide===5){
+        this.waiting=!(this.predictiveWideWindow?this.presentPredictiveWindow():this.present(visible,this.plan.activeKeys));
+        if(this.waiting&&this.windowSide===5&&!this.predictiveWideWindow){
           if(!this.config.completeVisuals)this.presentAvailableWindow();
-          else if(this.shown.size<25){
-            const inner=this.playableWindow();
-            this.present(inner,inner);
+          else {
+            const inner=this.nearbyDetailKeys();
+            if(this.shown.size<25||[...inner].some(key=>!this.shown.has(key)))this.present(inner,inner);
           }
         }
         this.trimRecycled();
       }
       // Generation may not outrun the small byte-bounded CPU-ready/upload queue.
       for(let i=0;i<2&&this.pool.available>0&&this.active;i++){
-        const imageReservation=(this.imageFlight||this.imageReady)?STREAM_LIMITS.reservedCellBytes:0;
+        const imageReservation=(this.imageFlight||this.imageReady)?STREAM_LIMITS.reservedImageryBytes:0;
         if(this.scheduler.queuedBytes+this.scheduler.reservedBytes+imageReservation+STREAM_LIMITS.reservedCellBytes>STREAM_LIMITS.maxQueuedBytes)break;
         if(this.config.source==='mapbox'&&this.imageFlight&&this.httpCharged>=this.requestLimit)break;
         const job=this.nextTerrainJob();if(!job)break;this.dispatch(job);
       }
       if(this.active){
+        this.prefetchSources();
         // Finish images for retained cells so they are usable on the return
         // trip. Terrain still gets first choice of every free worker slot.
         if(!this.admission&&!this.didGpuWork&&performance.now()<deadline)this.updateImagery();
@@ -587,10 +769,13 @@ export class StreamSession {
       preparedBvhAdoptions:this.player.physics?.preparedBvhAdoptions||0,
       admissionStage:this.admission?.stage||null,maxStageMs:this.maxStageMs||{},maxCellWorkMs:this.maxCellWorkMs||0,
       workerBuildMs:this.workerBuildMs||0,admissionWorkMs:this.admissionWorkMs||0,
+      workerRegionMs:this.workerRegionMs||0,arrival:{...this.arrivalStats},
+      sourcePrefetch:{...this.sourceStats,regions:this.sourceHorizon?.map(region=>region.key)??[],
+        ready:[...(this.sourceReady??[])],pending:this.sourcePrefetchFlight?.key??null},
       imageryEnabled:this.config?.imagery===true,imageryInstalled:this.imageryInstalled||0,
       imageryCells:[...this.loaded.values()].filter(bundle=>bundle.texture).length,imageryError:this.imageryError||null,
       imageryPending:!!(this.imageFlight||this.imageReady),
-      imageryReservationBytes:(this.imageFlight||this.imageReady)?STREAM_LIMITS.reservedCellBytes:0,
+      imageryReservationBytes:(this.imageFlight||this.imageReady)?STREAM_LIMITS.reservedImageryBytes:0,
       error:this.error,installed:this.installed||0,evicted:this.evicted||0,workerCompleted:this.workerCompleted||0,
       workers:this.pool?{created:this.pool.created,terminated:this.pool.terminated,available:this.pool.available}:null,
       renderedKeys:[...this.loaded.keys()],pinnedKeys:[...(this.pinned||[])],centerKey:this.plan?.centerKey,

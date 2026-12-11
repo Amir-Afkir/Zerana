@@ -193,6 +193,12 @@ function furnitureGeometry(kind) {
     return paintedGeometry([box(1,1,.055,0,.5,-.475,paint),box(.6,.08,1,0,.27,0,paint),box(.6,.08,1,0,.82,0,paint),
       ...[-.27,-.08,.11,.30].map(z=>box(.47,.77,.038,0,.51,z,paint))]);
   }
+  if(kind==='garden_fence'){
+    const stone=new THREE.Color(0x9a8b76);
+    return paintedGeometry([box(.76,.27,1,0,.135,0,stone),box(1,.055,1,0,.285,0,pale),
+      box(.95,1,.072,0,.5,-.465,stone),box(.38,.042,.98,0,.82,0,iron),
+      ...[-.34,-.23,-.12,-.01,.10,.21,.32,.43].map(z=>box(.28,.62,.019,0,.61,z,iron))]);
+  }
   if (kind==='bus_stop') return paintedGeometry([
     box(.12,.96,.22,0,.49,0,iron), box(1,.17,.44,0,.87,0,blue),
     box(.77,.09,.055,0,.87,.25,pale),box(.58,.16,.15,0,.59,0,pale),
@@ -343,6 +349,14 @@ export class StreetGreeneryView {
     for(let result=work.next();;result=work.next())if(result.done)return result.value;
   }
 
+  vehicleAppearance(body) {
+    const model=this.vehicleModels?.get(body);
+    if(model)return model.near;
+    if(!this.geometries.has(body))this.geometries.set(body,vehicleGeometry(body));
+    if(!this.materials.has('parked-vehicles'))this.materials.set('parked-vehicles',vehicleMaterial());
+    return {geometry:this.geometries.get(body),material:this.materials.get('parked-vehicles')};
+  }
+
   *prepare(cell, bundle, gardenPlants = [], building, plots) {
     const dressing = bundle.dressing ?? (bundle.buildings && districtStreetDressing(cell.packet, bundle.buildings,
       [bundle.roadSurface, bundle.water].filter(Boolean)));
@@ -458,9 +472,8 @@ export class StreetGreeneryView {
           const batch=vehicles.filter(vehicle=>vehicle.body===body);
           if(!batch.length)continue;
           const model=this.vehicleModels?.get(body);
-          if(!model&&!this.materials.has('parked-vehicles'))this.materials.set('parked-vehicles',vehicleMaterial());
-          const material=model?.near.material??this.materials.get('parked-vehicles');
-          const near=vehicleBatch(model?.near.geometry??geometryFor(body,()=>vehicleGeometry(body)),material,batch);
+          const {geometry,material}=this.vehicleAppearance(body);
+          const near=vehicleBatch(geometry,material,batch);
           const distant=new THREE.InstancedMesh(model?.distant.geometry??geometryFor(body+'-distance',()=>vehicleGeometry(body,true)),
             model?.distant.material??material,near.count);
           distant.name=near.name+'-distance';
@@ -475,7 +488,7 @@ export class StreetGreeneryView {
           yield;
         }
       }
-      for (const kind of ['hedge','bench','bin','bollard','bus_shelter','bus_stop','memorial','fence','wood_fence','stump','boulder','vine','soccer_goal','basket','swing']) {
+      for (const kind of ['hedge','bench','bin','bollard','bus_shelter','bus_stop','memorial','fence','wood_fence','garden_fence','stump','boulder','vine','soccer_goal','basket','swing']) {
         if(append('procedural-furniture-' + kind, () => furnitureGeometry(kind),
           furnishings.filter(item => item.kind === kind), kind, kind !== 'hedge'))yield;
       }
@@ -582,7 +595,12 @@ export class StreetGreeneryView {
       this.applyModel(distant,model.distant);
     }
     await Promise.all(models.filter(([mesh]) => waitForAssets || vegetation.has(mesh)).map(([, loading]) => loading));
-    if (!handle.disposed) await this.view.renderer.compileAsync(handle.group, this.view.camera, this.view.scene);
+    if (handle.disposed) return;
+    if (this.view.detailReveal) for (const mesh of handle.meshes) {
+      if (!mesh.name.startsWith('procedural-traffic-') && !mesh.name.startsWith('procedural-parked-'))
+        for (const material of [mesh.material].flat()) this.view.detailReveal.apply(material);
+    }
+    await this.view.renderer.compileAsync(handle.group, this.view.camera, this.view.scene);
   }
 
   warmNext(handle) {

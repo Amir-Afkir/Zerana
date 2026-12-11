@@ -8,6 +8,7 @@ import { QUAY_WATERLINE_OFFSET } from '../../src/generation/roads/surface-style.
 import { MAX_RELIEF_TILES } from '../hydro/relief-preview.mjs';
 import { setWaterLighting, waterLightingUniforms, waterMaterial, waterOptics } from './water-surface-view.mjs';
 import { bankWeathering } from './bank-weathering.mjs';
+import { detailDither } from './detail-reveal.mjs';
 import { CANOPY_CARD_BYTES,CANOPY_INSTANCE_BYTES,distantCanopyMesh } from './distant-canopy.mjs';
 import { CANOPY_STRIDE } from '../hydro/canopy-preview.mjs';
 import { BAY_SCALE, GROUND_SCALE, ROW_ORIGIN, ROW_SCALE, STYLE_SCALE } from '../buildings/scenery-grid.mjs';
@@ -21,6 +22,7 @@ const MAX_SCENERY_SECTORS = 16;
 const MAX_SCENERY_BYTES = 12 * 1024 * 1024;
 const MAX_BUILDING_INDEX_BYTES = 768 * 1024;
 const SCENERY_COVERAGE = {cover:'cover',road:'roads',water:'water',buildings:'buildings',trees:'vegetation'};
+const REVEALED_LAYERS = ['buildings','vegetation'];
 const tileKey = id => `${id.level}/${id.x}/${id.y}`;
 const coverageKey = cells => cells.map(tileKey).sort().join(';');
 
@@ -46,18 +48,23 @@ function maskTexture(data, side) {
 }
 
 /** Mask individual detail cells even when their window is incomplete. */
-function syncCoverageMask(record, cells, emptyMask) {
+function syncCoverageMask(record, cells, emptyMask, progress) {
   const tile = record.id;
   const covered = cells.filter(cell => containsCell(tile, cell));
-  const key = coverageKey(covered);
-  if (key === record.maskKey) return;
+  const partial = progress?.size ? covered.filter(cell=>progress.has(tileKey(cell))) : [];
+  const membership = coverageKey(covered);
+  const key = partial.length ? membership+'/'+partial.map(cell=>`${tileKey(cell)}=${progress.get(tileKey(cell))}`).sort().join(';') : membership;
+  if (key === record.maskKey) return false;
+  const previous = record.opaqueKey;
+  const previousWidth = record.mask?.image.width;
+  record.opaqueKey = partial.length ? coverageKey(covered.filter(cell=>!progress.has(tileKey(cell)))) : membership;
   record.maskKey = key;
   if (!covered.length) {
     record.mask?.dispose();
     record.mask = null;
     record.fullyCovered = false;
     record.coverage.value = emptyMask;
-    return;
+    return previous !== record.opaqueKey || previousWidth !== undefined;
   }
   const level = Math.max(...covered.map(cell => cell.level));
   const side = 2 ** (level - tile.level);
@@ -71,15 +78,17 @@ function syncCoverageMask(record, cells, emptyMask) {
   for (const cell of covered) {
     const width = 2 ** (level - cell.level);
     const x = cell.x * width - tile.x * side, y = cell.y * width - tile.y * side;
-    for (let row = y; row < y + width; row++) data.fill(255, row * side + x, row * side + x + width);
+    const opacity = Math.round((progress?.get(tileKey(cell)) ?? 1)*255);
+    for (let row = y; row < y + width; row++) data.fill(opacity, row * side + x, row * side + x + width);
   }
   record.fullyCovered = data.every(value => value === 255);
   record.mask.needsUpdate = true;
+  return previous !== record.opaqueKey || previousWidth !== side;
 }
 
-function coverageRecord(id, cells, emptyMask) {
-  const record = {id, mask:null, maskKey:'', fullyCovered:false, coverage:{value:emptyMask}};
-  syncCoverageMask(record,cells,emptyMask);
+function coverageRecord(id, cells, emptyMask, progress) {
+  const record = {id, mask:null, maskKey:'', opaqueKey:'', fullyCovered:false, coverage:{value:emptyMask}};
+  syncCoverageMask(record,cells,emptyMask,progress);
   return record;
 }
 
@@ -160,15 +169,20 @@ function addWaterReflection(shader, water, weight) {
     `);
 }
 
-function maskMaterial(material, coverage, facades = false, water, quayElevation) {
-  material.customProgramCacheKey = () => water ? `scenery-water-cover/${Number(!!water.sky)}` :
+function maskMaterial(material, coverage, {facades=false,water,quayElevation,reveal=false}={}) {
+  const key = water ? `scenery-water-cover/${Number(!!water.sky)}` :
     facades ? 'scenery-window-grid-v4' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
+  material.customProgramCacheKey = () => reveal ? key+'/detail-reveal' : key;
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
     shader.vertexShader = 'varying vec2 vReliefUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\nvReliefUv = uv;');
-    shader.fragmentShader = 'uniform sampler2D reliefCoverage;\nvarying vec2 vReliefUv;\n' + shader.fragmentShader.replace(
-      '#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (texture2D(reliefCoverage, vReliefUv).r > 0.5) discard;');
+    const coverageTest = reveal ? `
+      float detailedCoverage=texture2D(reliefCoverage,vReliefUv).r;
+      if(detailedCoverage>=1. || (detailedCoverage>0. && detailedCoverage>=detailThreshold())) discard;` :
+      'if (texture2D(reliefCoverage, vReliefUv).r > 0.5) discard;';
+    shader.fragmentShader = 'uniform sampler2D reliefCoverage;\nvarying vec2 vReliefUv;\n' + (reveal?detailDither:'') +
+      shader.fragmentShader.replace('#include <clipping_planes_fragment>',`#include <clipping_planes_fragment>\n${coverageTest}`);
     if(water)addWaterReflection(shader,water,'diffuseColor.a');
     if(facades){
       shader.vertexShader='attribute vec3 sceneryFacade; varying vec4 vSceneryFacade;\n'+shader.vertexShader
@@ -250,11 +264,12 @@ function reliefMaterial(packet, coverage) {
   }), coverage);
 }
 
-function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor, compactBuildings) {
+function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor, compactBuildings, progress) {
   if (layer.canopies!==undefined) {
     if (layer.kind!=='trees') return null;
-    const record=coverageRecord(id,cells,emptyMask);
-    const material=maskMaterial(new THREE.MeshLambertMaterial({side:THREE.DoubleSide,alphaTest:.29}),record.coverage);
+    const record=coverageRecord(id,cells,emptyMask,progress);
+    const material=maskMaterial(new THREE.MeshLambertMaterial({side:THREE.DoubleSide,alphaTest:.29}),
+      record.coverage,{reveal:true});
     const mesh=distantCanopyMesh(layer.canopies,material,canopies);
     if (!mesh) {record.mask?.dispose();material.dispose();return null;}
     mesh.name='scenery-trees';
@@ -293,12 +308,14 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor, 
     texture.minFilter = texture.magFilter = THREE.LinearFilter;
     texture.needsUpdate = true;
   }
-  const record = coverageRecord(id, cells, emptyMask), {coverage} = record;
+  const record = coverageRecord(id, cells, emptyMask, progress), {coverage} = record;
   const waterCover = map?.water === true;
   const material = kind === 'water' ? waterMaterial({packet:{id}},coverage,{daySky:water.sky}) : maskMaterial(new THREE.MeshLambertMaterial({
       color: 0xffffff, map: texture, vertexColors: true, side: THREE.DoubleSide,
       ...(kind === 'cover' ? {polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1} : {}),
-    }), coverage, !!facades, waterCover ? water : undefined, quay ? anchor.geodetic.ellipsoidHeightMeters : undefined);
+    }), coverage, {facades:!!facades,water:waterCover ? water : undefined,
+      quayElevation:quay ? anchor.geodetic.ellipsoidHeightMeters : undefined,
+      reveal:layer.kind==='buildings'||layer.kind==='trees'});
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = `scenery-${kind}`;
   const complete = kind === 'cover' && layer.complete === true;
@@ -552,8 +569,8 @@ export class ReliefHorizon {
     return null;
   }
 
-  installScenery(packets, world, focus = [0,0,0], wanted) {
-    if (!world || !Array.isArray(packets) || !packets.length) return;
+  installScenery(packets, world, focus = [0,0,0], wanted, prepare) {
+    if (!world || !Array.isArray(packets) || !packets.length || this.sceneryPreparation) return;
     this.sync(world, this.cells, this.detailedPackets);
     if (!this.emptyMask) this.emptyMask = maskTexture(new Uint8Array(1), 1);
     if (!this.root.parent) this.scene.add(this.root);
@@ -580,9 +597,10 @@ export class ReliefHorizon {
       group.matrixAutoUpdate = false;
       place(group, packet.anchor, world);
       for (const layer of packet.layers) {
-        const cells = this.sceneryCoverage.get(SCENERY_COVERAGE[layer.kind])?.cells ?? [];
+        const name = SCENERY_COVERAGE[layer.kind];
+        const cells = this.sceneryCoverage.get(name)?.cells ?? [];
         const record = makeSceneryLayer(layer, packet.id, cells, this.emptyMask, this.canopies,this.waterCover,packet.anchor,
-          indexBytes>0&&layer.kind==='buildings');
+          indexBytes>0&&layer.kind==='buildings',REVEALED_LAYERS.includes(name)?this.detailProgress:undefined);
         if (!record) break;
         this.haze?.apply(record.mesh.material,record.waterCover);
         if (record.kind === 'water') setWaterLighting(record.mesh.material.uniforms,this.sceneryLighting);
@@ -596,12 +614,38 @@ export class ReliefHorizon {
         layers.forEach(removeSceneryLayer);
         continue;
       }
-      if (old) this.removeScenery(key);
-      for (const victim of victims) this.removeScenery(victim);
-      this.sceneryRoot.add(group);
-      this.scenery.set(key, {id:packet.id, revision:packet.revision, anchor:packet.anchor, group, layers, bytes,indexCost:indexBytes});
-      this.sceneryBytes += bytes;
-      this.buildingIndexBytes += indexBytes;
+      const publish=()=>{
+        if (old) this.removeScenery(key);
+        for (const victim of victims) this.removeScenery(victim);
+        this.sceneryRoot.add(group);
+        this.scenery.set(key, {id:packet.id, revision:packet.revision, anchor:packet.anchor, group, layers, bytes,indexCost:indexBytes});
+        this.sceneryBytes += bytes;
+        this.buildingIndexBytes += indexBytes;
+      };
+      if (prepare) {
+        const job={key};
+        this.sceneryPreparation=job;
+        const discard=()=>layers.forEach(removeSceneryLayer);
+        return Promise.resolve().then(()=>this.sceneryPreparation===job && prepare(group)).then(()=>{
+          if(this.sceneryPreparation!==job){discard();return;}
+          this.sceneryPreparation=null;
+          place(group,packet.anchor,this.world);
+          for(const layer of layers){
+            const name=SCENERY_COVERAGE[layer.kind];
+            const cells=this.sceneryCoverage.get(name)?.cells??[];
+            this.syncSceneryMask(layer,cells,REVEALED_LAYERS.includes(name)?this.detailProgress:undefined);
+            if(layer.kind==='water')setWaterLighting(layer.mesh.material.uniforms,this.sceneryLighting);
+            this.updateLayerVisibility(layer);
+          }
+          publish();
+          this.syncReliefCoverage();
+          this.joinDetail();
+        },()=>{
+          if(this.sceneryPreparation===job)this.sceneryPreparation=null;
+          discard();
+        });
+      }
+      publish();
       changed = true;
     }
     if (changed) {
@@ -610,7 +654,7 @@ export class ReliefHorizon {
     }
   }
 
-  sync(world, visibleCells, detailedPackets = [], detailCoverage) {
+  sync(world, visibleCells, detailedPackets = [], detailCoverage, detailProgress) {
     if (!world) return;
     const cells = visibleCells ?? [], key = cells === this.cells ? this.coverageKey : coverageKey(cells);
     const moved = this.world !== world, coverageChanged = key !== this.coverageKey;
@@ -629,10 +673,10 @@ export class ReliefHorizon {
     }
     if (newDetail) this.detailedPackets = detailedPackets.slice();
     if (coverageChanged || newDetail) this.joinDetail();
-    if (detailCoverage !== undefined) this.syncSceneryCoverage(detailCoverage);
+    if (detailCoverage !== undefined) this.syncSceneryCoverage(detailCoverage,detailProgress);
   }
 
-  syncSceneryCoverage(detailCoverage) {
+  syncSceneryCoverage(detailCoverage,detailProgress) {
     for (const name of Object.values(SCENERY_COVERAGE)) {
       const cells = detailCoverage[name] ?? [], key = coverageKey(cells);
       if ((this.sceneryCoverage.get(name)?.key ?? '') === key) continue;
@@ -640,12 +684,26 @@ export class ReliefHorizon {
       for (const sector of this.scenery.values()) {
         const layer = sector.layers.find(record => SCENERY_COVERAGE[record.kind] === name);
         if (!layer) continue;
-        const previous=layer.maskKey;
-        syncCoverageMask(layer,cells,this.emptyMask);
-        if(layer.maskKey!==previous){
-          updateBuildingIndices(layer);
-          this.updateLayerVisibility(layer);
-        }
+        this.syncSceneryMask(layer,cells,REVEALED_LAYERS.includes(name)?detailProgress:undefined);
+      }
+    }
+    this.syncSceneryReveal(detailProgress);
+  }
+
+  syncSceneryMask(layer,cells,progress) {
+    const previous = layer.maskKey;
+    if (syncCoverageMask(layer,cells,this.emptyMask,progress)) updateBuildingIndices(layer);
+    if (layer.maskKey!==previous) this.updateLayerVisibility(layer);
+  }
+
+  syncSceneryReveal(progress) {
+    if (!progress?.size && !this.detailProgress) return;
+    this.detailProgress = progress?.size ? progress : undefined;
+    for (const name of REVEALED_LAYERS) {
+      const cells = this.sceneryCoverage.get(name)?.cells ?? [];
+      for (const sector of this.scenery.values()) {
+        const layer = sector.layers.find(record=>SCENERY_COVERAGE[record.kind]===name);
+        if (layer) this.syncSceneryMask(layer,cells,progress);
       }
     }
   }
@@ -858,6 +916,7 @@ export class ReliefHorizon {
   }
 
   clear() {
+    this.sceneryPreparation=null;
     for (const key of this.tiles.keys()) this.remove(key);
     for (const key of this.scenery.keys()) this.removeScenery(key);
     this.detailedPackets = [];
@@ -878,6 +937,7 @@ export class ReliefHorizon {
     this.reliefCoverage = [];
     this.reliefCoverageKey = '';
     this.sceneryCoverage.clear();
+    this.detailProgress=undefined;
     this.world = null;
   }
 }

@@ -1017,6 +1017,30 @@ test('Combleux shares the measured embankment, quays and bridge deck across near
   assert.deepEqual(applyLoireBridgeSurvey(a,{edges:[mapped,{...mapped,key:'duplicate'}]}).profiles,[]);
 });
 
+test('George V replaces the parallel bridge fragments with one shared surveyed deck',async()=>{
+  const {applyLoireBridgeSurvey}=await import('../../demo/hydro/loire-elevation.mjs');
+  const {georgeVDeck,georgeVRoadEnds}=await import('../../demo/regional/sites/orleans/george-v.mjs');
+  const {fraction}=await import('../../src/generation/roads/exact.ts');
+  const scale=2**42;
+  const point=([u,v])=>({u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)});
+  const [a,b]=georgeVRoadEnds;
+  const road={key:'road',attributes:{structure:'bridge',category:'TERTIARY',layer:1},a:point(b),b:point(a)};
+  const rail={key:'rail',attributes:{structure:'bridge',category:'RAILWAY',layer:1},
+    a:point([a[0]-1.7e-7,a[1]]),b:point([(a[0]+b[0])/2-1.7e-7,(a[1]+b[1])/2])};
+  const crossing={...road,key:'separate',a:point([a[0]+1e-6,a[1]]),b:point([b[0]+1e-6,b[1]])};
+  const ford={...road,key:'approach',attributes:{...road.attributes,structure:'ford'}};
+  const graph={edges:[crossing,rail,road,ford]};
+  const source={surveyedBridges:[georgeVDeck]};
+  const {profiles,graph:remaining}=applyLoireBridgeSurvey(source,graph);
+  assert.deepEqual(remaining.edges,[crossing,ford]);
+  assert.equal(profiles.length,1);
+  assert.equal(profiles[0].key,'loire-bridge/george-v');
+  assert.equal(profiles[0].masonryVault.openingsMeters.length,9);
+  assert.equal(profiles[0].railOffsetsMeters.length,2);
+  assert.ok(profiles[0].stations.at(-1).distanceMeters>profiles[0].spanEndMeters);
+  assert.deepEqual(applyLoireBridgeSurvey(source,{edges:[rail,crossing]}).profiles,[]);
+});
+
 test('the Ivoirie keeps its surveyed dry banks and a certified bed beneath the same waterline',async t=>{
   const {default:ivoirie}=await import('../../demo/regional/catalog/ivoirie-elevation.json');
   const {applyIvoirieElevation}=await import('../../demo/hydro/ivoirie-elevation.mjs');

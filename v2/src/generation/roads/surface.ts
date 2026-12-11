@@ -6,7 +6,7 @@ import { validateTerrainGrid } from '../terrain/lattice.js';
 import { makkahRoadMask } from '../landmarks/makkah-road-mask.js';
 import type { BridgeStructuralStyle, RoadGraph } from './model.js';
 import { roadCellKey } from './kernel.js';
-import { ROAD_MATERIAL_MODE, ROAD_STYLE_VERSION, roadAppearanceMode } from './surface-style.js';
+import { ROAD_MATERIAL_MODE, ROAD_STYLE_VERSION, SETT_FRONTAGE_STYLE, roadAppearanceMode } from './surface-style.js';
 import { roadFootprints, collectRoadCrossings, footprintFrame, FOOTPRINT_LIMITS, metricAt } from './footprint.js';
 import type { RoadFootprint } from './footprint.js';
 import { railFootprints } from './rail-footprint.js';
@@ -71,7 +71,19 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
   const {near, overlaps} = footprintFrame(t.id, false);
   const rails = railFootprints(graph, near, overlaps, metricAt);
   const toGridFootprint = (f: RoadFootprint) => ({...f, polygon: f.polygon.map(gridPoint)});
-  const primitives = [...roads, ...rails.filter(f => f.style.paintMode === ROAD_MATERIAL_MODE.ballast)].map(toGridFootprint);
+  const frontages:RoadFootprint[]=[];
+  for(const [index,ring] of (street?.settFrontages??[]).entries()){
+    const polygon=ring.map(near);
+    const x=polygon.map(p=>p[0]),y=polygon.map(p=>p[1]);
+    if(!overlaps([Math.min(...x),Math.min(...y)],[Math.max(...x),Math.max(...y)]))continue;
+    // The frontage follows the wall direction, which can differ on either
+    // side of the road. The terrain arrangement requires a CCW clip.
+    const area=signedArea(polygon);
+    if(area===0)continue;
+    frontages.push({key:`sett-frontage/${index}`,polygon:area>0?polygon:polygon.reverse(),style:SETT_FRONTAGE_STYLE});
+  }
+  // Frontages occupy the remaining terrain between the carriageway and the wall.
+  const primitives = [...roads, ...rails.filter(f => f.style.paintMode === ROAD_MATERIAL_MODE.ballast), ...frontages].map(toGridFootprint);
   const steel = rails.filter(f => f.style.paintMode === ROAD_MATERIAL_MODE.steelRail).map(toGridFootprint);
   const primitiveCount = primitives.length + steel.length;
   if (primitiveCount > FOOTPRINT_LIMITS.maxPrimitives) throw new Error('ROAD_SURFACE_PRIMITIVE_BUDGET');
@@ -348,7 +360,7 @@ export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket):
       p.colors.some(v => v < 0 || v > 1) ||
       !Array.isArray(p.sourceTiles) || p.sourceTiles.length > 16 || p.sourceTiles.some(s => typeof s !== 'string' || s.length > 128) ||
       ![p.positions, p.normals, p.colors, p.uvs, p.paintCoordinates].every(a => a.every(Number.isFinite)) ||
-      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.steelRail)) ||
+      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.settFrontage)) ||
       p.uvs.some(v => v < -1e-7 || v > 1 + 1e-7) || roadSurfaceBytes(p) > ROAD_SURFACE_LIMITS.maxBytes)
     throw new Error('ROAD_SURFACE_PACKET_CONTRACT');
   // The collider is a subsequence of the visible triangles, never a second mesh.

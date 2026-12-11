@@ -157,7 +157,8 @@ export class ShelterLayer {
       const camp=place('camp',plan.shelter.camp,yaw);
       const shadows=this.props.contactShadows(items);
       group.add(shadows);
-      const room={id,handle,plan,group,items,camp,shadows,doors:portals.doors.filter(door=>door.plan.building===plan.building)};
+      const room={id,handle,plan,group,items,camp,shadows,detailed:true,
+        doors:portals.doors.filter(door=>door.plan.building===plan.building)};
       const placed=this.mission.flashlights.get(id);
       if (placed && Math.abs(placed.position[1]-plan.floor)<.14 &&
           itemFits(plan.shelter,{kind:'flashlight',yaw:placed.yaw},placed.position))
@@ -174,14 +175,14 @@ export class ShelterLayer {
   collide(handle) { handle.physics.setInteriorProps(handle.cell.packet,propIndex(handle.rooms)); }
 
   refreshAppearance() {
-    const models=this.props.models;
-    for (const {items,camp} of this.rooms.values()) {
-      for (const {kind,mesh} of [...items,{kind:'camp',mesh:camp}]) {
-        const model=models.get(kind);
-        if(!model)continue;
-        mesh.geometry=model.geometry;
-        mesh.material=model.material;
-      }
+    for (const room of this.rooms.values()) this.applyAppearance(room);
+  }
+
+  applyAppearance({items,camp,detailed}) {
+    for (const {kind,mesh} of [...items,{kind:'camp',mesh:camp}]) {
+      const model=detailed?this.props.models.get(kind):null;
+      mesh.geometry=model?.geometry??this.geometry.get(kind);
+      mesh.material=model?.material??this.material;
     }
   }
 
@@ -369,7 +370,15 @@ export class ShelterLayer {
       this.nextPrompt=.12;
       for (const handle of this.handles) {
         const player=ecefToThreeLocal(pose.footEcef,handle.cell.packet.anchor);
-        for (const room of handle.rooms) room.group.visible=distance(room.plan.hinge,player)<27;
+        for (const room of handle.rooms) {
+          const meters=distance(room.plan.hinge,player);
+          room.group.visible=meters<27;
+          const detailed=room===here?.room||meters<(room.detailed?16:12);
+          if(detailed!==room.detailed){
+            room.detailed=detailed;
+            this.applyAppearance(room);
+          }
+        }
       }
       const action=this.suggest(pose,frame,physics,here);
       this.preview.visible=Boolean(action?.position);

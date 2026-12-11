@@ -8,12 +8,14 @@ import { projectMercator } from '../../src/geo/mercator.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 import { metricAt } from '../../src/generation/roads/footprint.ts';
 import { buildBuildingPacket, buildingVisualStyle, validateBuildingPacket } from '../../src/generation/buildings/generator.ts';
+import { planPublicEntrances } from '../../src/generation/buildings/public-entrances.ts';
 import { BUILDING_VERSION, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { balconyClearance } from '../../src/generation/buildings/balcony-frontage.ts';
 import { balconyGeometry, balconyRailSpacing } from '../../demo/buildings/balcony-plan.mjs';
 import { splitStoreyStep, wallStationPoint } from '../../src/generation/buildings/storey-step.ts';
 import { minimumFacadeHeight } from '../../src/generation/buildings/storeys.ts';
 import { residentialApproachNeighbours } from '../../src/generation/environment/street-frontages.ts';
+import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { fitSurveyRoof } from '../../src/generation/buildings/roof.ts';
 import { syntheticBuildingFootprints } from '../../src/generation/buildings/synthetic.ts';
 import { sampleTerrainGrid, sampleTerrainPoint } from '../../src/generation/terrain/surface-query.ts';
@@ -33,6 +35,11 @@ import loireRoofs from '../../demo/regional/catalog/loire-roofs.json';
 import combleuxRoofs from '../../demo/regional/catalog/combleux-roofs.json';
 import semoyRoofs from '../../demo/regional/catalog/semoy-roofs.json';
 import { regionalMercator } from '../../demo/regional/contract.mjs';
+import { createGeoAnchor } from '../../src/geo/enu.ts';
+import { applySemoyShopSurvey, semoyShopFrame, semoyShopSurvey, validSemoyShopSurvey } from '../../demo/regional/sites/semoy/shop-survey.mjs';
+import { semoyShopRoof } from '../../demo/regional/sites/semoy/shop-roof.mjs';
+import { jeanneDArcFrontage } from '../../demo/regional/sites/orleans/jeanne-d-arc.mjs';
+import { houseWindowLight } from '../../demo/render/facade-glazing.mjs';
 import { buildingRoofFaces,fittedRoofFaces,lowerStoreyRoof } from '../../demo/buildings/roof-planes.mjs';
 import { decodeVectorSnapshot } from '../../demo/environment/vector-snapshot.mjs';
 import { buildSceneryPreview } from '../../demo/hydro/scenery-preview.mjs';
@@ -43,6 +50,7 @@ import { HOUSE_GLASS, HOUSE_WINDOW_SLOT } from '../../demo/render/facade-glazing
 import { RUNOFF_DRAIN, RUNOFF_DROP_SCALE, RUNOFF_RANGE } from '../../demo/render/facade-weathering.mjs';
 import { DAMAGE_GRID_FLAG, DAMAGE_SLOT_STRIDE, windowCondition, windowConditionPhase } from '../../demo/render/window-condition.mjs';
 import { STOREFRONT_SLOT, storefrontSlot } from '../../demo/render/storefront-signs.mjs';
+import { shopArchitecture } from '../../demo/render/shop-architecture.mjs';
 import { DoorLayer } from '../../demo/buildings/door-layer.mjs';
 import { DistrictDetails } from '../../demo/render/district-details.mjs';
 import { facadeLevels, insideBuildingLevel, planInterior, portalDimensions } from '../../demo/buildings/portal-plan.mjs';
@@ -53,6 +61,42 @@ import { districtPaving, updateDistrictApproaches } from '../../demo/render/dist
 import { clearHedgeEntrances } from '../../demo/render/district-frontage.mjs';
 
 const metadata={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
+
+test('house window lighting is stable at a given hour and can change over the day',()=>{
+  assert.equal(houseWindowLight(655,2,2,3),houseWindowLight(655,2,2,3));
+  assert.notEqual(houseWindowLight(655,2,2,3),houseWindowLight(655,2,2,6));
+});
+
+test('Semoy storefront shares a ridge across the party line and joins the rear wing',()=>{
+  assert.ok(validSemoyShopSurvey(semoyShopSurvey));
+  const anchor=createGeoAnchor(geodeticDegrees(1.94936,47.932035,110));
+  const frame=semoyShopFrame(anchor);
+  const [west,east]=[
+    [[19.49,39.97],[19.89,31.47],[19.89,30.87],[19.59,30.87],[19.99,15.49],
+      [7.79,15.29],[7.29,33.77],[8.39,33.77],[8.29,39.77]],
+    [[30.10,31.27],[30.10,15.69],[19.99,15.49],[19.59,30.87],[19.89,30.87]],
+  ].map((outline,i)=>({
+    id:`mapbox.mapbox-streets-v8/building/${i===0?345781177:345781180}/fixture`,
+    outer:outline.map(point=>frame.at(point,0)),holes:[],baseY:i===0 ? .54 : .32,
+    entryEdge:i===0?4:1, roofStyle:'gable',
+  }));
+  const {buildings}=applySemoyShopSurvey({buildings:[west,east]},anchor);
+  const top=buildings[0].baseY+buildings[0].height;
+  assert.ok(Math.abs(top-buildings[1].baseY-buildings[1].height)<1e-8);
+  const roofs=buildings.map((building,i)=>{
+    assert.equal(building.outer,[west,east][i].outer);
+    assert.equal(building.entryEdge,[west,east][i].entryEdge);
+    const stepped=splitStoreyStep(building.outer,building.storeyStep);
+    assert.equal(lowerStoreyRoof(building,stepped.lower.ring).roofStyle,'flat');
+    const [roof]=semoyShopRoof({...building,outer:stepped.upper.ring},top,anchor);
+    assert.equal(roof.clerestories.length,3);
+    return roof.surface.flat().map(point=>[...frame.project(point),point[1]]);
+  });
+  const hasRidge=(points,minX,maxX,minN,maxN)=>points.some(([x,n,y])=>
+    x>minX&&x<maxX&&n>minN&&n<maxN&&Math.abs(y-top-4.49)<1e-6);
+  assert.ok(roofs.every(points=>hasRidge(points,19.65,19.95,22.49,22.51)));
+  assert.ok(hasRidge(roofs[0],12.01,12.03,39.7,40));
+});
 
 test('transferred building meshes preserve render buffers, stairs, portals and shelter placement',()=>{
   const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
@@ -393,6 +437,92 @@ test('a detailed source outline fits the cell budget while keeping its bounds an
   }
 });
 
+test('a complex building keeps its exact source outline within the total point budget',()=>{
+  const outline=count=>[...Array.from({length:count},(_,i)=>[1000+3*i,1000+32*(i%2)]),
+    [1000+3*(count-1),1200],[1000,1200]];
+  const input=outline(77);
+  const decode=ring=>decodeVectorSnapshot(encodeMvt([ring],{
+    properties:{type:'building',height:5}
+  }),id,metadata,true);
+  const [building]=decode(input).buildings;
+  assert.deepEqual(building.outer.map(point=>point.map(p=>p*2**28-32768*4096)),input);
+  assert.deepEqual(decode(outline(105)).buildings,[]);
+});
+
+test('school parcels classify generic buildings by overlap and preserve explicit uses and courtyards',()=>{
+  const properties={type:'building',height:5};
+  const tile=decodeVectorSnapshot(encodeMvt([rect(1000,1000,1100,1100)],{
+    properties,
+    zones:[
+      {id:80,rings:[rect(990,990,1050,1210)],use:'school'},
+      {id:81,rings:[rect(1050,990,1120,1210),rect(1060,1110,1110,1180).reverse()],use:'school'},
+      {id:82,rings:[rect(1200,1000,1255,1100)],use:'school'},
+      {id:83,rings:[rect(1210,1000,1265,1100)],use:'school'},
+    ],
+    sites:[{type:'School',x:1010,y:1140},{type:'Bakery',x:1010,y:1120}],
+    parts:[
+      {id:43,rings:[rect(1010,1150,1040,1190)],props:{type:'house',height:5}},
+      {id:44,rings:[rect(1065,1120,1100,1170)],props:properties},
+      {id:45,rings:[rect(1200,1000,1300,1100)],props:properties},
+      {id:46,rings:[rect(1000,1110,1030,1130)],props:properties},
+    ],
+  }),id,metadata,true);
+  const byId=new Map(tile.buildings.map(b=>[b.featureId,b]));
+  assert.equal(byId.get('42').use,'education');
+  assert.equal(byId.get('42').kind,'civic');
+  assert.equal(byId.get('42').typology,'unknown');
+  assert.equal(byId.get('43').use,'residential');
+  assert.equal(byId.get('44').use,'unknown');
+  assert.equal(byId.get('45').use,'unknown');
+  assert.equal(byId.get('46').storefrontCategory,'bakery');
+});
+
+test('public entrances retain evidence and allow distinct openings on the same exterior wall',()=>{
+  const outer=[[0,0],[.20,0],[.20,.12],[0,.12]];
+  const local=outer.map(([u,v])=>[u*100,0,v*100]);
+  const footprint={publicEntrances:[
+    {id:'cour',position:[.05,0],width:1.55,authority:'observed',primary:true},
+    {id:'estimation-voisine',position:[.055,0],width:1.2,authority:'estimated'},
+    {id:'aile',position:[.075,0],width:1.35,authority:'estimated'},
+    {id:'mur-mitoyen',position:[.20,.05],width:1.25,authority:'observed'},
+  ]};
+  const planned=planPublicEntrances(footprint,outer,local,[100,100],[1]);
+  assert.deepEqual(planned.map(({id,edge,authority,primary})=>[id,edge,authority,primary]),[
+    ['cour',0,'observed',true],['aile',0,'estimated',undefined],
+  ]);
+  assert.ok(planned[0].fraction<planned[1].fraction);
+});
+
+test('public doors can share a facade and interior while a low door stays visible',()=>{
+  const building={
+    id:'school',sourceKey:'fixture',kind:'civic',use:'education',groundFloorUse:'public',profile:'loire',
+    outer:[[0,0,0],[20,0,0],[20,-1.7,12],[0,-1.7,12]],holes:[],baseY:.03,height:3.8,roofStyle:'flat',roofHeight:0,
+    floors:1,wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,entryEdge:0,entryFraction:.25,
+    publicEntrances:[
+      {id:'main',edge:0,fraction:.25,width:1.45,authority:'observed',primary:true},
+      {id:'next',edge:0,fraction:.375,width:1.35,authority:'estimated'},
+      {id:'crossing',edge:0,fraction:.64,width:1.35,authority:'estimated'},
+      {id:'lateral',edge:0,fraction:.83,width:1.35,authority:'estimated'},
+      {id:'cour',edge:2,fraction:.50,width:1.35,authority:'estimated'},
+    ],
+  };
+  const terrain={sourceId:'fixture'};
+  const result=prepareBuildingMeshes({terrainSourceId:terrain.sourceId,buildings:[building]},terrain,
+    {showUses:false,useModules:false,interactiveDoors:true,shelterEnabled:true,deferInteriors:true});
+  assert.equal(result.doors.length,4);
+  assert.equal(result.doors.filter(door=>door.room).length,1);
+  assert.deepEqual(new Set(result.doors.map(door=>door.id)),new Set([
+    'fixture/school','fixture/school/access/next','fixture/school/access/crossing','fixture/school/access/lateral',
+  ]));
+  assert.ok(result.doors.every(door=>door.collision.edge===0));
+  assert.doesNotThrow(()=>buildBuildingWallIndex(terrain,{schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings:[building]},
+    undefined,undefined,new Map([['school',result.doors.map(door=>door.collision)]])));
+  assert.deepEqual(new Set(result.stats.publicEntrances.filter(slot=>slot.interactive).map(slot=>slot.id)),
+    new Set(['main','next','crossing','lateral']));
+  assert.equal(result.stats.publicEntrances.find(slot=>slot.id==='cour').interactive,false);
+  result.geometry.dispose();
+});
+
 test('survey roofs retain the mapped identity and reject competing footprint matches',()=>{
   const ring=[[1949000,47932000],[1949190,47932000],[1949190,47932100],[1949000,47932100]];
   const row=['test-survey',[ring],'gable',4.4,2.1,180,2,'10','20'];
@@ -415,6 +545,22 @@ test('survey roofs retain the mapped identity and reject competing footprint mat
   assert.equal(applyRoofSurvey(tile,compileRoofSurvey([row,['another-survey',...row.slice(1)]])).roofSurveyMatches,0);
   assert.equal(applyRoofSurvey({buildings:[mapped,{...mapped,id:'neighbor'}]},survey).roofSurveyMatches,0);
   assert.equal(applyRoofSurvey({buildings:[{...mapped,roofHint:'flat'}]},survey).buildings[0].roofHint,'flat');
+});
+
+test('a shifted survey of a single dwelling restores its house type and measured storeys',()=>{
+  const mappedRing=[[1.951453239,47.930986374],[1.951598078,47.930960315],[1.951569915,47.930891126],[1.951426417,47.930917184]];
+  const mapped={id:'house',sourceKey:'mapbox/test',outer:mappedRing.map(regionalMercator),holes:[],
+    kind:'residential',use:'unknown',typology:'unknown',heightMeters:4.4,levels:null};
+  const row=semoyRoofs.find(row=>row[0]==='BATIMENT0000000117913176');
+  const survey=compileRoofSurvey([row]);
+  const [detail]=applyRoofSurvey({buildings:[mapped]},survey).buildings;
+  assert.equal(detail.id,mapped.id);
+  assert.equal(detail.typology,'house');
+  assert.equal(detail.levels,2);
+  assert.equal(detail.heightMeters,5.97);
+  assert.equal(detail.heightReference,'eave');
+  const ambiguous=compileRoofSurvey([row,['other-survey',...row.slice(1)]]);
+  assert.equal(applyRoofSurvey({buildings:[mapped]},ambiguous).buildings[0].levels,null);
 });
 
 test('the surveyed Orléans station keeps its mapped hall and builds both measured vaults',()=>{
@@ -1282,6 +1428,68 @@ test('procedural stairs can be walked in both directions and a saved elevation s
   }
 });
 
+test('an intervening property disqualifies a closer street in favour of the lane serving a house',()=>{
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19),n=2**id.level;
+  const center=[(id.x+.5)/n,(id.y+.5)/n],[mx,mz]=metricAt(center);
+  const point=([x,z])=>[center[0]+x/mx,center[1]+z/mz];
+  const outline=(x0,z0,x1,z1)=>[[x0,z0],[x1,z0],[x1,z1],[x0,z1]].map(point);
+  const exact=coordinates=>{
+    const [u,v]=point(coordinates),scale=2**48;
+    return {u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
+  };
+  const street={category:'STREET',sourceClass:'street',sourceType:'residential',structure:'ground',layer:0,access:'unknown'};
+  const roadGraph={nodes:[],edges:[
+    {key:'west-street',a:exact([-6,-20]),b:exact([-6,20]),attributes:street},
+    {key:'east-lane',a:exact([18,-20]),b:exact([18,20]),attributes:{...street,category:'SERVICE',sourceClass:'service',sourceType:'service'}},
+  ]};
+  const house={id:'house',sourceKey:'fixture',kind:'residential',typology:'house',use:'residential',
+    heightMeters:7,levels:2,holes:[],outer:outline(0,-5,10,5)};
+  const elevation=syntheticElevation('flat'),terrain=buildTerrainCell(id,new TerrainSampler(elevation),16);
+  const generate=parcels=>buildBuildingPacket(terrain,[house],elevation,{roadGraph,parcels}).buildings[0];
+  assert.equal(generate([]).entryEdge,3);
+  const withCadastre=generate([[outline(-1,-9,16,9)],[outline(-4,-9,-1,9)],[outline(16,-9,20,9)]]);
+  assert.equal(withCadastre.entryEdge,1);
+  assert.equal(withCadastre.houseAccess.parcel,'observed');
+  const apron=([u,v])=>{
+    const x=(u-center[0])*mx,z=(v-center[1])*mz;
+    return x>=1&&x<=16&&z>=-11&&z<=-5 ? LAND_SURFACE_IDS.GRAVEL : LAND_SURFACE_IDS.GRASS;
+  };
+  const [withCourt]=buildBuildingPacket(terrain,[house],elevation,{
+    roadGraph:{...roadGraph,edges:[roadGraph.edges[0],
+      {...roadGraph.edges[1],a:exact([16.4,-20]),b:exact([16.4,20])}]},
+    parcels:[[outline(-1,-12,16,9)],[outline(-4,-12,-1,9)],[outline(16,-12,20,9)]],
+    observedSurfaceAt:(u,v)=>apron([u,v]),
+  }).buildings;
+  assert.equal(withCourt.entryEdge,0,'a broad connected court outranks the narrow side of the lane');
+});
+
+test('a generic house uses its own driveway instead of the closer track behind a neighbour fence',()=>{
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19),n=2**id.level;
+  const center=[(id.x+.5)/n,(id.y+.5)/n],[mx,mz]=metricAt(center);
+  const point=([x,z])=>[center[0]+x/mx,center[1]+z/mz];
+  const outline=(x0,z0,x1,z1)=>[[x0,z0],[x1,z0],[x1,z1],[x0,z1]].map(point);
+  const exact=coordinates=>{
+    const [u,v]=point(coordinates),scale=2**48;
+    return {u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
+  };
+  const street={category:'STREET',sourceClass:'street',sourceType:'residential',structure:'ground',layer:0,access:'unknown'};
+  const track={...street,category:'TRACK',sourceClass:'track',sourceType:'track',surface:'unpaved'};
+  const roadGraph={nodes:[],edges:[
+    {key:'street',a:exact([-20,-30]),b:exact([20,-30]),attributes:street},
+    {key:'own-driveway',a:exact([5,-30]),b:exact([5,-9]),attributes:track},
+    {key:'neighbour-driveway',a:exact([13,-30]),b:exact([13,15]),attributes:track},
+  ]};
+  const house={id:'unclassified-home',sourceKey:'fixture',kind:'residential',typology:'unknown',use:'unknown',
+    heightMeters:4,levels:1,holes:[],outer:outline(0,-5,10,5)};
+  const elevation=syntheticElevation('flat'),terrain=buildTerrainCell(id,new TerrainSampler(elevation),16);
+  const generate=context=>buildBuildingPacket(terrain,[house],elevation,{roadGraph,...context}).buildings[0];
+  assert.equal(generate().entryEdge,1);
+  const resolved=generate({parcels:[[outline(-2,-30,11,11)],[outline(11,-30,17,15)]],
+    accessBarriers:[[[11,-26],[11,15]].map(point)]});
+  assert.equal(resolved.entryEdge,0);
+  assert.equal(resolved.houseAccess.parcel,'observed');
+});
+
 test('a house keeps its party wall blank and gains an independent garage facing a driveway', () => {
   const scheme=new MercatorCellScheme();
   const id=scheme.getCellAt(geodeticDegrees(1.95,47.93,0),19), n=2**id.level;
@@ -1568,6 +1776,36 @@ test('a steep inferred street entrance moves to an approach with walkable steps'
   assert.deepEqual(retained.footprints.map(b=>b.id),['adjacent-tile']);
 });
 
+test('a shop opens on the public apron instead of the street-facing side behind planting',()=>{
+  const id=new MercatorCellScheme().getCellAt(geodeticDegrees(1.95,47.93,0),19), n=2**id.level;
+  const center=[(id.x+.5)/n,(id.y+.5)/n], [mx,mz]=metricAt(center);
+  const point=([x,z])=>[center[0]+x/mx,center[1]+z/mz];
+  const asRoadPoint=(x,z)=>{
+    const [u,v]=point([x,z]),scale=2**48;
+    return {u:fraction(Math.round(u*scale),scale),v:fraction(Math.round(v*scale),scale)};
+  };
+  const source=syntheticElevation('flat'), terrain=buildTerrainCell(id,new TerrainSampler(source),32);
+  const roadGraph={edges:[{a:asRoadPoint(-9,-14),b:asRoadPoint(-9,24),key:'street',
+    attributes:{category:'STREET',sourceClass:'street',sourceType:'residential',structure:'ground',layer:0,access:'unknown'}}],nodes:[]};
+  const shop={id:'shop-by-the-square',sourceKey:'fixture',kind:'residential',typology:'apartment',groundFloorUse:'retail',
+    heightMeters:6,levels:1,holes:[],outer:rect(0,0,12,12).map(point)};
+  const baseline=buildBuildingPacket(terrain,[shop],source,{roadGraph});
+  assert.equal(baseline.buildings[0].entryEdge,3);
+  const pedestrianAreas=[[rect(-8,0,0,12).map(point)],[rect(0,11.9,12,21).map(point)]];
+  const pedestrianPlanting=[[rect(-7,1,-1.7,11).map(point)]];
+  const context={roadGraph,pedestrianAreas,pedestrianPlanting};
+  const packet=buildBuildingPacket(terrain,[shop],source,context);
+  validateBuildingPacket(packet,terrain);
+  assert.equal(packet.buildings[0].entryEdge,2);
+  const view=new BuildingView({resources:new Set(),own(){}},false,false,true);
+  const handle=view.stage({root:new Group(),resources:new Set(),packet:terrain},packet);
+  assert.equal(handle.doors[0].collision.edge,2);
+  view.remove(handle);
+
+  const mapped={...shop,mappedEntrances:[{id:'recorded-main',kind:'main',position:point([0,5])}]};
+  assert.equal(buildBuildingPacket(terrain,[mapped],source,context).buildings[0].entryEdge,3);
+});
+
 test('a recessed house can have a porch over a level deck and street buildings use a wall-mounted canopy',()=>{
   const house={kind:'residential',roofStyle:'gable'};
   const site={building:house,character:'house',head:2.1,ceiling:2.75,setback:1.55,margin:.16};
@@ -1777,6 +2015,71 @@ test('detailed and simplified storefronts share their sill and door lintel', () 
   assert.ok(storey>(building.height-storey)/2);
   near(handle.geometry.boundingBox.max.y,building.baseY+building.height);
   view.remove(handle);
+});
+
+test('French shop finishes follow the mapped entrance and leave the display pane recessed',()=>{
+  const resources=new Set();
+  const view=new BuildingView({resources,own(resource){resources.add(resource);}},false,false,true);
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const shutterId=Array.from({length:50},(_,i)=>'shutter-'+i).find(id=>
+    shopArchitecture({profile:'masonry',storefrontLocale:'fr'},buildingSeed(id))?.family==='shutter');
+  const base={id:shutterId,sourceKey:'fixture',outer:[[0,0,0],[12,0,0],[12,0,8],[0,0,8]],holes:[],
+    baseY:.03,height:8,roofHeight:0,floors:2,kind:'commercial',typology:'shop',groundFloorUse:'retail',
+    wallMaterial:'plaster',roofStyle:'flat',profile:'masonry',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,
+    entryEdge:0,entryFraction:.14,shopFrontEdges:[1]};
+  const stage=building=>view.stage(cell,{terrainSourceId:'fixture',buildings:[building]});
+  const reference=stage(base), bakery=stage({...base,storefrontLocale:'fr',storefrontCategory:'bakery'});
+  const cafe=stage({...base,storefrontLocale:'fr',storefrontCategory:'cafe'});
+  const shutter=stage({...base,storefrontLocale:'fr'});
+  for(const [handle,family] of [[bakery,'timber'],[cafe,'aluminium'],[shutter,'shutter']]){
+    assert.ok(handle.stats.shopFrontages[family]>1);
+    assert.ok(handle.stats.architectureMaterials);
+    assert.deepEqual(handle.doors[0].hinge,reference.doors[0].hinge);
+    assert.deepEqual(handle.doors[0].collision,reference.doors[0].collision);
+  }
+  assert.ok(bakery.stats.shopWindows>0&&cafe.stats.shopWindows>0);
+  assert.equal(shutter.stats.shopWindows,0);
+  const { position, buildingGrid }=bakery.geometry.attributes;
+  const pane=Array.from({length:position.count},(_,i)=>i).find(i=>position.getZ(i)>.19&&position.getZ(i)<.21&&
+    position.getX(i)>3&&position.getX(i)<11&&position.getY(i)<2.4&&buildingGrid.getZ(i)<0);
+  assert.notEqual(pane,undefined);
+  const ray=new Raycaster(new Vector3(position.getX(pane)+.12,1.35,-1),new Vector3(0,0,1),0,1.25);
+  assert.ok(ray.intersectObject(bakery.mesh,false)[0]?.point.z>.185);
+  for(const handle of [reference,bakery,cafe,shutter])view.remove(handle);
+  assert.equal(resources.size,0);
+});
+
+test('the modular Semoy frontage fits the mapped opening and keeps the entrance collision',()=>{
+  const resources=new Set();
+  const view=new BuildingView({resources,own(resource){resources.add(resource);}},false,false,true);
+  const cell={root:new Group(),resources:new Set(),packet:{sourceId:'fixture'}};
+  const building={id:'fixture/grocer',sourceKey:'fixture',outer:[[0,0,0],[12,0,0],[12,0,8],[0,0,8]],holes:[],
+    baseY:.03,height:6,roofHeight:0,floors:2,kind:'commercial',groundFloorUse:'retail',wallMaterial:'plaster',
+    roofStyle:'flat',profile:'masonry',wallColor:0xc6ac86,roofColor:0x626669,trimColor:0xefe3cf,
+    entryEdge:0,entryFraction:.3,shopFrontEdges:[1]};
+  const stage=model=>view.stage(cell,{terrainSourceId:'fixture',buildings:[model]});
+  const generic=stage(building);
+  const fitted=stage({...building,id:'mapbox.mapbox-streets-v8/building/345781177/test'});
+  assert.ok(fitted.stats.shopWindows>0&&fitted.stats.storefrontSigns>0);
+  assert.deepEqual(fitted.renderedBuildings[0].outer,building.outer);
+  for(const key of ['hinge','collision','width','floor'])assert.deepEqual(fitted.doors[0][key],generic.doors[0][key]);
+  assert.equal(fitted.geometry.boundingBox.max.y,generic.geometry.boundingBox.max.y);
+  view.remove(generic);
+  view.remove(fitted);
+  assert.equal(resources.size,0);
+});
+
+test('street frontage detection selects both public sides and rejects rear, cross-street and party walls',()=>{
+  const anchor=createGeoAnchor(geodeticDegrees(1.90536,47.90146,0));
+  const visible=jeanneDArcFrontage(anchor);
+  const north={a:[5,0,-10],b:[-5,0,-10],dx:-1,dz:0,length:10};
+  const south={a:[-5,0,10],b:[5,0,10],dx:1,dz:0,length:10};
+  assert.ok(visible(north)&&visible(south));
+  assert.equal(visible({...north,a:north.b,b:north.a,dx:1}),false);
+  assert.equal(visible({...north,b:[5,0,-20],dx:0,dz:-1}),false);
+  assert.equal(visible({...north,partyWall:true}),false);
+  assert.equal(visible({...north,a:[450,0,-10],b:[440,0,-10]}),false);
+  assert.equal(jeanneDArcFrontage(createGeoAnchor(geodeticDegrees(2.3522,48.8566,0))),undefined);
 });
 
 test('a long Bercy footprint stays grounded where terrain falls between its corners', () => {

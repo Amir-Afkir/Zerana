@@ -1,3 +1,4 @@
+import polygonClipping from 'polygon-clipping';
 import { BUILDING_LIMITS, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { pointInRing } from '../../src/generation/environment/kernel.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
@@ -12,6 +13,8 @@ const MAX_PARENT_POINTS = 8192;
 const MAX_ELEVATED_POINTS = 12000;
 const MAX_POI_FEATURES = 4096;
 const MAX_SITE_POINTS = 512;
+const MAX_SCHOOL_AREA_POINTS = 8192;
+const SCHOOL_COVERAGE = .85;
 const SITE_GRID = 16;
 const SITE_STRIDE = SITE_GRID*3+1;
 const EMPTY_SITES = [];
@@ -94,6 +97,65 @@ function containedSiteUse(index,outer,holes,extent,west,north,east,south) {
   return match;
 }
 
+function groupPolygons(paths) {
+  const polygons=[];
+  for (const path of paths) {
+    const ring=path.filter(([x,y],i)=>{
+      const [u,v]=path[(i+path.length-1)%path.length];
+      return x!==u||y!==v;
+    });
+    const area=signedArea(ring);
+    if (ring.length<3||!area) continue;
+    if (area>0) polygons.push([ring]);
+    else if (polygons.length) polygons.at(-1).push(ring);
+  }
+  return polygons;
+}
+
+function schoolAreas(layer,extent,readPaths) {
+  if (!layer||![1,2].includes(layer.version)||!Number.isInteger(layer.extent)||
+    layer.extent<1||layer.extent>65536||layer.length>MAX_POI_FEATURES) return [];
+  const areas=[],scale=extent/layer.extent;
+  let points=0;
+  for (let i=0;i<layer.length&&points<MAX_SCHOOL_AREA_POINTS;i++) {
+    try {
+      const feature=layer.feature(i);
+      if (feature.type!==3||feature.properties.class!=='school') continue;
+      const decoded=readPaths(feature,Math.min(1024,MAX_SCHOOL_AREA_POINTS-points));
+      points+=decoded.points;
+      for (const rings of groupPolygons(decoded.paths)) {
+        const outer=rings[0];
+        const x=outer.map(point=>point[0]*scale),y=outer.map(point=>point[1]*scale);
+        areas.push({rings:scale===1?rings:rings.map(ring=>ring.map(([u,v])=>[u*scale,v*scale])),
+          west:Math.min(...x),north:Math.min(...y),east:Math.max(...x),south:Math.max(...y)});
+      }
+    } catch { /* Optional campus evidence cannot invalidate a building. */ }
+  }
+  return areas;
+}
+
+const polygonArea=([outer,...holes])=>Math.abs(signedArea(outer))-
+  holes.reduce((total,hole)=>total+Math.abs(signedArea(hole)),0);
+
+function onSchoolGround(areas,polygon,west,north,east,south) {
+  const nearby=areas.filter(a=>a.west<east&&a.east>west&&a.north<south&&a.south>north);
+  if (!nearby.length) return false;
+  const required=polygonArea(polygon)*SCHOOL_COVERAGE;
+  if (required<=0) return false;
+  const patches=[];
+  for (const {rings} of nearby) {
+    try {
+      const overlap=polygonClipping.intersection(polygon,rings);
+      if (overlap.reduce((area,part)=>area+polygonArea(part),0)>=required) return true;
+      if (overlap.length) patches.push(overlap);
+    } catch { /* Ignore malformed campus boundaries. */ }
+  }
+  // One building can span several mapped school parcels. Count each patch once.
+  if (patches.length<2) return false;
+  try { return polygonClipping.union(...patches).reduce((area,part)=>area+polygonArea(part),0)>=required; }
+  catch { return false; }
+}
+
 function inheritedPartProperties(attributes, parent) {
   return {
     ...attributes,
@@ -118,6 +180,7 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
   const buildings=[],buildingFragments=[],seen=new Set(),extent=layer.extent, denominator=extent*2**id.z;
   const metresPerUnit=2*Math.PI*6378137/(denominator*Math.cosh(Math.PI*(1-2*(id.y+.5)/2**id.z)));
   const sites=sitePoints(tile.layers.poi_label,extent);
+  const campuses=schoolAreas(tile.layers.landuse,extent,readPaths);
   const sourceKey=`${metadata.providerId}/${metadata.version}/${id.z}/${id.x}/${id.y}@${metadata.digest}`;
   const geo=path=>path.map(([x,y])=>[(id.x*extent+x)/denominator,(id.y*extent+y)/denominator]);
   let count=0, elevatedPoints=0, parentPoints=0, bytes=128, buildingFragmentBytes=0;
@@ -170,17 +233,9 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
         catch { elevatedPoints=MAX_ELEVATED_POINTS; continue; }
         elevatedPoints+=d.points;
       }
-      const polygons=[];
-      for (const path of d.paths) {
-        const deduped=path.filter(([x,y],i)=>{const [u,v]=path[(i+path.length-1)%path.length];return x!==u||y!==v;});
-        const area=signedArea(deduped);
-        if (!area||deduped.length<3) continue;
-        if (area>0) polygons.push([deduped]);
-        else if (polygons.length) polygons.at(-1).push(deduped);
-      }
       const parent=parentFor(parentFeatureId);
       const attributes=parent ? inheritedPartProperties(tagged,parent.attributes) : tagged;
-      for (const polygon of polygons) {
+      for (const polygon of groupPolygons(d.paths)) {
         // Ownership and stable IDs use the source outline so reductions never
         // shift a building into another streaming cell or invalidate a saved door.
         const xs=polygon[0].map(p=>p[0]),ys=polygon[0].map(p=>p[1]);
@@ -202,15 +257,18 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
         seen.add(key);
         // A venue's point can supply the use of a generic shell. Keep explicit
         // building and tenant tags, and decline ambiguous or courtyard matches.
-        const site=lift===undefined && sites ? containedSiteUse(sites,outer,holes,extent,west,north,east,south) : undefined;
+        const pointSite=lift===undefined&&sites ? containedSiteUse(sites,outer,holes,extent,west,north,east,south) : undefined;
+        const genericGround=attributes.groundFloorUse===undefined||attributes.groundFloorUse==='unknown'||attributes.groundFloorUse==='public';
+        const campusSite=!pointSite&&lift===undefined&&attributes.use==='unknown'&&
+          attributes.typology==='unknown'&&genericGround&&campuses.length&&onSchoolGround(campuses,simplified,west,north,east,south);
+        const site=pointSite??(campusSite ? {use:'education'} : undefined);
         let activity;
         if (site?.groundFloorUse && ['unknown','residential','commercial','mixed'].includes(attributes.use)
           && [undefined,'unknown'].includes(attributes.groundFloorUse)) activity={groundFloorUse:'retail'};
         if (site?.storefrontCategory && !attributes.storefrontCategory && (activity?.groundFloorUse??attributes.groundFloorUse)==='retail') {
           activity={...activity,storefrontCategory:site.storefrontCategory};
         }
-        if (site?.use && (attributes.use === 'unknown' || attributes.use === site.use)
-          && [undefined,'unknown','public'].includes(attributes.groundFloorUse)) {
+        if (site?.use && (attributes.use === 'unknown' || attributes.use === site.use) && genericGround) {
           activity={use:site.use,kind:'civic',...(site.venue && !attributes.venue ? {venue:site.venue} : {})};
         }
         const building={id:key,sourceKey,outer:exterior,holes:interiors,...attributes,

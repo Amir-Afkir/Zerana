@@ -56,7 +56,8 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   background: radial-gradient(ellipse at 50% 25%, #1c2831, var(--game-bg) 77%);
 }
 
-.game[data-state="menu"]::before {
+.game:is([data-state="menu"], [data-loading-cover="street"])::before,
+.game-handoff[data-transition="street"] {
   background:
     linear-gradient(90deg, #080e12ef 0%, #080e12c2 27%, #080e121c 65%, transparent 100%),
     linear-gradient(0deg, #080e12e8 0%, #080e1261 19%, transparent 45%),
@@ -130,6 +131,14 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   background: linear-gradient(94deg, #10171e 0%, #222e38 88%, #526a79 94%, #222c35 96%, #090e13 100%);
   clip-path: polygon(0 0, 94% 0, 100% 100%, 0 100%);
   animation: door-to-play var(--handoff-duration) cubic-bezier(.27,.38,.28,1) both;
+}
+
+.game-handoff[data-transition="street"] {
+  animation: street-to-play 320ms ease-out both;
+}
+
+@keyframes street-to-play {
+  to { opacity: 0; }
 }
 
 .game:is([data-state="playing"], [data-state="paused"]) { pointer-events: none; }
@@ -256,10 +265,25 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   padding: 18px 16px max(16px, env(safe-area-inset-bottom));
 }
 
-.game:not(:has(.game-cinema:not([hidden]))) .game-dialogue {
+.game:not([data-loading-cover]):not(:has(.game-cinema:not([hidden]))) .game-dialogue {
   display: grid;
   align-content: center;
   min-height: 100%;
+}
+
+.game[data-loading-cover="street"] .game-dialogue {
+  position: absolute;
+  inset: auto auto max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+  width: min(390px, calc(100% - 36px));
+  min-height: 0;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.game[data-loading-cover="street"]:is([data-waiting], :has(#game-back:focus-visible)) .game-dialogue {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .game:has(.game-cinema:not([hidden])) .game-dialogue {
@@ -359,14 +383,6 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
 }
 .game-address-results button:not(:disabled):hover { border-color: var(--game-accent); background: #29373e; }
 #game-confirm-address { margin: 8px 6px 0 0; }
-
-.game-loading-progress {
-  display: block;
-  width: min(240px, 70%);
-  height: 4px;
-  margin: 0 auto 16px;
-  accent-color: var(--game-accent);
-}
 
 .game-hud {
   position: fixed;

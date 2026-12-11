@@ -37,6 +37,7 @@
         <button type="button" id="cancel-load" hidden>Annuler le chargement</button>
         <details id="world-options">
           <summary>Lieu précis et réglages</summary>
+          <a href="./survey.html">Atelier de relevé · Épicerie de Semoy</a>
           <label>Éclairage<select id="time-of-day"><option value="day">Jour</option><option value="night">Nuit</option></select></label>
           <div class="fields" id="coordinate-options">
             <label>Longitude (°)<input id="longitude" type="number" step="any" value="2.35" required /></label>
@@ -148,7 +149,6 @@
         <p id="game-speaker" class="game-speaker"></p>
         <p id="game-line" class="game-line" aria-live="polite"></p>
       </div>
-      <progress id="game-loading-progress" class="game-loading-progress" aria-label="Chargement des environs" hidden></progress>
       <form id="game-name-form" class="game-form" hidden>
         <label for="game-name">Prénom du personnage</label>
         <div class="game-field"><input id="game-name" maxlength="48" required autocomplete="off" />
@@ -253,6 +253,7 @@
       </section>
       <label id="game-auto-label" hidden><input id="game-auto" type="checkbox" checked /> Défilement automatique de l’introduction</label>
       <label id="game-sound-label" hidden><input id="game-sound" type="checkbox" checked /> Son d’ambiance</label>
+      <label id="game-gi-label" hidden><input id="game-gi" type="checkbox" /> Éclairage global 3D (expérimental)</label>
       <p class="game-touch-help">Déplace-toi avec le joystick. Pousse-le à fond pour courir. Glisse sur le décor pour regarder autour de toi.</p>
       <fieldset id="game-controls-settings" class="game-controls-settings" hidden>
         <legend>Commandes clavier</legend>

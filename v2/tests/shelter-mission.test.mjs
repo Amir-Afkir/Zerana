@@ -8,8 +8,8 @@ const checkpoint={longitude:1.949,latitude:47.932,heading:1,pitch:0,source:'dist
 
 test('container loot is seeded, can be empty, and cannot be collected twice across saves', () => {
   const mission=new ShelterMission(newShelter(42));
-  const empty=Array.from({length:32},(_,i)=>i).find(i=>!findInHouse(42,room,i));
-  const full=Array.from({length:32},(_,i)=>i).find(i=>findInHouse(42,room,i));
+  const empty=Array.from({length:24},(_,i)=>i).find(i=>!findInHouse(42,room,i));
+  const full=Array.from({length:24},(_,i)=>i).find(i=>findInHouse(42,room,i));
   assert.ok(Number.isInteger(empty) && Number.isInteger(full));
   assert.deepEqual(mission.search(room,empty),{item:undefined});
   const {item}=mission.search(room,full);
@@ -29,6 +29,21 @@ test('container loot is seeded, can be empty, and cannot be collected twice acro
   assert.equal(resumed.search(room,empty),null);
   assert.equal(resumed.search(room,full),null);
   assert.deepEqual(resumed.get(room,full).position,[4.5,.05,12.25]);
+});
+
+test('a save drops removed reserve containers and keeps collected supplies', () => {
+  const payload = {
+    name:'Camille',homeQuery:'Semoy',checkpoint,inventory:{items:{water:2,cannedFood:1,radio:1},equipped:'radio'},
+    shelter:{...newShelter(42),carried:{room,item:24},changes:[
+      {room,item:2,searched:true},{room,item:24,searched:true},{room,item:25,searched:true},
+    ]},
+  };
+  const raw=JSON.stringify({...payload,version:1,introComplete:true});
+  const saved=loadSave({getItem:()=>raw});
+  assert.deepEqual(saved.inventory.items,{water:2,cannedFood:1,radio:1});
+  assert.deepEqual(saved.shelter.changes,[{room,item:2,searched:true}]);
+  assert.equal(saved.shelter.carried,undefined);
+  assert.equal(saved.checkpoint.interior,room);
 });
 
 test('the first night finishes at dawn only after time spent in the secured refuge', () => {

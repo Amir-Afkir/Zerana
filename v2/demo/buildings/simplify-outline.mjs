@@ -2,6 +2,8 @@ import { BUILDING_LIMITS } from '../../src/generation/buildings/model.ts';
 import { pointInRing } from '../../src/generation/environment/kernel.ts';
 import { fraction } from '../../src/generation/roads/exact.ts';
 
+const PREFERRED_OUTER_POINTS = 64;
+
 export function signedArea(ring) {
   return ring.reduce((sum,[x,y],i)=>{
     const [u,v]=ring[(i+1)%ring.length];
@@ -67,18 +69,19 @@ function correctTopology(rings) {
 /** Fit source outlines to the packet without changing winding or closing a court.
  * Tolerances are metres in the source tile, independent of latitude and extent. */
 export function simplifyOutline(rings,metresPerUnit,cleanMetres=0) {
-  const fits=paths=>paths[0].length<=BUILDING_LIMITS.maxOuterPoints&&
+  const fits=(paths,outerLimit)=>paths[0].length<=outerLimit&&
     paths.reduce((sum,path)=>sum+path.length,0)<=BUILDING_LIMITS.maxFootprintPoints;
-  if (fits(rings)) {
+  if (fits(rings,PREFERRED_OUTER_POINTS)) {
     if(!cleanMetres)return rings;
     const simpler=rings.map(ring=>simplifyRing(ring,cleanMetres/metresPerUnit));
     return correctTopology(simpler)?simpler:rings;
   }
   for (const metres of [.18,.28,.40,.55,.72]) {
     const simpler=rings.map(ring=>simplifyRing(ring,metres/metresPerUnit));
-    if (fits(simpler)&&correctTopology(simpler)) return simpler;
+    if (fits(simpler,PREFERRED_OUTER_POINTS)&&correctTopology(simpler)) return simpler;
   }
-  return null;
+  // Preserve a sound source outline if it fits the existing total point budget.
+  return fits(rings,BUILDING_LIMITS.maxOuterPoints)&&correctTopology(rings)?rings:null;
 }
 
 /** Uniform directions retain representative points of a full parent even when

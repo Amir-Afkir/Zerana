@@ -1,10 +1,101 @@
 import { metricAt } from '../roads/footprint.js';
 import { signedArea } from '../roads/convex.js';
 import { inRing } from '../hydro/conditioned-elevation.js';
+import { value } from '../roads/exact.js';
+import { resolveRoadSurfaceStyle } from '../roads/surface-style.js';
+import type { RoadGraph } from '../roads/model.js';
 
 type Point = readonly [number, number];
 export type Parcel = readonly (readonly Point[])[];
-export const MAX_PARCEL_FENCE_PANELS = 24;
+export const MAX_PARCEL_FENCE_PANELS = 56;
+type Bounds = readonly [west:number,north:number,east:number,south:number];
+
+export interface ParcelFrontage {
+  readonly a: Point;
+  readonly b: Point;
+  readonly lot: Parcel;
+  readonly inward: number;
+  readonly mappedAccess: boolean;
+}
+
+export function parcelPerimeter(lot: Parcel, [west,north,east,south]: Bounds) {
+  const ring=lot[0]??[],inward=Math.sign(signedArea(ring));
+  if(!inward)return [];
+  const [mx,mz]=metricAt([(west+east)/2,(north+south)/2]);
+  // Whole cadastral parcels can include extensive land behind a residence.
+  const area=Math.abs(signedArea(ring))*mx*mz;
+  if(area<45||area>2500)return [];
+  return ring.flatMap((a,i)=>{
+    const b=ring[(i+1)%ring.length]!;
+    if(Math.max(a[0],b[0])<west-1/mx||Math.min(a[0],b[0])>east+1/mx||
+      Math.max(a[1],b[1])<north-1/mz||Math.min(a[1],b[1])>south+1/mz)return [];
+    return [{a,b,lot,inward}];
+  });
+}
+
+/** Match an inhabited exterior edge to a street or to a separate access lane.
+ * The lane must run along the outside, with its centre outside the property.
+ * Crossing roads count as access evidence, never as parallel frontage. */
+export function parcelFrontages(lots: ReadonlySet<Parcel>, roads: RoadGraph | undefined,
+  [west,north,east,south]: Bounds): ParcelFrontage[] {
+  if (!roads || !lots.size) return [];
+  const [mx,mz]=metricAt([(west+east)/2,(north+south)/2]);
+  const project=([u,v]:Point):Point=>[(u-west)*mx,(v-north)*mz];
+  const lanes=roads.edges.flatMap(edge=>{
+    const {attributes}=edge;
+    if(attributes.structure!=='ground'||!['PRIMARY','SECONDARY','TERTIARY','STREET','SERVICE','TRACK','FOOTWAY','PEDESTRIAN'].includes(attributes.category)||
+      attributes.pedestrianRole) return [];
+    const a:Point=[value(edge.a.u),value(edge.a.v)],b:Point=[value(edge.b.u),value(edge.b.v)];
+    if(Math.max(a[0],b[0])<west-14/mx||Math.min(a[0],b[0])>east+14/mx||
+      Math.max(a[1],b[1])<north-14/mz||Math.min(a[1],b[1])>south+14/mz)return [];
+    const style=resolveRoadSurfaceStyle(attributes);
+    if(!style)return [];
+    return [{a:project(a),b:project(b),reach:style.widthMeters*.5+4.2}];
+  });
+  if(!lanes.length)return [];
+  const result:ParcelFrontage[]=[];
+  const owners=[...lots];
+  for(const lot of owners){
+    const ring=lot[0];
+    if(!ring||ring.length<3)continue;
+    const inward=Math.sign(signedArea(ring));
+    if(!inward)continue;
+    for(let i=0;i<ring.length;i++){
+      const a=ring[i]!,b=ring[(i+1)%ring.length]!;
+      if(Math.max(a[0],b[0])<west-1/mx||Math.min(a[0],b[0])>east+1/mx||
+        Math.max(a[1],b[1])<north-1/mz||Math.min(a[1],b[1])>south+1/mz)continue;
+      const [x,z]=project(a),[u,v]=project(b),length=Math.hypot(u-x,v-z);
+      if(length<4.8)continue;
+      const dx=(u-x)/length,dz=(v-z)/length;
+      const outside=(p:Point)=>((p[0]-x)*dz-(p[1]-z)*dx)*inward;
+      const along=(p:Point)=>(p[0]-x)*dx+(p[1]-z)*dz;
+      let parallel=false,mappedAccess=false;
+      for(const lane of lanes){
+        const oa=outside(lane.a),ob=outside(lane.b),sa=along(lane.a),sb=along(lane.b);
+        const projected=Math.abs(sb-sa),across=Math.abs(ob-oa);
+        if(across>projected&&Math.min(oa,ob)<.65&&Math.max(oa,ob)>-.65){
+          const station=sa+(sb-sa)*Math.max(0,Math.min(1,-oa/(ob-oa)));
+          if(station>=-.5&&station<=length+.5)mappedAccess=true;
+        }
+        if(projected<across*2||Math.min(oa,ob)>lane.reach||Math.max(oa,ob)<.65)continue;
+        const low=Math.max(0,Math.min(sa,sb)),high=Math.min(length,Math.max(sa,sb));
+        if(high-low<Math.min(3,length*.4))continue;
+        const station=(low+high)*.5,t=(station-sa)/(sb-sa);
+        const distance=oa+(ob-oa)*t;
+        if(distance<.65||distance>lane.reach)continue;
+        const road:Point=[west+(lane.a[0]+(lane.b[0]-lane.a[0])*t)/mx,
+          north+(lane.a[1]+(lane.b[1]-lane.a[1])*t)/mz];
+        if(parcelContains(road,lot))continue;
+        const verge:Point=[a[0]+(b[0]-a[0])*station/length+dz*inward*.6/mx,
+          a[1]+(b[1]-a[1])*station/length-dx*inward*.6/mz];
+        if(owners.some(other=>other!==lot&&parcelContains(verge,other)))continue;
+        parallel=true;
+      }
+      if(parallel)result.push({a,b,lot,inward,mappedAccess});
+    }
+  }
+  return result;
+}
 
 export function parcelContains(point: Point, parcel: Parcel): boolean {
   const [outer,...holes]=parcel;
@@ -15,6 +106,15 @@ export function parcelContains(point: Point, parcel: Parcel): boolean {
  * span. Endpoints alone miss the opening in a concave lot or an inner court. */
 export function parcelContainsSegment(a: Point, b: Point, parcel: Parcel): boolean {
   if(!parcelContains(a,parcel)||!parcelContains(b,parcel))return false;
+  return parcelSegmentSpans(a,b,parcel).every(point=>parcelContains(point,parcel));
+}
+
+export function parcelIntersectsSegment(a: Point, b: Point, parcel: Parcel): boolean {
+  return parcelContains(a,parcel)||parcelContains(b,parcel)||
+    parcelSegmentSpans(a,b,parcel).some(point=>parcelContains(point,parcel));
+}
+
+function parcelSegmentSpans(a: Point, b: Point, parcel: Parcel): Point[] {
   const dx=b[0]-a[0],dy=b[1]-a[1],stations=[0,1];
   for(const ring of parcel)for(let i=0;i<ring.length;i++){
     const [x,y]=ring[i]!,[w,z]=ring[(i+1)%ring.length]!;
@@ -24,9 +124,9 @@ export function parcelContainsSegment(a: Point, b: Point, parcel: Parcel): boole
     if(t>0&&t<1&&s>=0&&s<=1)stations.push(t);
   }
   stations.sort((x,y)=>x-y);
-  return stations.slice(1).every((t,i)=>{
+  return stations.slice(1).map((t,i)=>{
     const mid=(stations[i]!+t)*.5;
-    return parcelContains([a[0]+mid*dx,a[1]+mid*dy],parcel);
+    return [a[0]+mid*dx,a[1]+mid*dy];
   });
 }
 
@@ -46,10 +146,31 @@ export function parcelForFootprint(outline: readonly Point[], parcels: readonly 
   return match;
 }
 
+/** A mapped wall can overhang the legal boundary slightly. Attribute it only
+ * when virtually all the footprint has a single owner and no second claim. */
+export function residentialParcelForFootprint(outline: readonly Point[], parcels: readonly Parcel[]): Parcel | undefined {
+  const exact=parcelForFootprint(outline,parcels);
+  if(exact||outline.length<3||!parcels.length)return exact;
+  const us=outline.map(p=>p[0]),vs=outline.map(p=>p[1]);
+  const west=Math.min(...us),east=Math.max(...us),north=Math.min(...vs),south=Math.max(...vs);
+  const nearby=parcels.filter(([ring])=>ring?.length&&Math.max(...ring.map(p=>p[0]))>west&&
+    Math.min(...ring.map(p=>p[0]))<east&&Math.max(...ring.map(p=>p[1]))>north&&Math.min(...ring.map(p=>p[1]))<south);
+  if(!nearby.length)return undefined;
+  const samples:Point[]=[];
+  for(let i=0;i<9;i++)for(let j=0;j<9;j++){
+    const point:Point=[west+(east-west)*(i+.5)/9,north+(south-north)*(j+.5)/9];
+    if(inRing(point,outline))samples.push(point);
+  }
+  if(samples.length<18)return undefined;
+  const owners=nearby.map(lot=>({lot,area:samples.filter(point=>parcelContains(point,lot)).length/samples.length}));
+  const match=owners.find(owner=>owner.area>=.92);
+  return match&&owners.every(owner=>owner===match||owner.area<=.06)?match.lot:undefined;
+}
+
 /** A cadastral fence candidate requires oppositely facing sides of two
  * parcels. Accept different vertex subdivisions along the same boundary. */
 export function sharedParcelEdges(parcels: readonly Parcel[],
-  [west,north,east,south]: readonly [number,number,number,number]): readonly (readonly [Point,Point])[] {
+  [west,north,east,south]: Bounds): readonly (readonly [Point,Point])[] {
   const [mx,my]=metricAt([(west+east)/2,(north+south)/2]);
   const cmp=(a:Point,b:Point)=>a[0]-b[0]||a[1]-b[1];
   const edges:{a:Point;b:Point;side:number;owner:number}[]=[];

@@ -19,6 +19,7 @@ import { StreamWorkerPool } from '../streaming/worker-pool.mjs';
 
 const MAX_GEOMETRY_BYTES = 12 * 1024 * 1024;
 const MAX_WIDE_GEOMETRY_BYTES = 24 * 1024 * 1024;
+const MAX_PLAYABLE_WIDE_GEOMETRY_BYTES = 64 * 1024 * 1024;
 const ROOM_ARRIVAL_OFFSETS=[[0,0],...[.6,1.2,1.8].flatMap(radius=>Array.from({length:8},(_,i)=>[
   radius*Math.cos(i*Math.PI/4),radius*Math.sin(i*Math.PI/4),
 ]))];
@@ -43,7 +44,9 @@ export class DistrictDetails {
 
   get geometryBudget(){
     const config=this.stream.config;
-    const base=config?.wideWindow?MAX_WIDE_GEOMETRY_BYTES:MAX_GEOMETRY_BYTES;
+    const wideGame=config?.wideWindow&&config.completeVisuals&&this.stream.sliding&&this.stream.windowSide===5;
+    const base=wideGame ? MAX_PLAYABLE_WIDE_GEOMETRY_BYTES :
+      config?.wideWindow ? MAX_WIDE_GEOMETRY_BYTES : MAX_GEOMETRY_BYTES;
     // The incoming row must fit while the displayed window still owns its
     // meshes and colliders. Reserve one row only for atomic game transitions.
     if(!config?.completeVisuals||!this.stream.sliding)return base;
@@ -54,7 +57,11 @@ export class DistrictDetails {
     return [...this.records].flatMap(([cell,detail])=>(detail.building?.renderedBuildings??[]).flatMap(building=>{
       if(id&&building.id!==id)return [];
       const {id:buildingId,baseY,height,roofAuthority,roofStyle,roofHeight,roofDirectionDegrees,roofWings,storeyStep}=building;
+      const {anchor}=detail.road.bundle.packet;
+      const center=building.outer.reduce((sum,point)=>sum.map((value,axis)=>value+point[axis]/building.outer.length),[0,0,0]);
+      const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(center,anchor));
       return [{id:buildingId,cell,baseY,wallHeight:height,peak:baseY+height+roofHeight,authority:roofAuthority,
+        longitude:longitudeRad*180/Math.PI,latitude:latitudeRad*180/Math.PI,kind:building.kind,floors:building.floors,typology:building.typology,
         style:roofStyle,downhillDegrees:roofDirectionDegrees,wings:roofWings,storeyStep}];
     }));
   }
@@ -64,7 +71,12 @@ export class DistrictDetails {
       if(!building.houseAccess || (id && building.id!==id))return [];
       const active=new Set((detail.building.doors??[]).filter(door=>door.building===building).map(door=>door.id));
       const plan=planHouseFacades(building);
-      return [{id:building.id,cell,access:building.houseAccess,entryEdge:building.entryEdge,
+      const {anchor}=detail.road.bundle.packet;
+      const vertices=building.outer.map(point=>{
+        const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(point,anchor));
+        return [longitudeRad*180/Math.PI,latitudeRad*180/Math.PI];
+      });
+      return [{id:building.id,cell,vertices,floors:building.floors,access:building.houseAccess,entryEdge:building.entryEdge,
         entryFraction:building.entryFraction??.5,garage:building.garageAccess,
         openings:plan?[plan.walls,...plan.courtyards].flatMap((edges,ring)=>
           edges.flatMap((openings,edge)=>openings.map(({dimensions,...opening})=>({
@@ -80,7 +92,7 @@ export class DistrictDetails {
       return (detail.trees?.furnishings??[]).filter(item=>item.parcelBoundary).map(item=>{
         const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(item.position,anchor));
         return {id:item.id,cell:detail.key,longitude:longitudeRad*180/Math.PI,latitude:latitudeRad*180/Math.PI,
-          bearingRad:item.bearingRad,lengthMeters:item.lengthMeters};
+          kind:item.kind,bearingRad:item.bearingRad,lengthMeters:item.lengthMeters};
       });
     });
   }
@@ -358,13 +370,17 @@ export class DistrictDetails {
     const shown = this.stream.shown;
     const prefetch = this.stream.config?.completeVisuals;
     const active = prefetch ? this.stream.plan?.activeKeys : shown;
+    const nearby = prefetch ? this.stream.nearbyDetailKeys?.() ?? active : shown;
     const wanted = prefetch ? this.stream.plan?.retained : shown;
     for (const [key, detail] of this.records) if (!this.current(detail)) {
       if(detail.stage==='ready'&&this.shown?.has(key))this.visibleGeometryChanged=true;
       this.release(detail);
       this.records.delete(key);
       changed = true;
-    } else if (detail.stage === 'deferred' && active?.has(key)) {
+    } else if (detail.stage === 'deferred' &&
+      (this.bytes+detail.requiredBytes<=this.geometryBudget || !detail.inWindow&&active?.has(key) ||
+       !detail.nearby&&nearby?.has(key) ||
+       detail.nearby&&detail.window!==nearby&&nearby?.has(key))) {
       this.records.delete(key);
     }
     if (this.shown !== shown) {
@@ -377,6 +393,15 @@ export class DistrictDetails {
       this.release(this.pending);
       this.pending = null;
       changed = true;
+    }
+    if(this.nearby!==nearby){
+      this.nearby=nearby;
+      if(prefetch&&this.pending&&!shown?.has(this.pending.key)&&!nearby?.has(this.pending.key)&&
+        [...(nearby??[])].some(key=>this.roads.records.has(key)&&!this.records.has(key))){
+        this.meshQueue.cancel(this.pending.road);
+        this.release(this.pending);
+        this.pending=null;
+      }
     }
     if (!this.stream.active || !this.stream.config?.visuals || !shown || performance.now() >= deadline) {
       if (changed) this.report();
@@ -391,7 +416,8 @@ export class DistrictDetails {
       const key=streamCellKey(road.cell.packet.id);
       if(this.roads.records.get(key)!==road||!shown.has(key)&&!wanted?.has(key))this.meshQueue.cancel(road);
     }
-    const candidates = prefetch ? new Set([...(this.stream.plan?.wanted.map(cell=>cell.key)??[]),...shown]) : shown;
+    const candidates = prefetch ? new Set([...(this.stream.plan?.wanted??[]).filter(cell=>nearby?.has(cell.key)).map(cell=>cell.key),
+      ...(this.stream.plan?.wanted.map(cell=>cell.key)??[]),...shown]) : shown;
     const availableRoad=key=>{
       const road=this.roads.records.get(key);
       return this.records.has(key)?undefined:road;
@@ -471,20 +497,31 @@ export class DistrictDetails {
         if(detail.plots)this.workerPlantCells++;
         detail.plots=null;
         const bytes = (detail.building?.stats.bytes || 0) + (detail.trees?.stats.bytes || 0);
-        for (const [key, record] of this.records) if (this.bytes + bytes > this.geometryBudget && !shown.has(key) &&
-          !active?.has(key) && (!wanted?.has(key) || active?.has(detail.key))) {
+        const urgent=!!nearby?.has(detail.key);
+        const inWindow=active?.has(detail.key);
+        for (const [key, record] of this.records) if (record.residentBytes&&this.bytes + bytes > this.geometryBudget && !shown.has(key) &&
+          !nearby?.has(key) && (!wanted?.has(key) || urgent || inWindow&&!active?.has(key))) {
           this.release(record);
           this.records.delete(key);
           changed = true;
         }
-        if (this.bytes + bytes > this.geometryBudget && prefetch && !active?.has(detail.key) && !shown.has(detail.key)) {
+        if(urgent&&this.bytes+bytes>this.geometryBudget&&prefetch){
+          for(const [key,record] of this.records){
+            if(this.bytes+bytes<=this.geometryBudget)break;
+            if(!record.residentBytes||!this.stream.releaseOuterCell?.(key))continue;
+            this.release(record);
+            this.records.delete(key);
+            this.visibleGeometryChanged=true;
+            changed=true;
+          }
+        }
+        if (this.bytes + bytes > this.geometryBudget) {
           this.release(detail);
-          this.records.set(detail.key,{key:detail.key,road:detail.road,stage:'deferred'});
+          this.records.set(detail.key,{key:detail.key,road:detail.road,stage:'deferred',requiredBytes:bytes,inWindow,nearby:urgent,window:nearby});
           this.pending = null;
           this.report();
           return true;
         }
-        if (this.bytes + bytes > this.geometryBudget) throw new Error('DISTRICT_GEOMETRY_BUDGET');
         this.bytes += bytes;
         detail.residentBytes = bytes;
         this.prepareDistrict(detail);
@@ -492,8 +529,7 @@ export class DistrictDetails {
       } else if (detail.stage === 'compile' && allowUpload) {
         this.didWarmDetails=true;
         detail.stage = 'waiting';
-        Promise.all([this.buildings.compile(detail.building,prefetch), this.greenery.compile(detail.trees,prefetch),
-          this.doors?.prepare(detail.building?.doors)]).then(
+        Promise.all([this.buildings.compile(detail.building,prefetch), this.greenery.compile(detail.trees,prefetch)]).then(
           () => { if (this.pending === detail) detail.stage = 'building-upload'; },
           () => { if (this.pending === detail) detail.stage = 'failed'; },
         );
@@ -506,7 +542,14 @@ export class DistrictDetails {
         if(this.greenery.warmNext(detail.trees))detail.stage=detail.building?.doors.length&&this.doors ? 'portals' : 'commit';
       } else if (detail.stage === 'portals' && allowUpload) {
         detail.stagedPortals=this.doors.stage(detail.building.cell,detail.building.doors,this.stream.player.physics);
-        detail.stage=detail.stagedPortals ? 'portal-upload' : 'commit';
+        if(detail.stagedPortals){
+          this.didWarmDetails=true;
+          detail.stage='waiting';
+          Promise.resolve(this.doors.visuals.compile(detail.stagedPortals.meshes)).then(
+            ()=>{if(this.pending===detail)detail.stage='portal-upload';},
+            ()=>{if(this.pending===detail)detail.stage='failed';},
+          );
+        }else detail.stage='commit';
       } else if (detail.stage === 'portal-upload' && allowUpload) {
         this.didWarmDetails=true;
         this.buildings.view.warmMeshes(detail.stagedPortals.meshes);
@@ -521,10 +564,10 @@ export class DistrictDetails {
           changed = true;
         }
       }
-    } catch {
+    } catch(error) {
       this.meshQueue.cancel(detail.road);
       this.release(detail);
-      this.records.set(detail.key, { key: detail.key, road: detail.road, stage: 'unavailable' });
+      this.records.set(detail.key, { key: detail.key, road: detail.road, stage: 'unavailable', reason:error.message });
       this.pending = null;
       this.failedCells++;
       changed = true;
@@ -543,6 +586,9 @@ export class DistrictDetails {
       houseWindows: detail.building?.stats.houseWindows || 0,
       facadeModules: detail.building?.stats.facadeModules || 0,
       shopDisplays: detail.building?.stats.shopDisplays || 0,
+      shopWindows: detail.building?.stats.shopWindows ?? 0,
+      shopFrontages: detail.building?.stats.shopFrontages ?? {},
+      timberFronts: detail.building?.stats.timberFronts ?? 0,
       balconies:detail.building?.stats.balconies??0,
       balconyFamilies:detail.building?.stats.balconyFamilies??{},
       playableBalconies:detail.building?.doors.filter(plan=>plan.balcony).length??0,
@@ -567,6 +613,8 @@ export class DistrictDetails {
     }));
     window.__ZERANA_DISTRICT_DEBUG__ = { cells, residentBytes: this.bytes, maxGeometryBytes: this.geometryBudget,
       failedCells: this.failedCells,
+      deferredCells:[...this.records.values()].filter(detail=>detail.stage==='deferred').length,
+      unavailableKeys:[...this.records.values()].filter(detail=>detail.stage==='unavailable').map(({key,reason})=>({key,reason})),
       preparation:{workerAdoptions:this.preparedCells??0,fallbacks:this.preparationFallbacks??0,maxCommitMs:this.maxCommitMs??0,
         workerPlantCells:this.workerPlantCells??0,maxGreeneryStageMs:this.maxGreeneryStageMs??0},
       buildingMeshWorker:{completed:this.meshQueue.completed,maxMs:this.meshQueue.maxMs,fallbacks:this.meshQueue.fallbacks,
@@ -576,6 +624,7 @@ export class DistrictDetails {
       doorWood:this.doors?.visuals.textures.length?'poly-haven':'fallback',
       interiorWood:this.buildings.interiorWood?.zeranaInteriorWoodReady.value?'poly-haven':'fallback',
       prefetchedKeys:[...this.records].filter(([key,detail])=>detail.stage==='ready'&&!this.stream.shown?.has(key)).map(([key])=>key),
-      facadeAssets: this.buildings.facadeAtlas?.zeranaFacadeReady.value === 1 ? 'poly-haven' : 'procedural' };
+      facadeAssets: this.buildings.facadeAtlas?.zeranaFacadeReady.value === 1 ? 'poly-haven' : 'procedural',
+      architectureMaterials: this.buildings.view.scans?.uniforms?.architectureScansReady?.value === 1 ? 'poly-haven' : 'base' };
   }
 }

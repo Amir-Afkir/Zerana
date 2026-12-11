@@ -21,6 +21,9 @@ export interface StreetDetailsOptions {
   readonly inferSidewalks?: boolean;
   readonly inferPrimarySidewalks?: boolean;
   readonly frontageAreas?: readonly ConvexPolygon[];
+  readonly settFrontages?: readonly ConvexPolygon[];
+  /** Shared platforms stay flush with the road and rail surfaces. */
+  readonly levelRoadAreas?: readonly ConvexPolygon[];
 }
 export interface StreetSegment {
   readonly edge: RoadEdge;
@@ -35,9 +38,9 @@ interface Axis {
   readonly place: (along: number, across: number) => Point2;
   readonly measure: (point: Point2) => Point2;
 }
-interface Crossing { readonly key: string; readonly a: Point2; readonly b: Point2; }
+export interface StreetCrossingTrace { readonly key: string; readonly a: Point2; readonly b: Point2; }
 export interface StreetCrossingPoint { readonly u: number; readonly v: number; }
-export interface StreetCrossingMarking extends Crossing {
+export interface StreetCrossingMarking extends StreetCrossingTrace {
   readonly polygon: ConvexPolygon;
   readonly projection: NonNullable<RoadFootprint['paintProjection']>;
 }
@@ -80,7 +83,7 @@ function pavement(widthMeters: number, priority: number, curb = false): RoadSurf
     color: curb ? CURB_COLOR : PAVEMENT_COLOR, priority, paintMode: curb ? ROAD_MATERIAL_MODE.curb : 8};
 }
 
-function rampStations(axis: Axis, offset: number, crossings: readonly Crossing[]): readonly number[] {
+function rampStations(axis: Axis, offset: number, crossings: readonly StreetCrossingTrace[]): readonly number[] {
   const stations: number[] = [];
   for (const crossing of crossings) {
     const [sa, ta] = axis.measure(crossing.a), [sb, tb] = axis.measure(crossing.b);
@@ -93,7 +96,7 @@ function rampStations(axis: Axis, offset: number, crossings: readonly Crossing[]
 }
 
 function sidewalk(key: string, axis: Axis, low: number, high: number, priority: number,
-  crossings: readonly Crossing[], append: Append, overlaps: (a: Point2, b: Point2) => boolean,
+  crossings: readonly StreetCrossingTrace[], append: Append, overlaps: (a: Point2, b: Point2) => boolean,
   from = 0, to = axis.length, end?: (at: number, points: readonly Point2[], height: number) => void,
   crossingEnds: readonly number[] = []): void {
   const middle = (low + high) / 2, crossingsAt = [...rampStations(axis, middle, crossings),...crossingEnds];
@@ -210,13 +213,20 @@ function connectLandings(mapped:readonly WalkLanding[], inferred:readonly WalkLa
  * describe paint, so they never claim a strip of terrain by themselves. */
 export function streetCrossingMarkings(segments: readonly StreetSegment[], crossingPoints: readonly StreetCrossingPoint[],
   near: (p: Point2) => Point2, overlaps: (a: Point2, b: Point2) => boolean,
-  metricAt: (p: Point2) => Point2): readonly StreetCrossingMarking[] {
+  metricAt: (p: Point2) => Point2, observed: readonly StreetCrossingTrace[] = []): readonly StreetCrossingMarking[] {
   const asphalt = segments.filter(s => s.style.material === 'asphalt' && s.edge.attributes.structure === 'ground');
+  const surveys = observed.map(({key,a,b}) => ({key,a:near(a),b:near(b)})).filter(({a,b}) => overlaps(a,b));
+  const surveyedAxes = surveys.map(({a,b}) => axisAt(a,b,metricAt));
   const mappedCrossings = segments.filter(s => s.edge.attributes.pedestrianRole === 'crossing').flatMap(s => {
+    if (surveyedAxes.some(axis => [s.a,s.b].every(point => {
+      const [along,across] = axis.measure(point);
+      return along >= -.8 && along <= axis.length + .8 && Math.abs(across) <= .8;
+    }))) return [];
     const {length} = axisAt(s.a, s.b, metricAt);
     return length >= .2 && length <= 35 ? [{key: s.edge.key, a: s.a, b: s.b}] : [];
   });
-  const crossings: Crossing[] = [...mappedCrossings];
+  const traces = [...surveys,...mappedCrossings];
+  const crossings: StreetCrossingTrace[] = [...traces];
   const carriageways = asphalt.map(s => ({segment: s, axis: axisAt(s.a, s.b, metricAt)}));
   const pointKeys = new Set<string>();
   for (const point of crossingPoints) {
@@ -226,7 +236,7 @@ export function streetCrossingMarkings(segments: readonly StreetSegment[], cross
     const key = `point/${p[0]}/${p[1]}`;
     if (pointKeys.has(key)) continue;
     pointKeys.add(key);
-    if (mappedCrossings.some(c => {
+    if (traces.some(c => {
       const axis = axisAt(c.a, c.b, metricAt), [along, across] = axis.measure(p);
       return along >= -1.5 && along <= axis.length + 1.5 && Math.abs(across) < 1.5;
     })) continue;
@@ -315,6 +325,7 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
     const ring=area.map(near),xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]);
     return overlaps([Math.min(...xs),Math.min(...ys)],[Math.max(...xs),Math.max(...ys)])?[ring]:[];
   });
+  const levelRoads=(options.levelRoadAreas??[]).map(area=>area.map(near));
   const carriageways = segments
     .filter(s => s.style.material === 'asphalt' && s.edge.attributes.structure === 'ground')
     .map(segment => ({segment, axis: axisAt(segment.a, segment.b, metricAt)}));
@@ -334,7 +345,12 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
         if (Math.abs(b - a) <= Math.abs(d - c) || Math.min(c, d) > center + 1.8 || Math.max(c, d) < center - 1.8) return [];
         const from = Math.max(0, Math.min(a, b) - .35), to = Math.min(axis.length, Math.max(a, b) + .35);
         return to > from ? [{from, to}] : [];
-      }).sort((a, b) => a.from - b.from);
+      });
+      for (const area of levelRoads) {
+        const span=frontageSpan(area,axis,center);
+        if(span)mappedSpans.push(span);
+      }
+      mappedSpans.sort((a,b)=>a.from-b.from);
       const inner = half * sign, outer = (half + ROAD_SIDEWALK_WIDTH_METERS) * sign;
       const low = Math.min(inner, outer), high = Math.max(inner, outer), key = `${segment.edge.key}/${sign}`;
       const collectEnd = (at: number, points: readonly Point2[], height: number): void => {

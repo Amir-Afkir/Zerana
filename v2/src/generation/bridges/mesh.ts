@@ -9,16 +9,16 @@ import type { StreetCrossingMarking } from '../roads/street-layout.js';
 import { bridgeCrossingPainter } from '../roads/crossing-paint.js';
 import { fraction } from '../roads/exact.js';
 import { metricAt } from '../roads/footprint.js';
-import { resolveRoadSurfaceStyle, roadAppearanceMode } from '../roads/surface-style.js';
+import { ROAD_MATERIAL_MODE, resolveRoadSurfaceStyle, roadAppearanceMode } from '../roads/surface-style.js';
 import { ROAD_SURFACE_LIMITS, roadSurfaceBytes, validateRoadSurface } from '../roads/surface.js';
 import type { RoadSurfaceBridge, RoadSurfacePacket } from '../roads/surface.js';
 import type { RoadApproachTriangle } from '../roads/approach-contact.js';
 import { sampleTerrainPoint } from '../terrain/surface-query.js';
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import type { TerrainRoadFace } from '../terrain/road-contact.js';
-import { bridgeSidewalkTaperMeters } from './profiles.js';
+import { bridgeSidewalkTaperMeters, masonryVaultStrips } from './profiles.js';
 import type { BridgeProfile, BridgeStation } from './profiles.js';
-import { appendRailDetails } from './rail-mesh.js';
+import { appendRailDetails, RAIL_GAUGE_METERS, RAIL_WIDTH_METERS } from './rail-mesh.js';
 import { fitBridgeTopToTerrain } from './ground-contact.js';
 import type { FittedTopVertex } from './ground-contact.js';
 
@@ -41,6 +41,7 @@ const UNDERSIDE: Surface = { color: [.195, .181, .155], mode: 0 };
 const PAVEMENT: Surface = { color: [.285, .273, .25], mode: 8 };
 const PARAPET: Surface = { color: [.38, .352, .303], mode: 0 };
 const CAPSTONE: Surface = { color: [.46, .425, .368], mode: 0 };
+const VAULT_STONE: Surface = { color: [.37,.33,.273], mode: ROAD_MATERIAL_MODE.stoneWall };
 const CONCRETE: Surface = { color: [.46, .475, .46], mode: 0 };
 const STEEL: Surface = { color: [.235, .29, .32], mode: 0 };
 const CABLE: Surface = { color: [.32, .365, .39], mode: 0 };
@@ -199,8 +200,10 @@ const halfRoadway = (profile: BridgeProfile): number => (profile.roadwayWidthMet
 const sidewalkTaper = (distance: number, length: number): number =>
   length > 0 ? clamp(distance / bridgeSidewalkTaperMeters(length), 0, 1) : 0;
 
-function sidewalkSize(profile: BridgeProfile): number {
+function sidewalkSize(profile: BridgeProfile, side?: number): number {
   if (profile.ramp) return 0;
+  const widths = profile.sidewalkWidthsMeters;
+  if (widths) return side === undefined ? Math.max(...widths) : widths[side < 0 ? 0 : 1];
   if (profile.roadwayWidthMeters !== undefined) return Math.max(0, profile.widthMeters / 2 - halfRoadway(profile));
   const style = resolveRoadSurfaceStyle({...profile.attributes, structure: 'ground', layer: 0});
   return style?.material === 'asphalt' && !['MOTORWAY', 'TRUNK'].includes(profile.attributes.category)
@@ -434,12 +437,36 @@ function superstructure(profile: BridgeProfile, sections: readonly Section[], ha
   }
 }
 
+function masonryVaults(profile: BridgeProfile, sections: readonly Section[], half: number, length: number, emit: Emit): void {
+  const vault=profile.masonryVault;
+  if(!vault)return;
+  const {springingDepthMeters,foundationDepthMeters}=vault;
+  const stone=(s:Section,x:number,depth:number)=>vertex(s,x,-depth,1-depth/foundationDepthMeters);
+  for(const {from,to,fromDepth:lowA,toDepth:lowB,pier} of masonryVaultStrips(profile,length)){
+    const a=sectionAt(sections,from),b=sectionAt(sections,to);
+    for(const side of [-1,1]){
+      const x=side*half;
+      const aa=stone(a,x,profile.thicknessMeters-.015),bb=stone(b,x,profile.thicknessMeters-.015);
+      const cc=stone(b,x,lowB),dd=stone(a,x,lowA);
+      if(side>0)quad(emit,aa,dd,cc,bb,VAULT_STONE,true,false);
+      else quad(emit,aa,bb,cc,dd,VAULT_STONE,true,false);
+    }
+    quad(emit,stone(a,-half,lowA),stone(b,-half,lowB),stone(b,half,lowB),stone(a,half,lowA),
+      VAULT_STONE,true,false);
+    if(!pier)continue;
+    quad(emit,stone(a,-half,springingDepthMeters),stone(a,-half,foundationDepthMeters),
+      stone(a,half,foundationDepthMeters),stone(a,half,springingDepthMeters),VAULT_STONE,true,false);
+    quad(emit,stone(b,half,springingDepthMeters),stone(b,half,foundationDepthMeters),
+      stone(b,-half,foundationDepthMeters),stone(b,-half,springingDepthMeters),VAULT_STONE,true,false);
+  }
+}
+
 function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], shift: number, emit: Emit): RoadSurfaceBridge | null {
   const railway = profile.attributes.category === 'RAILWAY';
   const style = resolveRoadSurfaceStyle({ ...profile.attributes, structure: 'ground', layer: 0 });
   if (!style && !railway) return null;
   const deck: Surface = railway || !style ? RAIL_MATERIAL.ballast : {
-    color: style.color, mode: roadAppearanceMode(style, style.paintMode !== 3), asphalt: style.material === 'asphalt',
+    color: style.color, mode: roadAppearanceMode(style, style.paintMode !== 3 && profile.markedRoadway !== false), asphalt: style.material === 'asphalt',
   };
   const apron: Surface = {...deck, mode: style ? roadAppearanceMode(style, false) : 0};
   const half = halfRoadway(profile), thickness = profile.thicknessMeters;
@@ -449,14 +476,15 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
   const mergePace = (s: Section): number => profile.ramp ? Math.min(
     profile.rampGroundStart ? s.station.distanceMeters : Infinity,
     profile.rampGroundEnd === false ? Infinity : length - s.station.distanceMeters) : pace(s);
-  const footway = (s: Section): number => sidewalkWidth * sidewalkTaper(pace(s), length);
+  const footway = (s: Section, side: number): number => sidewalkSize(profile, side) * sidewalkTaper(pace(s), length);
   const relief = (s: Section, side: number): number => openingRelief(profile, s.station.distanceMeters, side);
-  const curb = (s: Section, side: number): number => sidewalkWidth > 0
+  const curb = (s: Section, side: number): number => sidewalkSize(profile, side) > 0
     ? CURB_HEIGHT_METERS * clamp(pace(s) / 3, 0, 1) * relief(s, side) : 0;
   // Keep the parapet on the full-width edge through the transition to the approach sidewalk.
   const guardStart = sidewalkWidth > 0 ? bridgeSidewalkTaperMeters(length) : 0;
   const guardRise = sidewalkWidth > 0 ? Math.min(GUARD_TRANSITION_METERS, length / 4) : GUARD_TRANSITION_METERS;
-  const rail = (s: Section, side: number): number => profile.ramp || pace(s) <= guardStart ? 0
+  const rail = (s: Section, side: -1 | 1): number => profile.ramp || pace(s) <= guardStart ||
+    (profile.parapetSides && !profile.parapetSides.includes(side)) ? 0
     : 1.05 * clamp((pace(s) - guardStart) / guardRise, 0, 1) * relief(s, side);
   const railWidth = Math.min(.26, profile.widthMeters / 7);
   const sections = stations.map((_, i) => section(stations, i));
@@ -487,10 +515,10 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
       quad(top, centerA, rightA, rightB, centerB, deck);
     } else quad(top, leftA, rightA, rightB, leftB, deck);
     if (profile.embeddedRoadway) return;
-    const outside = (s: Section, sign: number, up: number): BridgeVertex => vertex(s, sign * (half + footway(s)), up);
+    const outside = (s: Section, sign: number, up: number): BridgeVertex => vertex(s, sign * (half + footway(s, sign)), up);
     quad(emit, outside(a, -1, -thickness), outside(b, -1, -thickness),
       outside(b, 1, -thickness), outside(a, 1, -thickness), UNDERSIDE);
-    for (const sign of [-1, 1]) {
+    for (const sign of [-1, 1] as const) {
       const sideQuad = (p: BridgeVertex, q: BridgeVertex, r: BridgeVertex, s: BridgeVertex,
         surface: Surface, invert = false): void => {
         if ((sign === 1) !== invert) quad(emit, p, s, r, q, surface);
@@ -501,7 +529,7 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
       const outerA = outside(a, sign, curbA), outerB = outside(b, sign, curbB);
       if (reliefA > 0 || reliefB > 0)
         sideQuad(outerA, outerB, outside(b, sign, -thickness), outside(a, sign, -thickness), FASCIA);
-      if (sidewalkWidth > 0) {
+      if (sidewalkSize(profile, sign) > 0) {
         const innerA = vertex(a, sign * half, curbA), innerB = vertex(b, sign * half, curbB);
         const surface = reliefA < 1 || reliefB < 1 ? apron : PAVEMENT;
         if (sign === -1) quad(top, outerA, innerA, innerB, outerB, surface);
@@ -511,7 +539,7 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
       const railA = rail(a, sign), railB = rail(b, sign);
       if (railA === 0 && railB === 0) continue;
       const railTop = (s: Section) => curb(s, sign) + rail(s, sign);
-      const inside = (s: Section, y: number) => vertex(s, sign * (half + footway(s) - railWidth), y);
+      const inside = (s: Section, y: number) => vertex(s, sign * (half + footway(s, sign) - railWidth), y);
       const topA = outside(a, sign, railTop(a)), topB = outside(b, sign, railTop(b));
       const inTopA = inside(a, railTop(a)), inTopB = inside(b, railTop(b));
       sideQuad(topA, topB, outerB, outerA, PARAPET);
@@ -523,6 +551,19 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
   for (let i = 1; i < ordered.length; i++) {
     const a = ordered[i - 1]!, b = ordered[i]!;
     strip(a, b, emitAt((a.station.distanceMeters + b.station.distanceMeters) / 2));
+  }
+  if(profile.railOffsetsMeters?.length){
+    const [start,end]=extent;
+    const track=[sectionAt(sections,start),...ordered.filter(({station})=>
+      station.distanceMeters>start&&station.distanceMeters<end),sectionAt(sections,end)];
+    for(const offset of profile.railOffsetsMeters)for(const side of [-1,1]){
+      const x=offset+side*RAIL_GAUGE_METERS/2,left=x-RAIL_WIDTH_METERS/2,right=x+RAIL_WIDTH_METERS/2;
+      for(let i=1;i<track.length;i++){
+        const a=track[i-1]!,b=track[i]!;
+        quad(emit,vertex(a,left,.017),vertex(a,right,.017),vertex(b,right,.017),vertex(b,left,.017),
+          RAIL_MATERIAL.steel,false,false);
+      }
+    }
   }
   if(profile.coveredClearanceMeters!==undefined&&profile.spanStartMeters!==undefined&&profile.spanEndMeters!==undefined){
     const start=profile.spanStartMeters,end=profile.spanEndMeters,clearance=profile.coveredClearanceMeters;
@@ -543,9 +584,9 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
   }
   const first = sections[0]!, last = sections[sections.length - 1]!;
   const cap = (s: Section, start: boolean, draw: Emit): void => {
-    const w = half + footway(s);
-    const a = vertex(s, -w, curb(s, -1)), b = vertex(s, -w, -thickness);
-    const c = vertex(s, w, -thickness), d = vertex(s, w, curb(s, 1));
+    const left = -half - footway(s, -1), right = half + footway(s, 1);
+    const a = vertex(s, left, curb(s, -1)), b = vertex(s, left, -thickness);
+    const c = vertex(s, right, -thickness), d = vertex(s, right, curb(s, 1));
     if (start) quad(draw, a, b, c, d, FASCIA);
     else quad(draw, a, d, c, b, FASCIA);
   };
@@ -572,6 +613,7 @@ function bridgeMesh(profile: BridgeProfile, stations: readonly BridgeStation[], 
     }
   });
 
+  masonryVaults(profile,sections,half+sidewalkWidth,length,emit);
   superstructure(profile,sections,half + sidewalkWidth,length,open,emit);
 
   const halfAlong = clamp(profile.widthMeters * .12, .45, 1.35), halfAcross = clamp(profile.widthMeters * .34, .45, 3.5);

@@ -22,7 +22,9 @@ export interface StreamConfig {
   readonly predictionSeconds: number;
 }
 export const STREAM_LIMITS = Object.freeze({ maxCandidates: 512, maxCells: 64,
-  maxInFlight: 2, maxQueuedBytes: 4 * 1024 * 1024, reservedCellBytes: 1024 * 1024,
+  // Dense cells carry both terrain and bridge meshes with their collision indices.
+  maxInFlight: 2, maxQueuedBytes: 4 * 1024 * 1024, reservedCellBytes: 1280 * 1024,
+  reservedImageryBytes: 512 * 512 * 4,
   cacheBytes: 16 * 1024 * 1024, cacheEntries: 32, maxUploadsPerFrame: 1,
   uploadBudgetMs: 4, maxAttempts: 3 });
 export const DEFAULT_STREAM: StreamConfig = Object.freeze({ level: 17,

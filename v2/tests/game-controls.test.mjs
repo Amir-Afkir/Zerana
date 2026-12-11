@@ -31,3 +31,10 @@ test('new inventory actions do not replace pre-existing custom controls', () => 
   assert.deepEqual(bindings.sprint, ['KeyB']);
   assert.notEqual(bindings.quickSelect[0], bindings.inventory[0]);
 });
+
+test('vehicle summon has a default shortcut and respects a saved binding to V',()=>{
+  assert.deepEqual(resolveBindings({}).summonVehicle,['KeyV']);
+  const bindings=resolveBindings({interact:{code:'KeyV'}});
+  assert.deepEqual(bindings.interact,['KeyV']);
+  assert.notEqual(bindings.summonVehicle[0],'KeyV');
+});

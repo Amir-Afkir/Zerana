@@ -141,6 +141,15 @@ test('an evicted decoded tile can be rebuilt without HTTP and retains its origin
  assert.equal(rebuilt.decodedSnapshots,18);
  assert.deepEqual(rebuilt.tiles.map(tile=>tile.digest),first.tiles.map(tile=>tile.digest));
 });
+test('prefetched vectors stay encoded until a playable cell reads them',async()=>{
+ const source=new RoadSource(async url=>url.includes('.json?')?Response.json(json):new Response(encode()));
+ const signal=new AbortController().signal;
+ assert.deepEqual(await source.load(cells,'pk.fixture',signal,32,()=>{},false,1,true),{attempts:10});
+ assert.equal(source.encoded.size,9);
+ assert.equal(source.decodedSnapshots,0);
+ const loaded=await source.load(cells,'pk.fixture',signal,0,()=>assert.fail('unexpected HTTP'),true);
+ assert.equal(loaded.decodedSnapshots,9);
+});
 test('requested building tiles have priority over the halo under vector and building budgets',async()=>{
  const source=new RoadSource(()=>{throw Error('unexpected HTTP');});
  source.token='pk.fixture';source.metadata=parseRoadMetadata(json);

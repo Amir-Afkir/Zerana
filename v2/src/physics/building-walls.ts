@@ -101,7 +101,9 @@ export function buildBuildingWallBuffers(terrain: Pick<TerrainCellPacket,'source
     }
     const supplied = entries?.get(building.id);
     const openings = supplied ? ('edge' in supplied ? [supplied] : [...supplied]) : [];
-    const limits=building.stationEntrances?.length??BUILDING_LIMITS.maxPortalsPerBuilding;
+    const limits=building.stationEntrances?.length??(building.publicEntrances
+      ? Math.min(building.publicEntrances.length,BUILDING_LIMITS.maxPublicPortalsPerBuilding)
+      : BUILDING_LIMITS.maxPortalsPerBuilding);
     if (openings.length>limits || openings.some(entry=>!Number.isInteger(entry.edge) || entry.edge < 0 || entry.edge >= building.outer.length ||
         ![entry.left, entry.right, entry.floor, entry.top].every(Number.isFinite) || entry.left < 0 ||
         entry.left >= entry.right || entry.right > 1 || entry.floor >= entry.top || entry.top > lowerTop + .0001 ||

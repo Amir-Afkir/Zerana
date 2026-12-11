@@ -30,15 +30,17 @@ export function normalizeMapboxRoad(p:Readonly<Record<string,unknown>>):RoadAttr
   const categories:Record<string,RoadCategory>={motorway:'MOTORWAY',motorway_link:'MOTORWAY',trunk:'TRUNK',trunk_link:'TRUNK',primary:'PRIMARY',primary_link:'PRIMARY',secondary:'SECONDARY',secondary_link:'SECONDARY',tertiary:'TERTIARY',tertiary_link:'TERTIARY',street:'STREET',street_limited:'STREET',service:'SERVICE',track:'TRACK',pedestrian:'PEDESTRIAN',construction:'CONSTRUCTION',major_rail:'RAILWAY',minor_rail:'RAILWAY',service_rail:'RAILWAY'};
   const paths:Record<string,RoadCategory>={cycleway:'CYCLEWAY',footway:'FOOTWAY',sidewalk:'FOOTWAY',crossing:'FOOTWAY',steps:'STEPS',path:'TRAIL',hiking:'TRAIL',trail:'TRAIL',bridleway:'TRAIL',mountain_bike:'TRAIL'};
   const category=c==='path'?(paths[t]??'UNKNOWN'):(categories[c]??'UNKNOWN');
-  const s=p['structure'],bikeLane=p['bike_lane'];
+  const s=p['structure'],bikeLane=p['bike_lane'],surface=p['surface'];
+  const stoneSetts=typeof surface==='string'&&['sett','cobblestone','paving_stones'].includes(surface);
   const bridgeStyle=s==='bridge'?normalizeBridgeStyle(p):undefined;
   return Object.freeze({category,sourceClass:c,sourceType:t,
     structure:s==='none'?'ground':s==='bridge'||s==='tunnel'||s==='ford'?s:'unknown',
     layer:Number.isInteger(p['layer'])&&Math.abs(Number(p['layer']))<=100?Number(p['layer']):null,
     oneway:p['oneway']==='true'||p['oneway']===true?'forward':p['oneway']==='false'||p['oneway']===false?'both':'unknown',
-    surface:p['surface']==='paved'?'paved':p['surface']==='unpaved'?'unpaved':'unknown',
+    surface:surface==='paved'||stoneSetts?'paved':surface==='unpaved'?'unpaved':'unknown',
     access:p['access']==='restricted'?'restricted':'unknown',widthMeters:null,widthProvenance:'unknown',
     ...(c==='path'&&(t==='sidewalk'||t==='crossing')?{pedestrianRole:t}:{}),
+    ...(stoneSetts&&(category==='PEDESTRIAN'||category==='FOOTWAY')?{pedestrianFinish:'stone-setts' as const}:{}),
     ...(bikeLane==='left'||bikeLane==='right'||bikeLane==='both'||bikeLane==='yes'||bikeLane==='no'?{bikeLane}:{}),
     ...(bridgeStyle?{bridgeStyle}:{})});
 }

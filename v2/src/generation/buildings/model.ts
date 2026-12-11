@@ -30,11 +30,13 @@ export type RoofOrientation = 'along' | 'across';
 export const BUILDING_VERSION = 'procedural-buildings-v1';
 export const HIGH_RISE_MIN_HEIGHT_METERS = 42;
 export const BUILDING_LIMITS = Object.freeze({
-  maxOuterPoints: 64, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
+  maxOuterPoints: 96, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
   maxBuildingHeightMeters: 1024, maxStoreys: 480, minElevatedThicknessMeters: .12,
   maxStairCollisionTrianglesPerCell: 3072,
   maxEntryRisers: 5,
   maxPortalsPerBuilding: 3,
+  maxPublicEntrances: 8,
+  maxPublicPortalsPerBuilding: 4,
   maxStationEntrances: 11,
   maxGardenWallTrianglesPerBuilding: 54,
   maxCellBytes: 80 * 1024, minFootprintSpanMeters: .4, maxFootprintSpanMeters: 192, maxFoundationDropMeters: 24,
@@ -141,6 +143,26 @@ export interface StationEntrance extends Omit<StationEntranceObservation, 'posit
   readonly fraction: number;
 }
 
+export interface PublicEntranceObservation {
+  readonly id: string;
+  readonly position: BuildingPoint;
+  readonly width: number;
+  readonly authority: 'observed' | 'estimated';
+  readonly primary?: true;
+}
+
+export interface PublicEntrance extends Omit<PublicEntranceObservation, 'position'> {
+  readonly edge: number;
+  readonly fraction: number;
+}
+
+export function validPublicEntrance(entry: Omit<PublicEntranceObservation, 'position'>): boolean {
+  return !!entry&&typeof entry.id==='string'&&/^[a-z0-9-]{1,28}$/.test(entry.id)&&
+    Number.isFinite(entry.width)&&entry.width>=.93&&entry.width<=3&&
+    (entry.authority==='observed'||entry.authority==='estimated')&&
+    (entry.primary===undefined||entry.primary===true);
+}
+
 export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly id: string;
   readonly savedDoorAliases?: readonly string[];
@@ -170,6 +192,7 @@ export interface BuildingFootprint extends BuildingSemantics, RoofAxis {
   readonly church?: true;
   readonly entryEdge?: number;
   readonly mappedEntrances?: readonly MappedEntrancePoint[];
+  readonly publicEntrances?: readonly PublicEntranceObservation[];
   readonly stationEntrances?: readonly StationEntranceObservation[];
 }
 
@@ -206,6 +229,7 @@ export interface GeneratedBuilding extends BuildingSemantics, RoofAxis {
   /** Estimated clear depth at the front entrance, in metres. */
   readonly entrySetback?: number;
   readonly secondaryEntrance?: SecondaryEntrance;
+  readonly publicEntrances?: readonly PublicEntrance[];
   readonly stationEntrances?: readonly StationEntrance[];
   readonly publicCrossing?: true;
   readonly publicExit?: Readonly<{edge:number;fraction:number;setback:number}>;
@@ -258,7 +282,7 @@ export function buildingBytes(b: GeneratedBuilding): number {
       (b.storeyStep.lowerRoof ? 64+(b.storeyStep.lowerRoof.wings ? 160 : 0) : 0) : 0)
     + (b.roofTower ? 96 : 0) + (b.roofWings ? 160 : 0)
     + (b.publicExit?64:0) + (b.publicCrossing?8:0) + (b.roofProfile ? 32+b.roofProfile.length*8 : 0)
-    + (b.stationEntrances?.length??0)*96
+    + ((b.stationEntrances?.length??0)+(b.publicEntrances?.length??0))*96
     + (b.houseAccess?80:0)
     + (b.savedDoorAliases??[]).reduce((bytes, key) => bytes + 32 + key.length * 2, 0)
     + (b.foundationFloors ?? []).reduce((bytes, ring) => bytes + 32 + ring.length * 16, 0)
@@ -359,6 +383,15 @@ export function validateBuildingPacket(packet: BuildingPacket, terrain: TerrainC
       (b.entryFraction!==undefined&&(!Number.isFinite(b.entryFraction)||b.entryFraction<0||b.entryFraction>1))||
       (b.entryBlocked!==undefined&&(b.entryBlocked!==true||lifted||b.kind!=='residential'))||
       (b.entrySetback!==undefined&&(!Number.isFinite(b.entrySetback)||b.entrySetback<0||b.entrySetback>2))||
+      (b.publicEntrances!==undefined&&(lifted||b.kind!=='civic'||b.groundFloorUse!=='public'||
+        !Array.isArray(b.publicEntrances)||!b.publicEntrances.length||b.publicEntrances.length>BUILDING_LIMITS.maxPublicEntrances||
+        new Set(b.publicEntrances.map(entry=>entry?.id)).size!==b.publicEntrances.length||
+        b.publicEntrances.filter(entry=>entry?.primary).length!==1||
+        !b.publicEntrances.some(entry=>entry?.primary&&entry.edge===b.entryEdge&&entry.fraction===b.entryFraction)||
+        b.publicEntrances.some(entry=>!entry||!validPublicEntrance(entry)||
+          !Number.isInteger(entry.edge)||entry.edge<0||entry.edge>=b.outer.length||
+          !Number.isFinite(entry.fraction)||entry.fraction<=0||entry.fraction>=1||
+          b.partyWallEdges?.includes(entry.edge))))||
       (b.secondaryEntrance!==undefined&&(!b.secondaryEntrance||lifted||
         typeof b.secondaryEntrance.id!=='string'||!/^(?:\d{1,20}|service)$/.test(b.secondaryEntrance.id)||
         typeof b.secondaryEntrance.service!=='boolean'||b.secondaryEntrance.edge===b.entryEdge||

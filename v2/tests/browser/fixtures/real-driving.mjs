@@ -1,5 +1,5 @@
 import { geodeticDegrees } from '../../../src/geo/geodetic.ts';
-import { geodeticToEcef } from '../../../src/geo/ecef.ts';
+import { ecefToGeodetic, geodeticToEcef } from '../../../src/geo/ecef.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../../src/geo/three-frame.ts';
 import { MercatorCellScheme } from '../../../src/geo/mercator-cell-scheme.ts';
 import { streamCellKey } from '../../../src/streaming/selection.ts';
@@ -7,6 +7,7 @@ import { degrees, meters } from '../../../src/geo/units.ts';
 import { add, scale, unit } from '../../../src/physics/geometry.ts';
 import { vehicleBatch, vehicleGeometry, vehicleMaterial } from '../../../demo/render/vehicle-models.mjs';
 import { canRenderGroundPlants, prepareGroundPlantPlots } from '../../../demo/render/ground-plants.mjs';
+import { doorKey } from '../../../demo/buildings/portal-plan.mjs';
 
 const scheme = new MercatorCellScheme();
 const up = [0,1,0];
@@ -64,5 +65,55 @@ export function installDrivingFixture(session,district) {
     }
     return {cells,roots,mismatches};
   }
-  window.__ZERANA_REAL_DRIVE_FIXTURE__={park,compareGroundPlants};
+
+  function visit({longitude,latitude,heading,pitch=0}) {
+    if(district.stream.config?.source!=='mapbox'||!session.active||session.driving.active)
+      throw new Error('STREET_FIXTURE_REQUIRES_PLAYABLE_REAL_WORLD');
+    const {frame,state}=session.player;
+    const [x,,z]=ecefToThreeLocal(geodeticToEcef(position([longitude,latitude])),frame);
+    const top=ecefToThreeLocal(state.ecefPosition,frame)[1]+6;
+    const floor=session.physics.raycast([x,top,z],[0,-1,0],14);
+    if(!floor||floor.normal[1]<.9)throw new Error('STREET_FIXTURE_GROUND_NOT_FOUND');
+    session.pause();
+    const seated=session.reseatArrival([threeLocalToEcef([x,top-floor.distance,z],frame)],true);
+    if(seated){
+      const {headingRad,pitchRad}=session.player.state;
+      session.player.look(heading-headingRad,pitch-pitchRad,true);
+    }
+    session.start();
+    if(!seated)throw new Error('STREET_FIXTURE_PLAYER_NOT_SEATED');
+  }
+
+  function inspectBuildings(ids) {
+    const occupied=district.doors?.interiorAt(session.player.state.ecefPosition,district.records)?.interior;
+    return [...district.records.values()].flatMap(detail=>{
+      const {road,building}=detail;
+      return (building?.renderedBuildings??[]).filter(model=>ids.some(id=>model.id.includes(`/building/${id}/`)))
+        .map(model=>{
+          const toDegrees=point=>{
+            const {longitudeRad,latitudeRad}=ecefToGeodetic(threeLocalToEcef(point,road.cell.packet.anchor));
+            return [longitudeRad*180/Math.PI,latitudeRad*180/Math.PI];
+          };
+          const vertices=model.outer.map(toDegrees);
+          const {id,kind,typology,groundFloorUse,storefrontCategory,entryEdge,shopFrontEdges,partyWallEdges,houseAccess,
+            floors,minHeightMeters,windowlessShaft,publicCrossing,publicExit,garageAccess,storeyStep}=model;
+          const plans=building.doors.filter(door=>door.building===model);
+          const doors=plans.map(door=>door.collision.edge);
+          const entrances=plans.map(({hinge,width,dx,dz,collision,id,storeys})=>{
+            const [x,y,z]=hinge;
+            const [longitude,latitude]=toDegrees([x+dx*width*.5+dz*1.65,y,z+dz*width*.5-dx*1.65]);
+            const progress=detail.portals?.doors.find(door=>door.plan.id===id)?.progress;
+            return {id,edge:collision.edge,longitude,latitude,heading:Math.atan2(-dz,-dx),storeys,progress};
+          });
+          const storefronts=building.stats.shopCornerFaces?.filter(face=>face.id===id)??[];
+          const modularStreetFaces=building.stats.modularStreetFaces?.filter(face=>face.id===id)??[];
+          const publicEntrances=building.stats.publicEntrances?.filter(entry=>entry.building===id)??[];
+          return {id,vertices,kind,typology,groundFloorUse,storefrontCategory,entryEdge,shopFrontEdges,partyWallEdges,
+            houseAccess:!!houseAccess,floors,minHeightMeters,windowlessShaft,publicCrossing,publicExit,garageAccess,storeyStep,
+            doors,storefronts,modularStreetFaces,entrances,publicEntrances,occupied:occupied===doorKey(model)};
+        });
+    });
+  }
+
+  window.__ZERANA_REAL_DRIVE_FIXTURE__={park,compareGroundPlants,visit,inspectBuildings};
 }
