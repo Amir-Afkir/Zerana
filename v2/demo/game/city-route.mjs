@@ -65,7 +65,7 @@ function shortestPaths(start,limit) {
   return {dist,previous};
 }
 
-export function planCityRoute(segments,position,{vehicle,distance,stops},turn=0) {
+export function planCityRoute(segments,position,{vehicle,distance,stops,approach=0},turn=0) {
   const nodes=roadNodes(segments,vehicle);
   const closest=nodes.filter(node=>node.links.size)
     .map(node=>({node,distance:cityDistance(node.point,position)}))
@@ -83,8 +83,9 @@ export function planCityRoute(segments,position,{vehicle,distance,stops},turn=0)
     const route=chain.reverse();
     const lengths=route.map((point,i)=>i?cityDistance(route[i-1],point):0);
     const total=lengths.reduce((sum,n)=>sum+n,0);
+    const firstGate=Math.min(approach,total*.24);
     const gates=Array.from({length:stops},(_,index)=>{
-      const wanted=total*index/(stops-1);
+      const wanted=firstGate+(total-firstGate)*index/(stops-1);
       let travelled=0;
       for(let i=1;i<route.length;i++){
         if(wanted<=travelled+lengths[i]+1e-8)

@@ -9,7 +9,7 @@ const models={
 };
 const loading=new Map();
 const xAxis=new Vector3(1,0,0);
-let contactShadow;
+let contactShadow, batGeometry, batMaterial;
 
 function pedestrianShadow() {
   if(!contactShadow){
@@ -109,6 +109,21 @@ function characterParts() {
       box(.123,.025,.201,0,-.416,.056,'rubber')]),
   };
   return parts;
+}
+
+function practiceBat() {
+  if(!batGeometry){
+    batGeometry=buildPart([
+      cylinder(.034,.021,.41,0,.37,0,'patch'),
+      cylinder(.021,.017,.26,0,.055,0,'leather'),
+      cylinder(.028,.028,.025,0,-.085,0,'seam'),
+      round(.067,.041,.067,0,.575,0,'patch'),
+    ]);
+    batMaterial=new MeshStandardMaterial({vertexColors:true,roughness:.72});
+  }
+  const bat=new Mesh(batGeometry,batMaterial);
+  bat.name='Baseball bat';
+  return bat;
 }
 
 class FallbackCharacter {
@@ -216,16 +231,36 @@ export class CityCharacter {
       this.arms=['upperarm_R','forearm_R'].map(name=>model.getObjectByName(name));
       this.legs=['thigh_L','thigh_R','calf_L','calf_R'].map(name=>model.getObjectByName(name));
       this.spine=model.getObjectByName('spine1');
+      this.hand=model.getObjectByName('hand_R');
       this.fallback.dispose();
       this.fallback=undefined;
       this.root.add(model);
+      if(this.bat)this.attachBat();
       this.mixer.update(0);
     }).catch(()=>{});
   }
 
   swing() {
-    this.strike=.36;
+    this.swingDuration=this.bat?.visible ? .48 : .36;
+    this.strike=this.swingDuration;
     this.fallback?.swing();
+  }
+
+  holdBat(equipped) {
+    if(!this.bat&&!equipped)return;
+    if(!this.bat){
+      this.bat=practiceBat();
+      this.attachBat();
+    }
+    this.bat.visible=equipped;
+  }
+
+  attachBat() {
+    const holder=this.hand??this.fallback?.arms[1][1];
+    if(!holder)return;
+    holder.add(this.bat);
+    this.bat.position.set(0,this.hand ? .028 : -.28,.018);
+    this.bat.rotation.set(this.hand ? 1.38 : -1.6,0,.35);
   }
 
   animate(dt,speed,grounded=true) {
@@ -239,7 +274,7 @@ export class CityCharacter {
     this.idle.setEffectiveWeight(1-this.t);
     this.walk.setEffectiveWeight(this.t).setEffectiveTimeScale(Math.max(.45,Math.min(2.2,speed/1.48)));
     this.mixer.update(dt);
-    const attack=Math.sin(this.strike/.36*Math.PI);
+    const attack=this.strike ? Math.sin(this.strike/this.swingDuration*Math.PI) : 0;
     const rotate=(bone,angle)=>{
       if(bone&&angle)bone.quaternion.multiply(this.angularOffset.setFromAxisAngle(xAxis,angle));
     };

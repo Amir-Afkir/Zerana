@@ -504,6 +504,13 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
 .game-city-items button em { color: #f2cf98; font-size: .71rem; font-style: normal; font-weight: 670; }
 #game-city-notice { min-height: 1.1em; margin: .75rem 0 0; color: #f2cf98; }
 #game-driving-speed[data-traffic] { color: #ffce90; }
+.game-damage-glow {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 56%, #ae2f30af);
+  opacity: 0;
+  pointer-events: none;
+}
 .game-shelter > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .8rem; }
 .game-shelter strong { font-weight: 680; }
 .game-shelter > div span { color: #d3ca97; font-variant-numeric: tabular-nums; }

@@ -5,6 +5,8 @@ export const CONTRACTS = Object.freeze({
     distance:235,stops:5,seconds:80,reward:220,radius:8},
   pickup:{label:'Collecte des ateliers',description:'Récupère les sacs des ateliers à pied, dans l’ordre.',vehicle:false,
     distance:120,stops:3,seconds:105,reward:95,radius:5},
+  taxi:{label:'Taxi du quartier',description:'Prends un passager au bord de la rue et dépose-le à destination.',vehicle:true,
+    distance:265,approach:30,stops:2,seconds:125,reward:170,radius:8,stop:true},
   rally:{label:'Défi de la Loire',description:'Traverse le quartier au volant en validant les sept balises.',vehicle:true,
     distance:380,stops:7,seconds:105,reward:550,radius:9},
 });
@@ -22,12 +24,13 @@ const has=(record,key)=>typeof key==='string'&&Object.hasOwn(record,key);
 export const rallyUnlocked=state=>state.jobs>=3&&state.hunts>=1&&state.owned.length>=2;
 
 function normalizeActive(raw) {
-  const {kind,gates,route,index,remaining,meters}=raw??{};
+  const {kind,gates,route,index,remaining,meters,bumps}=raw??{};
   if(!has(CONTRACTS,kind)||!Array.isArray(gates)||gates.length!==CONTRACTS[kind].stops||!gates.every(point)||
     !Array.isArray(route)||route.length<2||route.length>160||!route.every(point)||
     !Number.isInteger(index)||index<0||index>=gates.length||!finite(remaining,0,CONTRACTS[kind].seconds)||
     !Number.isInteger(meters)||!finite(meters,1,1000))return undefined;
-  return {kind,gates:gates.map(p=>[...p]),route:route.map(p=>[...p]),index,remaining,meters};
+  return {kind,gates:gates.map(p=>[...p]),route:route.map(p=>[...p]),index,remaining,meters,
+    ...(kind==='taxi'?{bumps:count(bumps,50)}:{})};
 }
 
 export function normalizeCareer(saved) {
@@ -67,12 +70,20 @@ export class CityCareer {
     if(distance>contract.radius||contract.vehicle!==driving||contract.stop&&speed>11)return null;
     active.index++;
     if(active.index<active.gates.length)return {passed:active.index};
-    const bonus=active.remaining>contract.seconds*.45?Math.round(contract.reward*.20):0;
+    const bonus=active.kind==='taxi' ? (active.bumps===0?45:0) :
+      active.remaining>contract.seconds*.45 ? Math.round(contract.reward*.20) : 0;
     this.reward(contract.reward+bonus,contract.vehicle?2:1);
     this.state.jobs=count(this.state.jobs+1);
     if(active.kind==='rally')this.state.finished=true;
     this.cancel();
     return {earned:contract.reward+bonus,bonus};
+  }
+
+  bumpPassenger() {
+    const active=this.state.active;
+    if(active?.kind!=='taxi'||active.index<1)return false;
+    active.bumps=count(active.bumps+1,50);
+    return active.bumps===1;
   }
 
   hunt(cycle) {

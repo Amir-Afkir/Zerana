@@ -50,14 +50,14 @@ export class NightHunt {
     for (const encounter of this.encounters) encounter.disturb(position);
   }
 
-  strike(pose, frame, physics) {
+  strike(pose, frame, physics, armed) {
     if (this.cooldown || this.driving) return null;
-    this.cooldown = .38;
+    this.cooldown = armed ? .52 : .38;
     const targets = this.encounters.filter(encounter => encounter.health && encounter.model.visible);
     targets.sort((a,b) => a.model.position.distanceToSquared({x:pose.foot[0],y:pose.foot[1],z:pose.foot[2]}) -
       b.model.position.distanceToSquared({x:pose.foot[0],y:pose.foot[1],z:pose.foot[2]}));
     for (const encounter of targets) {
-      if (encounter.strike(pose,frame,physics)) return {killed:!encounter.health};
+      if (encounter.strike(pose,frame,physics,armed)) return {killed:!encounter.health};
     }
     return {missed:true};
   }

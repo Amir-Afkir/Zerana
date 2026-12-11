@@ -203,7 +203,7 @@ export class DrivingSession {
       this.taken.set(car.id, car);
       delete car.near;
     } else this.unpark(car);
-    this.active = { car, side, speed: 0, previous: car.pose, yaw: 0, pitch: .37 };
+    this.active = { car, side, speed: 0, previous: car.pose, yaw: 0, pitch: .37, impactCount:0 };
     const detail = this.district.records.get(car.key);
     if (detail?.stage === 'ready') this.district.refreshVehicles(detail);
     view.renderer.shadowMap.needsUpdate = true;
@@ -285,6 +285,7 @@ export class DrivingSession {
     if(next.pose!==pose&&this.traffic?.blocks(pose.position,next.pose.position,player.frame)){
       next={pose,speed:0,blocked:'traffic'};
     }
+    if((next.blocked==='obstacle'||next.blocked==='traffic')&&Math.abs(active.speed)>3)active.impactCount++;
     if (next.pose !== pose) {
       car.pose = inFrame(next.pose, frameTransform(player.frame, car.anchor));
     }

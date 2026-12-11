@@ -423,6 +423,7 @@ function startGame() {
   function takeDamage(amount) {
     record.health = Math.max(0, record.health - amount);
     renderHealth();
+    animateHit('damage');
     combatMessage(`Touché. Vie : ${record.health}.`);
     if (record.health) return;
     runtime.setGameControls(false);
@@ -448,9 +449,19 @@ function startGame() {
     if (state !== 'playing' || bag.open || cityBoard.open || wheelInput) return;
     const result=runtime.strikeGameZombie();
     if (!result||result.missed) return;
+    animateHit('hit');
     if(ambienceScene)ambience.cue(result.bonus?'contract':'punch');
     combatMessage(result.killed ? `Zombie à terre · +${result.earned} €${result.bonus?' avec la prime':''}` : 'Zombie touché.');
     save();
+  }
+
+  function animateHit(kind) {
+    const current=hud.querySelector(kind==='hit'?'.game-aim':'.game-damage-glow');
+    if(reducedMotion.matches)return;
+    current.getAnimations().forEach(animation=>animation.cancel());
+    current.animate(kind==='damage'?[{opacity:.68},{opacity:0}]:
+      [{transform:'scale(2.4)',backgroundColor:'#ffb099'},{transform:'scale(1)'}],
+    {duration:kind==='damage'?375:180,easing:'ease-out'});
   }
 
   function showDoorAction(action) {
@@ -609,7 +620,8 @@ function startGame() {
       const {kind,index,distance,seconds}=contract;
       const config=CONTRACTS[kind];
       setText(cityFields.task,config.label);
-      const step=kind==='courier'?(index===1?'Chargement':'Livraison'):`Balise ${index}/${config.stops}`;
+      const step=kind==='courier'?(index===1?'Chargement':'Livraison'):
+        kind==='taxi'?(index===1?'Prise en charge':'Dépose du passager'):`Balise ${index}/${config.stops}`;
       setText(cityFields.progress,`${step} · ${distance} m · ${seconds} s`);
     }
     $('game-camera').setAttribute('aria-pressed',String(camera==='first'));

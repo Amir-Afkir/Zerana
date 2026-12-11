@@ -51,3 +51,18 @@ test('invalid saved waypoints and unowned selected cars are ignored',()=>{
   assert.equal(career.active,undefined);
   assert.equal(career.credits,125);
 });
+
+test('a taxi loses the comfort bonus only for impacts with a passenger aboard',()=>{
+  const career=new CityCareer();
+  const arrival={phase:'day',distance:1,driving:true,speed:0};
+  assert.equal(career.start('taxi',route('taxi')),true);
+  assert.equal(career.bumpPassenger(),false);
+  assert.deepEqual(career.tick(.2,arrival),{passed:1});
+  assert.equal(career.bumpPassenger(),true);
+  assert.equal(career.bumpPassenger(),false);
+  const resumed=new CityCareer(career.snapshot());
+  assert.deepEqual(resumed.tick(.2,arrival),{earned:170,bonus:0});
+  assert.equal(resumed.start('taxi',route('taxi')),true);
+  resumed.tick(.2,arrival);
+  assert.deepEqual(resumed.tick(.2,arrival),{earned:215,bonus:45});
+});

@@ -63,7 +63,7 @@ let gameSpawnLook;
 let savedOutdoorOrigin;
 let gameLaunch;
 let gameWorldReady=false;
-let nightHunt, prepareNight, cityPlay, cityLife, shelterLayer, refugeProps;
+let nightHunt, prepareNight, cityPlay, cityLife, shelterLayer, refugeProps, gameInventory;
 let initializationError;
 const credits = new Set();
 const scheme = new MercatorCellScheme();
@@ -653,6 +653,7 @@ try{
         cityPlay?.update(dt,clock,lastPose,world,physics,driving);
         cityLife?.update(dt,lastPose,world,physics,clock.phase!=='night');
         playerSession.gameInterior=Boolean(shelterLayer.inside);
+        playerSession.gameCharacter?.holdBat(gameInventory?.()?.equipped==='bat');
       }
       details.doors?.update(dt,details.records,lastPose,world,clock?.phase==='night'?nightHunt?.nearest:null);
     }
@@ -841,6 +842,7 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   gameLaunch?.abort();
   const launch = new AbortController();
   gameLaunch = launch;
+  gameInventory=getInventory;
   nightHunt?.clear();
   nightHunt=undefined;
   cityPlay?.dispose();
@@ -1083,9 +1085,9 @@ export function strikeGameZombie(){
   if(!gameControls||!playerSession?.active||playerSession.driving?.active||busy||document.hidden)return null;
   const clock=shelterLayer?.time;
   if(clock?.phase!=='night')return null;
-  const result=nightHunt?.strike(playerSession.lastPose,world,playerSession.physics);
+  const result=nightHunt?.strike(playerSession.lastPose,world,playerSession.physics,gameInventory?.()?.equipped==='bat');
   if(!result)return null;
-  playerSession.gameCharacter?.swing();
+  if(playerSession.root.visible)playerSession.gameCharacter?.swing();
   return result.killed?{...result,...cityPlay?.career.hunt(clock.cycle)}:result;
 }
 
@@ -1144,7 +1146,7 @@ export function startGameContract(kind){
 
 export function cancelGameContract(){
   cityPlay?.career.cancel();
-  if(cityPlay)cityPlay.marker.visible=false;
+  cityPlay?.hideMarker();
 }
 
 export function selectGameRide(ride){ return Boolean(cityPlay?.career.garage(ride)); }

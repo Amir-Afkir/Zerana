@@ -7,8 +7,8 @@ Monde procédural basé sur des données géographiques réelles, rendu avec Thr
 [Ouvrir Zerana](https://amir-afkir.github.io/Zerana/) donne accès à la V2.
 Les liens directs vers `/Zerana/v2/` restent utilisables.
 
-Le jour, ouvre le carnet avec `J` pour faire des livraisons, des collectes et des
-chronos sur les rues chargées. Le garage vend des voitures avec les crédits
+Le jour, ouvre le carnet avec `J` pour faire des livraisons, des collectes, des
+courses de taxi et des chronos sur les rues chargées. Le garage vend des voitures avec les crédits
 gagnés en jeu. `V` appelle ta voiture, `E` permet d’y monter et `Espace` la freine.
 `C` bascule de la vue à l’épaule à la vue subjective.
 

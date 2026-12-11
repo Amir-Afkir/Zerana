@@ -243,16 +243,16 @@ export class ZombieEncounter {
     this.play('walk');
   }
 
-  strike(pose, frame, physics) {
+  strike(pose, frame, physics, armed=false) {
     if (!this.health || !this.position || this.playerDelay > 0) return false;
     this.playerDelay = .42;
     const foot = new Vector3().fromArray(pose.foot);
     const target = new Vector3().fromArray(ecefToThreeLocal(this.position, frame));
     const delta = target.clone().sub(foot);
     const yaw = Math.atan2(pose.forward[0], pose.forward[2]);
-    if (Math.hypot(delta.x, delta.z) > strikeReach || Math.abs(delta.y) >= 1 ||
+    if (Math.hypot(delta.x, delta.z) > strikeReach+(armed ? .43 : 0) || Math.abs(delta.y) >= 1 ||
         !facing(yaw, delta, .60) || !clearPath(foot, target, physics)) return false;
-    this.health -= 1;
+    this.health = Math.max(0,this.health-(armed?2:1));
     if (!this.health) this.play('death');
     return true;
   }
