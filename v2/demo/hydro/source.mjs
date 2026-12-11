@@ -664,7 +664,7 @@ export class HydroSource {
       // The surveyed corridor keeps connected sidewalks when its complete packet fits.
       if(royaleStreet||roadSurfaceBytes(detailed)+detailed.walkableIndices.length*20<550000)roadSurface=detailed;
     }catch(error){if(!/^(ROAD|BRIDGE)_[A-Z_]+_BUDGET$/.test(error.message))throw error;}
-    const buildPaintedRoads=()=>buildRoads(crossings.length?{streetDetails:true,paintOnly:true,crossings}:undefined);
+    const buildPaintedRoads=()=>buildRoads(job.streetDetails||crossings.length?{streetDetails:true,paintOnly:true,crossings}:undefined);
     if(!roadSurface&&settFrontages.length)try{
       roadSurface=buildRoads({streetDetails:true,paintOnly:true,crossings,settFrontages});
     }catch(error){if(!/^(ROAD|BRIDGE)_[A-Z_]+_BUDGET$/.test(error.message))throw error;}

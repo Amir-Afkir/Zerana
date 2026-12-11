@@ -14,6 +14,11 @@ const SCENES = Object.freeze({
 
 const CUES = Object.freeze({
   scrape: { bursts: [{ duration:.26, cutoff:490, gain:.16, type:'bandpass' }] },
+  punch: { tones:[{duration:.13,frequency:[117,53],gain:.16,type:'triangle'}],
+    bursts:[{duration:.105,cutoff:640,gain:.21,type:'bandpass'}] },
+  contract: { tones:[{duration:.21,frequency:[392,389],gain:.07,type:'triangle'},
+    {delay:.08,duration:.27,frequency:[523,520],gain:.075,type:'triangle'},
+    {delay:.18,duration:.35,frequency:[659,658],gain:.07,type:'triangle'}] },
   night: { tones:[{ duration:.57, frequency:[85,54], gain:.065, type:'triangle' }],
     bursts:[{ delay:.17, duration:.42, cutoff:220, gain:.085 }] },
   wake: { tones: [
@@ -93,7 +98,7 @@ export class IntroAmbience {
       loop.start();
       hum.start();
 
-      Object.assign(this, { context, buffer, master, filter, air, hum, drone });
+      Object.assign(this, { context, buffer, master, filter, air, hum, drone, loop });
       this.scene(this.currentScene);
     } catch {
       this.context = null;
@@ -127,6 +132,35 @@ export class IntroAmbience {
       for (const voice of tones) this.playVoice(voice, now);
       for (const voice of bursts) this.playVoice(voice, now);
     } catch { /* The scene can continue in silence. */ }
+  }
+
+  drive(speed,throttle,enabled) {
+    if(!this.context)return;
+    const {context,master}=this;
+    if(!enabled&&!this.motor)return;
+    if(this.lastDrive?.speed===speed&&this.lastDrive.throttle===throttle&&this.lastDrive.enabled===enabled)return;
+    try {
+      if(!this.motor){
+        const low=context.createOscillator(),high=context.createOscillator();
+        const engine=context.createGain(),road=context.createGain(),filter=context.createBiquadFilter();
+        low.type='triangle';high.type='sine';
+        engine.gain.value=0;road.gain.value=0;
+        filter.type='bandpass';filter.frequency.value=590;filter.Q.value=.7;
+        low.connect(engine);high.connect(engine);engine.connect(master);
+        this.loop.connect(filter).connect(road).connect(master);
+        low.start();high.start();
+        this.motor={low,high,engine,road};
+      }
+      const {low,high,engine,road}=this.motor;
+      const now=context.currentTime;
+      const gear=[0,24,43,69].filter(kmh=>speed>=kmh).at(-1)??0;
+      const rpm=32+(speed-gear)*2.1+Math.abs(throttle)*11;
+      approach(low.frequency,rpm,now,.095);
+      approach(high.frequency,rpm*2.13,now,.1);
+      approach(engine.gain,enabled ? .035+Math.abs(throttle)*.026 : 0,now,.08);
+      approach(road.gain,enabled?Math.min(.045,speed/1500):0,now,.14);
+      this.lastDrive={speed,throttle,enabled};
+    }catch{ /* The browser may have interrupted this context. */ }
   }
 
   playVoice({ delay = 0, duration, gain, frequency, cutoff, type }, now) {

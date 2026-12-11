@@ -43,6 +43,9 @@ export class DrivingSession {
     this.active = null;
     this.candidate = null;
     this.nextPrompt = 0;
+    this.headlights?.removeFromParent();
+    this.headlights?.target.removeFromParent();
+    this.headlights=undefined;
   }
 
   prepareParking(detail) {
@@ -100,7 +103,7 @@ export class DrivingSession {
     if(!parked?.size)this.parked.delete(car.key);
   }
 
-  summon() {
+  summon({body='estate',seed=42,drive='standard',label}={}) {
     if(this.active)return {message:'Descends de la voiture pour en faire apparaître une.'};
     const {player,physics,view}=this.player;
     if(!player?.state.grounded||!physics)return {message:'Attends d’avoir les pieds au sol.'};
@@ -116,9 +119,9 @@ export class DrivingSession {
       const key=streamCellKey(scheme.getCellAt(ecefToGeodetic(destination),this.district.stream.config.level));
       const detail=this.district.records.get(key);
       if(detail?.stage!=='ready'||!detail.road.cell.root.visible)continue;
-      const pose=placeVehicle(physics,{body:'estate',seed:42,position,up,forward,right});
+      const pose=placeVehicle(physics,{body,seed,position,up,forward,right});
       if(!pose)continue;
-      const car={id:'summoned-vehicle',key,anchor:frame,pose};
+      const car={id:'summoned-vehicle',key,anchor:frame,pose,drive};
       const local=frameTransform(frame,detail.road.bundle.packet.anchor);
       const [x,y,z]=transformPoint(pose.position,local);
       if(detail.road.buildings?.buildings.some(b=>y>=b.baseY-.8&&y<b.baseY+b.height&&insideBuilding(x,z,b))||
@@ -152,7 +155,7 @@ export class DrivingSession {
       this.candidate=this.assess();
       view.renderer.shadowMap.needsUpdate=true;
       this.draw(1);
-      return {action:'summoned',message:'Une voiture est apparue près de toi.'};
+      return {action:'summoned',message:label ? label+' est garée près de toi.' : 'Une voiture est apparue près de toi.'};
     }
     return {message:'Il faut un peu plus de place pour faire apparaître une voiture.'};
   }
@@ -188,7 +191,7 @@ export class DrivingSession {
     const candidate = this.assess();
     if (!candidate) return null;
     const { car, side } = candidate;
-    const { player, view } = this.player;
+    const { view } = this.player;
     if (!car.mesh) {
       car.mesh = vehicleBatch(car.near.geometry, car.near.material, [
         { ...car.pose, position: [0, 0, 0], right: [1, 0, 0], up: vertical, forward: [0, 0, 1] },
@@ -200,7 +203,7 @@ export class DrivingSession {
       this.taken.set(car.id, car);
       delete car.near;
     } else this.unpark(car);
-    this.active = { car, side, speed: 0, previous: car.pose, checkpoint: player.state, yaw: 0, pitch: .37 };
+    this.active = { car, side, speed: 0, previous: car.pose, yaw: 0, pitch: .37 };
     const detail = this.district.records.get(car.key);
     if (detail?.stage === 'ready') this.district.refreshVehicles(detail);
     view.renderer.shadowMap.needsUpdate = true;
@@ -278,7 +281,10 @@ export class DrivingSession {
     const gravityUp = transformDirection(vertical, frameTransform(gravityFrame, player.frame));
     const toWorld = frameTransform(car.anchor, player.frame);
     const pose = inFrame(car.pose, toWorld);
-    const next = driveStep(physics, pose, gravityUp, active.speed, input, dt);
+    let next = driveStep(physics, pose, gravityUp, active.speed, input, dt, car.drive);
+    if(next.pose!==pose&&this.traffic?.blocks(pose.position,next.pose.position,player.frame)){
+      next={pose,speed:0,blocked:'traffic'};
+    }
     if (next.pose !== pose) {
       car.pose = inFrame(next.pose, frameTransform(player.frame, car.anchor));
     }
@@ -291,7 +297,25 @@ export class DrivingSession {
   forecastSpeed(seconds) {
     const active=this.active;
     if(!active)return null;
-    return active.input?forecastDriveSpeed(active.speed,active.input,seconds):active.speed;
+    return active.input?forecastDriveSpeed(active.speed,active.input,seconds,active.car.drive):active.speed;
+  }
+
+  setNight(night) {
+    this.night=night;
+    if(this.headlights)this.headlights.visible=night&&Boolean(this.active);
+  }
+
+  lightRoad(pose) {
+    if(!this.headlights&&this.night){
+      this.headlights=new THREE.SpotLight(0xffe6bc,105,42,.49,.73,1.42);
+      this.headlights.name='player-car-headlights';
+      this.player.view.scene.add(this.headlights,this.headlights.target);
+    }
+    if(!this.headlights)return;
+    this.headlights.visible=this.night;
+    const origin=vehiclePoint(pose,[0,.64,1.94]);
+    this.headlights.position.fromArray(origin);
+    this.headlights.target.position.fromArray(add(origin,add(scale(pose.forward,20),scale(pose.up,-.72))));
   }
 
   draw(alpha) {
@@ -319,6 +343,7 @@ export class DrivingSession {
     }
     if (activePose) {
       const pose = activePose;
+      this.lightRoad(pose);
       const up = transformDirection(vertical, frameTransform(createGeoAnchor(ecefToGeodetic(
         player.state.ecefPosition)), player.frame));
       const target = add(pose.position, scale(up, 1.55));
@@ -336,6 +361,7 @@ export class DrivingSession {
       return { foot: pose.position, footEcef: threeLocalToEcef(pose.position, player.frame), up,
         forward: pose.forward, target, eye, eyeEcef: threeLocalToEcef(eye, player.frame) };
     }
+    if(this.headlights)this.headlights.visible=false;
     return null;
   }
 
@@ -346,6 +372,7 @@ export class DrivingSession {
       this.candidate = this.assess();
     }
     return { driving: Boolean(this.active), nearby: Boolean(this.candidate),
-      speedKmh: Math.round(Math.abs(this.active?.speed ?? 0) * 3.6), blocked: this.active?.blocked ?? null };
+      speedKmh: Math.round(Math.abs(this.active?.speed ?? 0) * 3.6), throttle:this.active?.input?.forward??0,
+      blocked: this.active?.blocked ?? null };
   }
 }

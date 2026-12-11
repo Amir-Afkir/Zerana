@@ -8,7 +8,7 @@ import { rotate, transpose, vector } from '../geo/linear.js';
 import type { Vec3 } from '../geo/linear.js';
 import { meters, radians, normalizeLongitude } from '../geo/units.js';
 import type { Radians } from '../geo/units.js';
-import { add, sub, scale, dot, length } from '../physics/geometry.js';
+import { add, sub, scale, dot, cross, length } from '../physics/geometry.js';
 import type { Capsule, Motion, PhysicsWorld } from '../physics/terrain-physics.js';
 
 export const PLAYER = Object.freeze({heightMeters:1.8,radiusMeters:.3,walkMetersPerSecond:4,
@@ -156,13 +156,16 @@ export class MetricPlayer {
     const target=add(add(scale(forward,Math.cos(pitch)),scale(up,-Math.sin(pitch))),eye);
     return {...body,eye,target,eyeEcef:threeLocalToEcef(eye,this.frame)};
   }
-  renderPose(alpha:number): CameraPose {
-    const body=this.renderBodyPose(alpha),{foot,up,forward}=body,pitch=this.current.pitchRad;
-    const target=add(foot,scale(up,PLAYER.cameraTargetHeightMeters));
-    const offset=add(scale(forward,-PLAYER.cameraDistanceMeters*Math.cos(pitch)),scale(up,PLAYER.cameraDistanceMeters*Math.sin(pitch)));
+  renderPose(alpha:number, pitchOffset=0, shoulder=0): CameraPose {
+    const body=this.renderBodyPose(alpha),{foot,up,forward}=body;
+    const pitch=Math.max(-1.45,Math.min(1.2,this.current.pitchRad+pitchOffset));
+    const center=add(foot,scale(up,PLAYER.cameraTargetHeightMeters)),right=cross(forward,up);
+    const offset=add(add(scale(forward,-PLAYER.cameraDistanceMeters*Math.cos(pitch)),
+      scale(up,PLAYER.cameraDistanceMeters*Math.sin(pitch))),scale(right,shoulder));
     const radius=PLAYER.cameraRadiusMeters;
-    const camera=this.physics.move({foot:sub(target,scale(up,radius)),up,height:radius*2,radius},offset);
+    const camera=this.physics.move({foot:sub(center,scale(up,radius)),up,height:radius*2,radius},offset);
     const eye=add(camera.position,scale(up,radius));
+    const target=add(center,scale(right,shoulder*.78));
     return {...body,eye,target,eyeEcef:threeLocalToEcef(eye,this.frame)};
   }
 }

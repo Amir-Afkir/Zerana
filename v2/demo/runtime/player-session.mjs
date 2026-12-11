@@ -8,6 +8,7 @@ import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { frameTransform, shouldRebase } from '../../src/geo/floating-origin.ts';
 import { defaultBindings, movementActions } from './controls.mjs';
+import { CityCharacter } from '../game/city-character.mjs';
 
 /** Browser input/render adapter. The logical player and collisions live in CPU modules. */
 export class PlayerSession {
@@ -256,7 +257,7 @@ export class PlayerSession {
       if (shouldRebase(local, Number(this.$('player-threshold').value))) {
         this.rebaseWorld(createGeoAnchor(ecefToGeodetic(this.player.state.ecefPosition)));
       }
-      this.draw(this.alpha); this.report();
+      this.draw(this.alpha,dt); this.report();
     } catch (error) {
       this.runtimeError = error.message; this.pause();
       this.$('player-status').textContent = `Marche arrêtée : ${error.message}`;
@@ -268,13 +269,32 @@ export class PlayerSession {
     this.root.matrix.set(r[0], r[1], r[2], p[0], r[3], r[4], r[5], p[1], r[6], r[7], r[8], p[2], 0, 0, 0, 1);
     this.root.matrixWorldNeedsUpdate = true;
   }
-  draw(alpha) {
+  enableGameCharacter(camera,interior) {
+    if(!this.gameCharacter){
+      this.gameCharacter=new CityCharacter();
+      this.root.add(this.gameCharacter.root);
+      this.mesh.visible=false;
+    }
+    this.gameCamera=camera;
+    this.gameInterior=interior;
+  }
+  draw(alpha,dt=0) {
     const drivingPose = this.driving?.draw(alpha);
     if (drivingPose) {
+      if(this.gameCharacter)this.root.visible=false;
       this.lastPose = drivingPose;
       return;
     }
-    const pose = this.firstPerson ? this.player.renderFirstPersonPose(alpha) : this.player.renderPose(alpha);
+    const thirdPerson=this.gameCharacter&&this.gameCamera==='third'&&!this.gameInterior;
+    const pose=thirdPerson ? this.player.renderPose(alpha,.20,.72) :
+      this.firstPerson ? this.player.renderFirstPersonPose(alpha) : this.player.renderPose(alpha);
+    if(this.gameCharacter){
+      const state=this.player.state;
+      const gap=Math.hypot(...pose.eye.map((value,i)=>value-pose.target[i]));
+      this.root.visible=Boolean(thirdPerson&&gap>.75);
+      this.gameCharacter.root.rotation.y=Math.PI-state.headingRad;
+      if(this.root.visible)this.gameCharacter.animate(Math.min(.06,dt),Math.hypot(...state.velocityEcefMetersPerSecond),state.grounded);
+    }
     this.drawBody(pose);
     const { camera, controls } = this.view;
     camera.up.fromArray(pose.up);
@@ -311,7 +331,7 @@ export class PlayerSession {
   dispose() {
     if (this.disposed) return;
     this.pause(); this.disposed = true; this.events.abort(); this.view.onFrame = null;
-    this.driving?.reset(); this.physics?.dispose(); this.root.removeFromParent(); this.geometry.dispose(); this.material.dispose();
+    this.driving?.reset(); this.physics?.dispose(); this.gameCharacter?.dispose(); this.root.removeFromParent(); this.geometry.dispose(); this.material.dispose();
     this.panel.remove(); window.__ZERANA_PLAYER_DEBUG__ = { disposed: true };
   }
 }

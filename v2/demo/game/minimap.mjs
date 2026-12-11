@@ -65,7 +65,7 @@ export class Minimap {
 
   draw(snapshot) {
     if (!snapshot || !this.ctx) return;
-    const { frame, foot, heading, cells } = snapshot;
+    const { frame, foot, heading, cells, objective, threats } = snapshot;
     const { ctx, size } = this;
     const center = size / 2;
     const scale = size / (radius * 2);
@@ -89,6 +89,45 @@ export class Minimap {
       ctx.restore();
     }
     this.status.hidden = available;
+    if(objective){
+      const xy=point=>[(point[0]-foot[0])*scale+center,(point[2]-foot[2])*scale+center];
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(center,center,center-1,0,Math.PI*2);
+      ctx.clip();
+      const [first,...rest]=objective.path;
+      ctx.beginPath();
+      ctx.moveTo(...xy(first));
+      for(const point of rest)ctx.lineTo(...xy(point));
+      ctx.lineWidth=5;
+      ctx.lineJoin='round';
+      ctx.strokeStyle='#483224';
+      ctx.stroke();
+      ctx.lineWidth=3;
+      ctx.strokeStyle='#dca36a';
+      ctx.stroke();
+      const [x,y]=xy(objective.target);
+      const distance=Math.hypot(x-center,y-center);
+      const edge=Math.min(1,(center-9)/Math.max(1,distance));
+      ctx.beginPath();
+      ctx.arc(center+(x-center)*edge,center+(y-center)*edge,5,0,Math.PI*2);
+      ctx.fillStyle='#ffda91';
+      ctx.shadowColor='#080c11';
+      ctx.shadowBlur=6;
+      ctx.fill();
+      ctx.restore();
+    }
+    for(const [x,y,z] of threats??[]){
+      const dx=x-foot[0],dz=z-foot[2];
+      if(Math.hypot(dx,dz)>42||Math.abs(y-foot[1])>5)continue;
+      ctx.beginPath();
+      ctx.arc(center+dx*scale,center+dz*scale,3.8,0,Math.PI*2);
+      ctx.fillStyle='#ff9083';
+      ctx.strokeStyle='#53272b';
+      ctx.lineWidth=2;
+      ctx.fill();
+      ctx.stroke();
+    }
     ctx.save();
     ctx.translate(center, center);
     ctx.rotate(heading);

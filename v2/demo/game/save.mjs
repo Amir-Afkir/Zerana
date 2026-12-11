@@ -1,6 +1,7 @@
 import { normalizeInventory } from './inventory.mjs';
 import { validDoorKey, MAX_SAVED_DOORS } from '../buildings/portal-plan.mjs';
 import { normalizeShelter } from './shelter-state.mjs';
+import { normalizeCareer } from './city-career.mjs';
 
 const SLOT = 'zerana.save';
 const VERSION = 1;
@@ -55,6 +56,7 @@ function makeRecord(save) {
     checkpoint: { longitude, latitude, heading, pitch, source, ...room },
     ...(doors.length ? {doors} : {}),
     ...(shelter ? {shelter} : {}),
+    ...(save.career && typeof save.career==='object' ? {career:normalizeCareer(save.career)} : {}),
     ...(zombie ? { zombie } : {}) };
 }
 

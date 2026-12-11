@@ -254,7 +254,7 @@ async def verify_summoned_vehicle(browser, url):
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await playing(page)
         await page.keyboard.press('KeyV')
-        await page.get_by_text('Une voiture est apparue près de toi.', exact=True).wait_for(timeout=5000)
+        await page.get_by_text('Élan est garée près de toi.', exact=True).wait_for(timeout=5000)
         await page.get_by_role('button', name='Monter en voiture').wait_for(timeout=5000)
         await page.keyboard.press('KeyE')
         await page.get_by_role('button', name='Sortir de la voiture').wait_for(timeout=5000)
@@ -266,6 +266,49 @@ async def verify_summoned_vehicle(browser, url):
                 "() => parseInt(document.querySelector('#game-driving-speed').textContent) >= 5")
         finally:
             await page.keyboard.up('ArrowUp')
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_city_and_hunt(browser, url):
+    read_save = "JSON.parse(localStorage.getItem('zerana.save'))"
+    zombie = dict(longitude=STREET['longitude']+.0000215, latitude=STREET['latitude'], yaw=-math.pi/2, health=3)
+    context, page, errors = await setup(browser, url, STREET, extra_save={'zombie':zombie})
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        assert await page.locator('#game-strike').is_hidden()
+        assert 'zombie' not in await page.evaluate(read_save)
+        await page.keyboard.press('KeyC')
+        assert (await page.evaluate(read_save))['career']['camera'] == 'first'
+        await page.keyboard.press('KeyJ')
+        await page.get_by_role('button', name='Collecte des ateliers', exact=False).click()
+        await page.locator('#game-city-objective').wait_for()
+        contract = (await page.evaluate(read_save))['career']['active']
+        assert contract['kind'] == 'pickup' and len(contract['gates']) == 3 and contract['meters'] >= 60
+        await page.keyboard.press('KeyJ')
+        await page.get_by_role('button', name='Abandonner le contrat').click()
+        assert 'active' not in (await page.evaluate(read_save))['career']
+        await page.get_by_role('button', name='Attendre le soir').click()
+        await page.locator('#game-activity[data-phase="night"]').wait_for(timeout=15000)
+        assert await page.locator('#game-strike').is_visible()
+        assert not errors, errors
+    finally:
+        await context.close()
+
+    context, page, errors = await setup(browser, url, STREET, extra_save={
+        'shelter': {'seed':42,'elapsed':481,'changes':[]}, 'zombie':zombie,
+    })
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        await page.locator('#game-activity[data-phase="night"]').wait_for()
+        for _ in range(3):
+            await page.keyboard.press('KeyF')
+            await page.wait_for_timeout(550)
+        assert (await page.evaluate(read_save))['career']['kills'] == 1
+        assert await page.locator('#game-city-money').inner_text() == '120 €'
         assert not errors, errors
     finally:
         await context.close()
@@ -498,6 +541,7 @@ async def run(url):
             await verify_crossing(browser, url)
             await verify_vehicle(browser, url)
             await verify_summoned_vehicle(browser, url)
+            await verify_city_and_hunt(browser, url)
             await verify_curb(browser, url)
             await verify_lazy_door(browser, url)
             await verify_stairs(browser, url)
@@ -516,6 +560,6 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             asyncio.run(run(f'http://127.0.0.1:{server.server_port}/Zerana/v2/'))
-            print('Cold, warm and delayed resume, street crossing, vehicle controls, curb, lazy interiors, upstairs resume, shelter, and flashlight placement passed.')
+            print('Resume, cell crossing, driving, city contracts, night hunt, curb, interiors, shelter, and flashlight placement passed.')
         finally:
             server.shutdown()

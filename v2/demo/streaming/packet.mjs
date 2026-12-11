@@ -19,7 +19,8 @@ const MAX_LAND_SURFACE_ID=Math.max(...Object.values(LAND_SURFACE_IDS));
 
 export function packetCacheKey(job) {
   // Every change of formula/format/source/LOD creates a separate namespace.
-  return `stream-packet-v3-bvh/WGS84-ECEF/terrain-v1/${job.source}/${job.profile}/` +
+  const version=job.source==='mapbox'&&job.streetDetails?'stream-packet-v4-guide':'stream-packet-v3-bvh';
+  return `${version}/WGS84-ECEF/terrain-v1/${job.source}/${job.profile}/` +
     `${job.source === 'mapbox' ? 'unresolved-preview' : 'ellipsoidal'}/${job.hydro?`${HYDRO_VERSION}/${WATER_VERSION}/${LAND_COVER_VERSION}/${ROAD_STYLE_VERSION}/`:''}${job.engineering?'real-engineering-v1/':''}${streamCellKey(job.id)}/N${job.subdivisions}`;
 }
 export function packetBytes(bundle) {
@@ -153,6 +154,7 @@ export function transferBuffers(bundle) {
     ...(bundle.landCover?.sportCourts ? [bundle.landCover.sportCourts.mask.buffer,bundle.landCover.sportCourts.layouts.buffer] : []),
     ...(bundle.roadSurface ? [bundle.roadSurface.positions.buffer,bundle.roadSurface.normals.buffer,bundle.roadSurface.colors.buffer,bundle.roadSurface.uvs.buffer,bundle.roadSurface.paintCoordinates.buffer,bundle.roadSurface.indices.buffer] : []),
     ...(bundle.roadSurface?.walkableIndices?[bundle.roadSurface.walkableIndices.buffer]:[]),
+    ...(bundle.roadSurface?.streetGuide?[bundle.roadSurface.streetGuide.buffer]:[]),
     ...(bundle.water ? [bundle.water.positions.buffer,bundle.water.normals.buffer,bundle.water.uvs.buffer,bundle.water.indices.buffer,
       bundle.water.shoreInfluence.buffer,bundle.water.flowAxis.buffer,...(bundle.water.flowCurrent?[bundle.water.flowCurrent.buffer]:[]),
       ...(bundle.water.opticalFlow?[bundle.water.opticalFlow.buffer]:[])] : []),

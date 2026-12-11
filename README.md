@@ -7,6 +7,16 @@ Monde procédural basé sur des données géographiques réelles, rendu avec Thr
 [Ouvrir Zerana](https://amir-afkir.github.io/Zerana/) donne accès à la V2.
 Les liens directs vers `/Zerana/v2/` restent utilisables.
 
+Le jour, ouvre le carnet avec `J` pour faire des livraisons, des collectes et des
+chronos sur les rues chargées. Le garage vend des voitures avec les crédits
+gagnés en jeu. `V` appelle ta voiture, `E` permet d’y monter et `Espace` la freine.
+`C` bascule de la vue à l’épaule à la vue subjective.
+
+La chasse commence à la nuit. Frappe avec `F` et obtiens une prime toutes les
+trois éliminations. Le Défi de la Loire se débloque après trois contrats, l’achat
+d’une deuxième voiture et une prime de nuit. La progression se sauvegarde
+localement dans le navigateur.
+
 Le prototype historique est accessible depuis la branche `legacy/v1`, au commit
 `0e06c350b6c3d07699600e0003609790d60661c4`.
 

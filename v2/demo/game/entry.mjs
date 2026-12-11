@@ -10,6 +10,7 @@ import { Minimap } from './minimap.mjs';
 import { ARRIVAL, INTRO } from './story.mjs';
 import { loadSave, MAX_PLAYER_HEALTH, MAX_PLAYER_NAME_LENGTH, validatePlayerName, writeSave } from './save.mjs';
 import { newShelter } from './shelter-state.mjs';
+import { CONTRACTS, GARAGE } from './city-career.mjs';
 import { radiancePreference, saveRadiancePreference } from '../render/radiance/preference.mjs';
 
 const $ = id => document.getElementById(id);
@@ -38,6 +39,7 @@ function startGame() {
   const handoffFrame = $('game-handoff');
   const modal = $('game-modal');
   const bag = $('game-bag');
+  const cityBoard = $('game-city-board');
   const wheelToggle = $('game-wheel-toggle');
   const bagToggle = $('game-bag-toggle');
   const strikeButton = $('game-strike');
@@ -130,6 +132,7 @@ function startGame() {
     if (nextState !== 'playing') {
       closeWheel(false, false);
       if (bag.open) bag.close();
+      if (cityBoard.open)cityBoard.close();
       clearTimeout(combatTimer);
       combatStatus.textContent = '';
     }
@@ -302,9 +305,13 @@ function startGame() {
       shelterActionAfterDoor=false;
       previousPhase=undefined;
       completedFirstNight=Boolean(point.shelter?.complete);
-      await runtime.loadGameWorld({ ...point, continuing, shelter:continuing ? point.shelter : newShelter(),
+      await runtime.loadGameWorld({ ...point, continuing, shelter:point.shelter ?? newShelter(),
         onDamage: takeDamage, onDoorPrompt: showDoorAction, onShelterUpdate: showShelter,
-        getInventory:()=>record?.inventory });
+        getInventory:()=>record?.inventory, onCityEvent: message=>{
+          if(message)combatMessage(message);
+          if(message?.includes(' €')&&ambienceScene)ambience.cue('contract');
+          save();
+        } });
       if (revision !== attempt) return;
       return runtime.waitForGameView();
     })();
@@ -369,6 +376,7 @@ function startGame() {
     record.checkpoint = runtime?.gameCheckpoint() ?? record.checkpoint;
     if (!record.checkpoint) return;
     record.shelter = runtime?.gameShelterSnapshot() ?? record.shelter;
+    record.career = runtime?.gameCitySnapshot() ?? record.career;
     const zombie = runtime?.gameZombieSnapshot();
     record.zombie = record.shelter ? zombie : zombie ?? record.zombie;
     record.doors = runtime?.gameDoorSnapshot() ?? record.doors;
@@ -437,10 +445,11 @@ function startGame() {
   }
 
   function strike() {
-    if (state !== 'playing' || bag.open || wheelInput) return;
-    if (!runtime.strikeGameZombie()) return;
-    const health = runtime.gameZombieSnapshot().health;
-    combatMessage(health ? 'Zombie touché.' : 'Zombie à terre.');
+    if (state !== 'playing' || bag.open || cityBoard.open || wheelInput) return;
+    const result=runtime.strikeGameZombie();
+    if (!result||result.missed) return;
+    if(ambienceScene)ambience.cue(result.bonus?'contract':'punch');
+    combatMessage(result.killed ? `Zombie à terre · +${result.earned} €${result.bonus?' avec la prime':''}` : 'Zombie touché.');
     save();
   }
 
@@ -457,6 +466,7 @@ function startGame() {
     doorButton.hidden=!label || state!=='playing';
     if (label && $('game-door-label').textContent!==label) $('game-door-label').textContent=label;
     const driving=state==='playing'&&Boolean(vehicle?.driving);
+    ambience.drive(vehicle?.speedKmh??0,vehicle?.throttle??0,driving&&Boolean(ambienceScene));
     if (speedometer.hidden===driving) {
       speedometer.hidden=!driving;
       brakeButton?.setAttribute('aria-label',driving ? 'Freiner' : 'Sauter');
@@ -465,12 +475,14 @@ function startGame() {
     if (driving) {
       const speed=`${vehicle.speedKmh} km/h`;
       if (speedometer.textContent!==speed) speedometer.textContent=speed;
+      speedometer.toggleAttribute('data-traffic',vehicle.blocked==='traffic');
     }
   }
 
   function showShelter(status) {
     if (state!=='playing') return;
     const {phase,seconds,room,remaining,refuge,secured,complete,sheltered,carrying}=status;
+    shelterCard.hidden=!room&&!refuge;
     strikeButton.hidden=phase!=='night';
     const label=phase==='night'?'Aube dans':'Nuit dans';
     const clock=`${label} ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
@@ -545,8 +557,132 @@ function startGame() {
     if (state === 'playing' && !document.hidden) {
       minimap.draw(runtime.gameMapView());
       refreshInteraction();
+      renderCityHud();
     }
   }
+
+  const cityFields=Object.fromEntries(['phase','money','objective','task','progress','summary','notice','abandon','night','garage-hint']
+    .map(id=>[id,$('game-city-'+id)]));
+  const euros=new Intl.NumberFormat('fr-FR',{maximumFractionDigits:0});
+  const setText=(node,value)=>{ if(node.textContent!==value)node.textContent=value; };
+  const money=value=>euros.format(value)+' €';
+  const contractCards=Object.entries(CONTRACTS).map(([id,item])=>cityCard('contracts',item.label,item.description,()=>{
+    const message=runtime.startGameContract(id);
+    if(runtime.gameCityStatus()?.contract){
+      save();
+      cityBoard.close();
+      combatMessage(message);
+    }else setText(cityFields.notice,message);
+  }));
+  const garageCards=Object.entries(GARAGE).map(([id,item])=>cityCard('garage',item.label,item.detail,()=>{
+    if(!runtime.selectGameRide(id))return;
+    setText(cityFields.notice,item.label+' équipée.');
+    save();
+    renderCityBoard();
+  }));
+
+  function cityCard(list,title,description,select) {
+    const button=document.createElement('button');
+    button.type='button';
+    const name=document.createElement('strong'), detail=document.createElement('span'), tag=document.createElement('em');
+    name.textContent=title;
+    detail.textContent=description;
+    button.append(name,detail,tag);
+    $('game-city-'+list).append(button);
+    button.addEventListener('click',select);
+    return {button,tag};
+  }
+
+  function renderCityHud() {
+    const status=runtime.gameCityStatus();
+    if(!status)return;
+    const {phase,seconds,credits,contract,nightKills,camera}=status;
+    const isNight=phase==='night';
+    $('game-activity').dataset.phase=phase;
+    setText(cityFields.phase,`${isNight?'Aube':'Nuit'} dans ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`);
+    setText(cityFields.money,money(credits));
+    cityFields.objective.hidden=!isNight&&!contract;
+    if(isNight){
+      setText(cityFields.task,'Chasse de nuit');
+      setText(cityFields.progress,nightKills?`${nightKills} éliminations · ${3-nightKills%3} pour la prochaine prime`:'3 éliminations pour la prime');
+    }else if(contract){
+      const {kind,index,distance,seconds}=contract;
+      const config=CONTRACTS[kind];
+      setText(cityFields.task,config.label);
+      const step=kind==='courier'?(index===1?'Chargement':'Livraison'):`Balise ${index}/${config.stops}`;
+      setText(cityFields.progress,`${step} · ${distance} m · ${seconds} s`);
+    }
+    $('game-camera').setAttribute('aria-pressed',String(camera==='first'));
+  }
+
+  function renderCityBoard() {
+    const status=runtime.gameCityStatus();
+    if(!status)return;
+    const {phase,credits,jobs,kills,reputation,contract,ride,owned,hunts,rallyReady,finished}=status;
+    setText(cityFields.summary,`${money(credits)} · Réputation ${reputation} · ${jobs} contrats · ${kills} zombies`);
+    const night=phase==='night';
+    cityBoard.dataset.phase=phase;
+    contractCards.forEach(({button,tag},index)=>{
+      const [id,item]=Object.entries(CONTRACTS)[index], locked=id==='rally'&&!rallyReady;
+      button.disabled=night||Boolean(contract)||locked;
+      setText(tag,locked?'À débloquer':`${money(item.reward)} · ${item.vehicle?'En voiture':'À pied'}`);
+    });
+    garageCards.forEach(({button,tag},index)=>{
+      const [id,item]=Object.entries(GARAGE)[index];
+      const selected=id===ride, acquired=owned.includes(id);
+      button.disabled=selected||!acquired&&item.price>credits;
+      button.toggleAttribute('data-selected',selected);
+      setText(tag,selected?'Équipée':acquired?'Choisir':money(item.price));
+    });
+    cityFields.abandon.hidden=!contract;
+    cityFields.night.disabled=night||Boolean(contract);
+    setText(cityFields['garage-hint'],`Appelle la voiture avec ${keyName(bindings.summonVehicle[0])}, puis approche-toi et appuie sur ${keyName(bindings.interact[0])}.`);
+    setText($('game-city-rally-status'),finished?'Défi de la Loire remporté. Les contrats restent ouverts.':
+      rallyReady?'Le Défi de la Loire est disponible.':
+      `Défi de la Loire · ${Math.min(jobs,3)}/3 contrats · ${Math.min(owned.length,2)}/2 voitures · ${Math.min(1,hunts)}/1 prime de nuit`);
+  }
+
+  function openCityBoard() {
+    if(state!=='playing'||bag.open||cityBoard.open||wheelInput)return;
+    runtime.setGameControls(false);
+    setText(cityFields.notice,'');
+    renderCityBoard();
+    cityBoard.showModal();
+  }
+
+  function changeCamera() {
+    const camera=runtime.toggleGameCamera();
+    if(!camera)return;
+    combatMessage(camera==='first'?'Vue subjective':'Vue à l’épaule');
+    renderCityHud();
+    save();
+  }
+
+  function summonRide() {
+    const result=runtime.summonGameVehicle();
+    if(result?.message)combatMessage(result.message);
+    if(result?.action==='summoned')refreshInteraction();
+  }
+
+  $('game-city-open').addEventListener('click',openCityBoard);
+  $('game-camera').addEventListener('click',changeCamera);
+  cityBoard.addEventListener('close',()=>{ if(state==='playing'&&!bag.open)runtime.setGameControls(true); });
+  cityFields.abandon.addEventListener('click',()=>{
+    runtime.cancelGameContract();
+    save();
+    renderCityBoard();
+    setText(cityFields.notice,'Contrat abandonné.');
+  });
+  cityFields.night.addEventListener('click',()=>{
+    if(!runtime.waitForGameNight()){setText(cityFields.notice,'Arrête la voiture avant d’attendre le soir.');return;}
+    cityBoard.close();
+    save();
+  });
+  $('game-city-summon').addEventListener('click',()=>{
+    cityBoard.close();
+    runtime.setGameControls(true);
+    summonRide();
+  });
 
   function equipItem(id) {
     if (inventory.equip(id)) save();
@@ -568,7 +704,7 @@ function startGame() {
   }
 
   function openWheel(input) {
-    if (state !== 'playing' || bag.open || wheelInput) return;
+    if (state !== 'playing' || bag.open || cityBoard.open || wheelInput) return;
     wheelInput = input;
     runtime.setGameControls(false);
     inventory.setOpen(true);
@@ -620,6 +756,8 @@ function startGame() {
       ['inventory', 'game-bag-key', bagToggle],
       ['strike', 'game-strike-key', strikeButton],
       ['interact', 'game-door-key', doorButton],
+      ['cityBoard', 'game-city-open-key', $('game-city-open')],
+      ['camera', 'game-camera-key', $('game-camera')],
     ]) {
       const code = bindings[id][0];
       const label = overrides[id]?.label ?? keyName(code);
@@ -673,7 +811,7 @@ function startGame() {
   function resumeCheckpoint() {
     if (!record?.checkpoint) return showMenu();
     if (!record.health) record.health = MAX_PLAYER_HEALTH;
-    void loadWorld({ ...record.checkpoint, zombie: record.zombie, doors: record.doors, shelter:record.shelter }, true);
+    void loadWorld({ ...record.checkpoint, zombie: record.zombie, doors: record.doors, shelter:record.shelter,career:record.career }, true);
   }
 
   function setDestination(point, query) {
@@ -862,6 +1000,10 @@ function startGame() {
       return;
     }
     if (state !== 'playing' || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (cityBoard.open) {
+      if(bindings.cityBoard.includes(event.code)){event.preventDefault();if(!event.repeat)cityBoard.close();}
+      return;
+    }
     if (bag.open) {
       if (!bindings.inventory.includes(event.code) && !bindings.pause.includes(event.code)) return;
       event.preventDefault();
@@ -878,7 +1020,7 @@ function startGame() {
       else if (directions[event.code] && event.code !== wheelInput) inventory.select(directions[event.code]);
       return;
     }
-    const action = ['pause', 'quickSelect', 'inventory', 'strike', 'interact', 'summonVehicle'].find(id => bindings[id].includes(event.code));
+    const action = ['pause', 'quickSelect', 'inventory', 'strike', 'interact', 'summonVehicle','cityBoard','camera'].find(id => bindings[id].includes(event.code));
     if (!action) return;
     event.stopImmediatePropagation();
     event.preventDefault();
@@ -887,11 +1029,9 @@ function startGame() {
     else if (action === 'inventory') openBag();
     else if (action === 'strike') strike();
     else if (action === 'interact') interactDoor();
-    else if (action === 'summonVehicle') {
-      const result=runtime.summonGameVehicle();
-      if(result?.message)combatMessage(result.message);
-      if(result?.action==='summoned')refreshInteraction();
-    }
+    else if (action === 'summonVehicle') summonRide();
+    else if (action === 'cityBoard') openCityBoard();
+    else if (action === 'camera') changeCamera();
     else openWheel(event.code);
   }, { capture: true });
   window.addEventListener('keyup', event => {
@@ -902,7 +1042,7 @@ function startGame() {
   }, { capture: true });
   window.addEventListener('blur', () => closeWheel(false, false));
   window.addEventListener('focus', () => {
-    if (state === 'playing' && !bag.open && !wheelInput) runtime.setGameControls(true);
+    if (state === 'playing' && !bag.open && !cityBoard.open && !wheelInput) runtime.setGameControls(true);
   });
   window.addEventListener('resize', () => art.resize());
   setInterval(updateMinimap, 125);
@@ -920,7 +1060,7 @@ function startGame() {
         remaining = Math.max(0, deadline - performance.now());
       }
     } else {
-      if (state === 'playing' && !bag.open) runtime.setGameControls(true);
+      if (state === 'playing' && !bag.open && !cityBoard.open) runtime.setGameControls(true);
       startBeatTimer();
     }
   });

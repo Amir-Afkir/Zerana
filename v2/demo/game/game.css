@@ -433,18 +433,77 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   font-size: .75rem;
 }
 .game-strike-control kbd, .game-door-control kbd { font: 610 .68rem/1 var(--game-font); }
-.game-shelter {
+.game-city-hud {
   position: fixed;
   inset: max(14px, env(safe-area-inset-top)) auto auto max(14px, env(safe-area-inset-left));
+  display: grid;
+  justify-items: start;
+  gap: 7px;
   max-width: min(350px, calc(100vw - 130px));
+}
+.game-activity, .game-shelter {
   padding: .65rem .82rem;
-  border: 1px solid #dadeb657;
+  border: 1px solid #d5cca748;
   border-radius: .42rem;
-  background: #171d17e8;
+  background: #111a1feb;
   color: #f0efdc;
   font: 500 .81rem/1.35 var(--game-font);
   pointer-events: none;
 }
+.game-activity { width: min(238px, 100%); box-sizing: border-box; }
+.game-city-status, .game-city-shortcuts { display: flex; justify-content: space-between; align-items: center; gap: .55rem; }
+.game-city-status { font-variant-numeric: tabular-nums; color: #d7dddf; }
+.game-city-status strong { color: #f6d79e; font-weight: 720; white-space: nowrap; }
+.game-city-shortcuts { margin-top: .5rem; border-top: 1px solid #e6dfbb29; padding-top: .35rem; }
+.game .game-city-shortcuts button {
+  min-height: 28px;
+  padding: .15rem .3rem;
+  border: 0;
+  background: transparent;
+  color: #e0e9e9;
+  font: 560 .72rem/1 var(--game-font);
+}
+.game-city-shortcuts kbd { color: #ffe0ad; font: 650 .67rem/1 var(--game-font); }
+.game .game-city-shortcuts button:is(:hover, :focus-visible) { background: #feecd022; }
+.game-city-objective { display: grid; gap: 2px; margin-top: .48rem; }
+.game-city-objective strong { color: #ffda9a; }
+.game-city-objective span { color: #e0ddd0; font-variant-numeric: tabular-nums; }
+.game-activity[data-phase="night"] { border-color: #9ab8e576; background: #141d2ded; }
+.game-activity[data-phase="night"] .game-city-objective strong { color: #c3d8fb; }
+.game-city-board {
+  width: min(740px, calc(100vw - 28px));
+  max-height: min(790px, calc(100dvh - 26px));
+  padding: clamp(20px, 4vw, 36px);
+  overflow: auto;
+  border-color: #c0955f77;
+  background: linear-gradient(145deg,#222c31,#12191e 62%);
+}
+.game-city-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+.game-city-heading h2 { margin: 0; color: #f5dfb9; }
+.game-city-heading p { margin: .4rem 0 0; }
+.game-city-board section { margin-top: 1.2rem; }
+.game-city-board h3 { margin: 0 0 .45rem; color: #f5e9d7; font-size: .92rem; }
+.game-city-board p { color: #cdd7dc; font-size: .82rem; }
+.game-city-board .game-secondary { margin-top: .45rem; }
+.game-city-items { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: .45rem; }
+.game .game-city-items button {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: .4rem;
+  text-align: left;
+  min-height: 96px;
+  padding: .72rem;
+  border: 1px solid #aeb9ba38;
+  background: #e9eee209;
+  color: #eaf0ee;
+}
+.game .game-city-items button:not(:disabled):hover,
+.game .game-city-items [data-selected] { border-color: #d5ab71a6; background: #b58b5134; }
+.game-city-items button span { color: #c0cdd2; font-size: .73rem; font-weight: 450; }
+.game-city-items button em { color: #f2cf98; font-size: .71rem; font-style: normal; font-weight: 670; }
+#game-city-notice { min-height: 1.1em; margin: .75rem 0 0; color: #f2cf98; }
+#game-driving-speed[data-traffic] { color: #ffce90; }
 .game-shelter > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .8rem; }
 .game-shelter strong { font-weight: 680; }
 .game-shelter > div span { color: #d3ca97; font-variant-numeric: tabular-nums; }
@@ -638,6 +697,7 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   text-align: center;
 }
 @media (pointer: coarse) {
+  .game .game-city-shortcuts button { min-height: 42px; }
   .game .game-inventory-shortcuts button { min-width: 44px; min-height: 44px; }
   .game-inventory-shortcuts kbd, .game-pause-control kbd { display: none; }
 }

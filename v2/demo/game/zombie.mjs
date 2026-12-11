@@ -11,8 +11,7 @@ const clips = ['sleep', 'walk', 'attack', 'death'];
 const up = [0, 1, 0];
 const radius = .28;
 const height = 1.65;
-const zone = 8;
-const speed = .72;
+const zone = 14;
 const reach = 1.45;
 const impactTime = .60;
 const maxHealth = 3;
@@ -59,7 +58,7 @@ function facing(yaw, delta, cone) {
 }
 
 export class ZombieEncounter {
-  constructor({ scene, animations }, parent, saved, onDamage) {
+  constructor({ scene, animations }, parent, saved, onDamage, serial = 0) {
     this.model = clone(scene);
     this.model.name = 'Zombie 01';
     this.model.visible = false;
@@ -80,6 +79,8 @@ export class ZombieEncounter {
     }
     this.saved = saved;
     this.onDamage = onDamage;
+    this.serial = serial;
+    this.speed = .95 + serial % 3 * .20;
     this.health = saved?.health ?? maxHealth;
     this.yaw = saved?.yaw ?? 0;
     this.spawnDelay = 0;
@@ -93,7 +94,7 @@ export class ZombieEncounter {
     const previous = this.actions.get(this.state);
     this.state = name;
     const action = this.actions.get(name);
-    action.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+    action.reset().setEffectiveTimeScale(name==='walk' ? this.speed/.72 : 1).setEffectiveWeight(1).play();
     if (previous) action.crossFadeFrom(previous, name === 'attack' ? .12 : .18, false);
   }
 
@@ -124,8 +125,9 @@ export class ZombieEncounter {
     if (!point && !this.saved) {
       const ahead = Math.atan2(pose.forward[0], pose.forward[2]);
       for (const angle of spawnOffsets) {
-        const yaw = ahead + angle;
-        const candidate = foot.clone().add(new Vector3(Math.sin(yaw) * 11, 0, Math.cos(yaw) * 11));
+        const yaw = ahead + angle + (this.serial % 2 ? Math.PI : 0);
+        const distance = 9 + this.serial % 3 * 1.3;
+        const candidate = foot.clone().add(new Vector3(Math.sin(yaw) * distance, 0, Math.cos(yaw) * distance));
         point = ground(candidate, physics, 2, 2);
         if (point && clearPath(foot, point, physics) && fits(point, physics)) {
           this.yaw = yaw + Math.PI + .35;
@@ -215,7 +217,7 @@ export class ZombieEncounter {
   }
 
   advance(dt, point, physics, distance) {
-    const step = Math.min(speed * dt, distance - .8);
+    const step = Math.min(this.speed * dt, distance - .8);
     const offset = new Vector3(Math.sin(this.yaw) * step, .15, Math.cos(this.yaw) * step);
     const target = ground(point.clone().add(offset), physics, .08, .50);
     if (!target || target.distanceToSquared(point) > .27 ** 2) {
@@ -249,7 +251,7 @@ export class ZombieEncounter {
     const delta = target.clone().sub(foot);
     const yaw = Math.atan2(pose.forward[0], pose.forward[2]);
     if (Math.hypot(delta.x, delta.z) > strikeReach || Math.abs(delta.y) >= 1 ||
-        !facing(yaw, delta, .82) || !clearPath(foot, target, physics)) return false;
+        !facing(yaw, delta, .60) || !clearPath(foot, target, physics)) return false;
     this.health -= 1;
     if (!this.health) this.play('death');
     return true;

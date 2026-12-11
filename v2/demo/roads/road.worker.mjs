@@ -76,6 +76,7 @@ self.onmessage=async({data})=>{
       self.postMessage({kind:'result',ticket,surface,streetCollider,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,
         summary:{decodedSnapshots:result.decodedSnapshots||0,cacheBytes:result.cacheBytes,cacheHits:result.cacheHits,generationMs:performance.now()-started}},
         [...(surface?[surface.positions.buffer,surface.normals.buffer,surface.colors.buffer,surface.uvs.buffer,surface.paintCoordinates.buffer,surface.indices.buffer,surface.walkableIndices.buffer]:[]),
+          ...(surface?.streetGuide?[surface.streetGuide.buffer]:[]),
           ...(streetCollider?colliderArrays(streetCollider).map(a=>a.buffer):[]),
           ...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,
             water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer,water.flowAxis.buffer,

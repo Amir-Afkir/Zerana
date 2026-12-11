@@ -47,6 +47,8 @@ import { placeArcStreetArrival } from './regional/sites/orleans/arrival.mjs';
 import { orleansSiteEnabled } from './regional/sites/orleans/options.mjs';
 import { georgeVApproachHeading } from './regional/sites/orleans/george-v.mjs';
 import { ShelterLayer } from './game/shelter-layer.mjs';
+import { CityPlay } from './game/city-play.mjs';
+import { CityLife } from './game/city-life.mjs';
 import { CYCLE_SECONDS, DAY_SECONDS } from './game/shelter-state.mjs';
 import { BRIDGE_PRESETS, BRIDGE_PRESET_LEVEL, BRIDGE_PRESET_SUBDIVISIONS, bridgeTestPreset, frameBridgePreview } from './bridges/test-preset.mjs';
 
@@ -61,8 +63,7 @@ let gameSpawnLook;
 let savedOutdoorOrigin;
 let gameLaunch;
 let gameWorldReady=false;
-let zombieEncounter;
-let zombieFactory, shelterLayer, shelterCycle, refugeProps;
+let nightHunt, prepareNight, cityPlay, cityLife, shelterLayer, refugeProps;
 let initializationError;
 const credits = new Set();
 const scheme = new MercatorCellScheme();
@@ -641,16 +642,19 @@ try{
     if(gameControls&&playerSession.active&&!busy&&!document.hidden){
       const {lastPose,physics}=playerSession;
       const clock=shelterLayer?.update(dt,lastPose,world,physics);
-      if (clock && clock.cycle!==shelterCycle) {
-        zombieEncounter?.dispose();
-        zombieEncounter=zombieFactory?.();
-        shelterCycle=clock.cycle;
+      if (clock) {
+        if(clock.phase!=='day')void prepareNight?.();
+        applyShelterLight(clock,shelterLayer.inside);
+        const driving=playerSession.driving?.active;
+        playerSession.driving?.setNight(clock.phase==='night');
+        if (clock.phase==='night') nightHunt?.update(dt,clock.cycle,lastPose,world,physics,
+          shelterLayer.nightEntry(lastPose,world),Boolean(driving));
+        else if(nightHunt?.encounters.length)nightHunt.clear();
+        cityPlay?.update(dt,clock,lastPose,world,physics,driving);
+        cityLife?.update(dt,lastPose,world,physics,clock.phase!=='night');
+        playerSession.gameInterior=Boolean(shelterLayer.inside);
       }
-      if (clock) applyShelterLight(clock,shelterLayer.inside);
-      const zombiesAwake=!clock || clock.phase==='night';
-      details.doors?.update(dt,details.records,lastPose,world,zombiesAwake&&zombieEncounter?.health ? zombieEncounter.position : null);
-      if (zombiesAwake) zombieEncounter?.update(dt,lastPose,world,physics,shelterLayer?.nightEntry(lastPose,world));
-      else if (zombieEncounter) zombieEncounter.model.visible=false;
+      details.doors?.update(dt,details.records,lastPose,world,clock?.phase==='night'?nightHunt?.nearest:null);
     }
     const revealChanged=view.detailReveal?.update(view.cellViews,details.records,
       gameWorldReady&&gameControls ? playerSession.lastPose?.foot : undefined,performance.now());
@@ -817,7 +821,7 @@ function applyShelterLight(clock,inside=false) {
 }
 
 export async function loadGameWorld({longitude,latitude,source='mapbox',heading,pitch,zombie,onDamage,doors,interior,interiorHeight,altitudeMeters,
-  onDoorPrompt,continuing,shelter,onShelterUpdate,getInventory}){
+  onDoorPrompt,continuing,shelter,onShelterUpdate,getInventory,career,onCityEvent}){
   if(initializationError)throw new Error('Zerana n’a pas pu démarrer le rendu 3D.');
   if(!Number.isFinite(longitude)||Math.abs(longitude)>180||!Number.isFinite(latitude)||Math.abs(latitude)>85.0511287798066){
     throw new Error('Les coordonnées de départ sont invalides.');
@@ -837,9 +841,14 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   gameLaunch?.abort();
   const launch = new AbortController();
   gameLaunch = launch;
-  zombieEncounter?.dispose();
-  zombieEncounter=undefined;
-  zombieFactory=undefined;
+  nightHunt?.clear();
+  nightHunt=undefined;
+  cityPlay?.dispose();
+  cityPlay=new CityPlay(view.scene,career,onCityEvent);
+  cityLife?.dispose();
+  cityLife=new CityLife(view,details.greenery,gameStreetGuides);
+  playerSession.driving.traffic=cityLife;
+  playerSession.enableGameCharacter(cityPlay.career.state.camera,Boolean(interior));
   shelterLayer?.dispose();
   if(shelter)refugeProps??=new RefugeProps(view);
   shelterLayer=shelter ? new ShelterLayer(view,shelter,onShelterUpdate,getInventory,refugeProps) : undefined;
@@ -863,7 +872,6 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   view.suspended=false;
   cameraMode='walk';
   if (shelterLayer) {
-    shelterCycle=shelterLayer.time.cycle;
     applyShelterLight(shelterLayer.time,Boolean(interior));
   } else if(gameMode) atmosphere.setTimeOfDay('arrival');
   gameSpawnLook=Number.isFinite(heading)&&Number.isFinite(pitch)?{heading,pitch}:
@@ -890,18 +898,23 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
     setDeparture(streetArrival);
     return build({quickStart:true});
   });
-  const encounterRequired=!shelterLayer||shelterLayer.time.phase==='night'||Boolean(zombie);
-  const encounter=import('./game/zombie.mjs').then(async ({loadZombie,ZombieEncounter})=>{
-    const template=await loadZombie();
-    if(launch.signal.aborted)return;
-    zombieFactory=saved=>new ZombieEncounter(template,view.scene,saved,onDamage);
-    zombieEncounter=zombieFactory(zombie);
-  }).catch(error=>{
-    if(encounterRequired)throw error;
-    if(!launch.signal.aborted)console.warn('Le zombie n’a pas pu être préparé.',error);
-  });
+  const encounterRequired=shelterLayer?.time.phase==='night';
+  let encounter, retryAfter=0;
+  prepareNight=()=>{
+    if(launch.signal.aborted||performance.now()<retryAfter)return;
+    encounter??=Promise.all([import('./game/zombie.mjs'),import('./game/night-hunt.mjs')])
+      .then(async ([{loadZombie},{NightHunt}])=>{
+        const template=await loadZombie();
+        if(!launch.signal.aborted)nightHunt=new NightHunt(template,view.scene,encounterRequired?zombie:undefined,onDamage);
+      }).catch(error=>{
+        encounter=undefined;
+        retryAfter=performance.now()+8000;
+        if(!launch.signal.aborted)console.warn('La chasse n’a pas pu être préparée.',error);
+      });
+    return encounter;
+  };
   const [playable] = await Promise.all([
-    mapReady, view.scans.load(), encounterRequired ? encounter : undefined,
+    mapReady, view.scans.load(), encounterRequired ? prepareNight() : undefined,
     interior ? Promise.all([furniture,doorMaterials,details.buildings.interiorWoodLoading]) : undefined,
   ]).catch(error => {
     if(!launch.signal.aborted)loadController?.abort();
@@ -971,6 +984,7 @@ export function waitForGameView({timeoutMs=30000,signal}={}){
         canRetryView:timedOut&&canRetryView(), extended, elapsedMs:Math.round(performance.now()-started) };
       gameWorldReady=result.ready;
       view.deferRender=!result.ready;
+      if(result.ready)playerSession.gameCharacter?.prepare();
       window.__ZERANA_GAME_VIEW_DEBUG__ = result;
       resolve(result);
     }
@@ -1054,21 +1068,29 @@ export function cancelGameLoad(){gameLaunch?.abort();loadController?.abort();}
 
 export function suspendGameWorld(){
   cancelGameLoad();
-  zombieEncounter?.dispose();
-  zombieEncounter=undefined;
+  nightHunt?.clear();
+  nightHunt=undefined;
+  prepareNight=undefined;
+  cityPlay?.dispose();
+  cityPlay=undefined;
+  cityLife?.dispose();
+  cityLife=undefined;
   streamSession?.stop();
   if(view)view.suspended=true;
 }
 
 export function strikeGameZombie(){
-  if(!gameControls||!playerSession?.active||busy||document.hidden)return false;
-  if(shelterLayer && shelterLayer.time.phase!=='night')return false;
-  return zombieEncounter?.strike(playerSession.lastPose,world,playerSession.physics) ?? false;
+  if(!gameControls||!playerSession?.active||playerSession.driving?.active||busy||document.hidden)return null;
+  const clock=shelterLayer?.time;
+  if(clock?.phase!=='night')return null;
+  const result=nightHunt?.strike(playerSession.lastPose,world,playerSession.physics);
+  if(!result)return null;
+  playerSession.gameCharacter?.swing();
+  return result.killed?{...result,...cityPlay?.career.hunt(clock.cycle)}:result;
 }
 
 export function gameZombieSnapshot(){
-  if (shelterLayer && shelterLayer.time.cycle!==shelterCycle) return undefined;
-  return zombieEncounter?.snapshot();
+  return shelterLayer?.time.phase==='night'?nightHunt?.snapshot():undefined;
 }
 
 export function gameShelterSnapshot(){ return shelterLayer?.snapshot(); }
@@ -1077,7 +1099,7 @@ export function interactShelter(afterDoor=false){
   if (!shelterLayer || !gameControls || !playerSession?.active || busy || document.hidden) return null;
   const {lastPose,physics}=playerSession;
   const result=shelterLayer.interact(lastPose,world,physics,afterDoor);
-  if (result?.noise && shelterLayer.time.phase==='night') zombieEncounter?.disturb(result.noise);
+  if (result?.noise && shelterLayer.time.phase==='night') nightHunt?.disturb(result.noise);
   return result;
 }
 
@@ -1097,7 +1119,52 @@ export function interactGameVehicle(){
 
 export function summonGameVehicle(){
   if(!gameControls||!playerSession?.active||busy||document.hidden)return null;
-  return playerSession.driving?.summon()??null;
+  return playerSession.driving?.summon(cityPlay?.ride)??null;
+}
+
+export function gameCitySnapshot(){ return cityPlay?.career.snapshot(); }
+
+export function gameCityStatus(){
+  const player=playerSession?.player, clock=shelterLayer?.time;
+  return player&&clock?cityPlay?.status(clock,player.state.ecefPosition):undefined;
+}
+
+function gameStreetGuides(){
+  const guides=[];
+  for(const record of roadSession.surfaceLayer.records.values()){
+    if(record.cell.root.visible&&record.packet?.streetGuide?.length)guides.push(record.packet.streetGuide);
+  }
+  return guides;
+}
+
+export function startGameContract(kind){
+  if(!gameWorldReady||!cityPlay||!shelterLayer)return 'Le quartier est en cours de chargement.';
+  return cityPlay.start(kind,gameStreetGuides(),playerSession.player,shelterLayer.time);
+}
+
+export function cancelGameContract(){
+  cityPlay?.career.cancel();
+  if(cityPlay)cityPlay.marker.visible=false;
+}
+
+export function selectGameRide(ride){ return Boolean(cityPlay?.career.garage(ride)); }
+
+export function toggleGameCamera(){
+  if(!cityPlay)return;
+  const state=cityPlay.career.state;
+  state.camera=state.camera==='third'?'first':'third';
+  playerSession.gameCamera=state.camera;
+  if(playerSession.player)playerSession.draw(1);
+  return state.camera;
+}
+
+export function waitForGameNight(){
+  const clock=shelterLayer?.time;
+  if(!clock||clock.phase==='night'||cityPlay?.target)return false;
+  if(Math.abs(playerSession.driving?.active?.speed??0)>.2)return false;
+  void prepareNight?.();
+  shelterLayer.mission.state.elapsed=Math.max(shelterLayer.mission.state.elapsed,clock.cycle*CYCLE_SECONDS+DAY_SECONDS-4);
+  return true;
 }
 
 export function gameDoorSnapshot(){
@@ -1125,7 +1192,7 @@ export function setGameControls(active){
 }
 
 export function gameCheckpoint(){
-  const state=playerSession?.driving?.active?.checkpoint??playerSession?.player?.state;
+  const state=playerSession?.player?.state;
   if(!state?.grounded)return null;
   const position=ecefToGeodetic(state.ecefPosition);
   const interior=details.doors?.interiorAt(state.ecefPosition,details.records);
@@ -1144,5 +1211,8 @@ export function gameMapView(){
       buildings:roads?.cell===cell?roads.buildings:null,
       water:water?.cell===cell?water.packet:null};
   });
-  return {frame,foot:ecefToThreeLocal(state.ecefPosition,frame),heading:state.headingRad,cells};
+  return {frame,foot:ecefToThreeLocal(state.ecefPosition,frame),heading:state.headingRad,cells,
+    objective:shelterLayer&&cityPlay?.map(frame,state.ecefPosition,shelterLayer.time),
+    threats:shelterLayer?.time.phase==='night'?nightHunt?.encounters.filter(enemy=>enemy.health&&enemy.model.visible&&enemy.position)
+      .map(enemy=>ecefToThreeLocal(enemy.position,frame)):undefined};
 }

@@ -13,6 +13,8 @@ const extraActions = [
   ['strike', 'Frapper', ['KeyF']],
   ['interact', 'Interagir (portes, véhicules, objets)', ['KeyE']],
   ['summonVehicle', 'Faire apparaître une voiture', ['KeyV']],
+  ['cityBoard', 'Carnet du quartier', ['KeyJ']],
+  ['camera', 'Changer de vue', ['KeyC']],
 ];
 export const actions = [...coreActions, ...extraActions];
 

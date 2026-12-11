@@ -16,6 +16,7 @@ import type { Point2, ConvexPolygon } from './convex.js';
 import type { StreetCrossingMarking, StreetDetailsOptions } from './street-layout.js';
 import { approachContactFootprint } from './approach-contact.js';
 import type { HeightTriangle, RoadApproachTriangle } from './approach-contact.js';
+import { buildStreetGuide, validStreetGuide } from './street-guide.js';
 
 export const ROAD_SURFACE_LIMITS = Object.freeze({ maxVertices: 24000, maxTriangles: 24000, maxTrianglePieces: 192,
   maxOperations: 150000, maxBytes: 2 * 1024 * 1024, residentBytes: 8 * 1024 * 1024 });
@@ -39,6 +40,7 @@ export interface RoadSurfacePacket {
   readonly indices: Uint16Array;
   /** Raised pavement/ramp triangles, in the same frame and vertex buffer. */
   readonly walkableIndices: Uint16Array;
+  readonly streetGuide?: Float64Array;
   readonly bridges?: { readonly keys: readonly string[]; readonly triangleCount: number;
     readonly structures?: readonly RoadSurfaceBridge[] };
   readonly buildingShellTriangles?: number;
@@ -49,6 +51,7 @@ export interface RoadSurfacePacket {
 export function roadSurfaceBytes(p: RoadSurfacePacket): number {
   return p.positions.byteLength + p.normals.byteLength + p.colors.byteLength + p.uvs.byteLength +
     p.paintCoordinates.byteLength + p.indices.byteLength + p.walkableIndices.byteLength +
+    (p.streetGuide?.byteLength??0) +
     p.sourceTiles.reduce((n, s) => n + 48 + s.length * 2, 0) +
     (p.bridges?.keys.reduce((n,key)=>n+40+key.length*2,64)??0) +
     (p.bridges?.structures?.reduce((n, bridge) => n + 80 + 2 * (bridge.key.length + bridge.kind.length + bridge.use.length), 0) ?? 0) + 1024;
@@ -313,6 +316,7 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
     normals: new Float32Array(normals), colors: new Float32Array(colors), uvs: new Float32Array(uvs),
     paintCoordinates: new Float32Array(paint),
     indices: new Uint16Array(indices), walkableIndices: new Uint16Array(walkableIndices),
+    ...(street?.streetDetails ? {streetGuide:buildStreetGuide(graph,t.id)} : {}),
     triangleCount: indices.length / 3, primitiveCount,
     junctionCount: primitives.filter(p => p.key.startsWith('node/')).length,
     estimatedWidthCount: primitiveCount, sourceTiles: [...graph.sourceTiles] };
@@ -348,6 +352,7 @@ export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket):
       p.indices.some(i => i >= p.positions.length / 3) || p.triangleCount !== p.indices.length / 3 ||
       !(p.walkableIndices instanceof Uint16Array) || p.walkableIndices.length % 3 !== 0 ||
       p.walkableIndices.length > p.indices.length || p.walkableIndices.some(i => i >= p.positions.length / 3) ||
+      (p.streetGuide!==undefined&&!validStreetGuide(p.streetGuide,t.id))||
       (p.buildingShellTriangles!==undefined&&(!Number.isSafeInteger(p.buildingShellTriangles)||
         p.buildingShellTriangles<1||p.buildingShellTriangles*3>p.walkableIndices.length))||
       (p.bridges!==undefined&&(!p.bridges||!Array.isArray(p.bridges.keys)||!p.bridges.keys.length||p.bridges.keys.length>64||

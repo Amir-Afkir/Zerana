@@ -10,15 +10,23 @@ const approach = (value:number, target:number, amount:number) =>
 interface DriveInput { readonly forward:number; readonly right:number; readonly jump:boolean; }
 interface DriveMotion { readonly pose:ParkedVehicle; readonly speed:number; readonly blocked:'obstacle'|'streaming'|null; }
 
-function longitudinalMotion(speed:number, input:DriveInput) {
+const profiles={
+  standard:{top:18,acceleration:4,brake:10},
+  touring:{top:19,acceleration:4.7,brake:11},
+  sport:{top:23,acceleration:6.1,brake:13},
+};
+type DriveProfile=keyof typeof profiles;
+
+function longitudinalMotion(speed:number, input:DriveInput, profile:DriveProfile) {
   const throttle=input.forward;
   const braking=input.jump || (throttle && Math.sign(throttle)!==Math.sign(speed) && Math.abs(speed)>.05);
-  return {target:braking?0:throttle*(throttle<0?5:18), acceleration:braking?10:throttle?4:2};
+  const {top,acceleration,brake}=profiles[profile];
+  return {target:braking?0:throttle*(throttle<0?5:top), acceleration:braking?brake:throttle?acceleration:2};
 }
 
 /** Use the average speed over the forecast, including the acceleration ramp. */
-export function forecastDriveSpeed(speed:number, input:DriveInput, seconds:number):number {
-  const {target,acceleration}=longitudinalMotion(speed,input);
+export function forecastDriveSpeed(speed:number, input:DriveInput, seconds:number, profile:DriveProfile='standard'):number {
+  const {target,acceleration}=longitudinalMotion(speed,input,profile);
   // Briefly lifting the throttle or braking should keep the next band warm.
   if(Math.abs(target)<=Math.abs(speed)||target*speed<0)return speed;
   const ramp=Math.min(seconds,Math.abs(target-speed)/acceleration);
@@ -61,8 +69,9 @@ export function placeVehicle(physics:PhysicsWorld, candidate:ParkedVehicle):Park
   return pose;
 }
 
-export function driveStep(physics:PhysicsWorld, pose:ParkedVehicle, gravityUp:Vec3, speed:number, input:DriveInput, dt:number):DriveMotion {
-  const {target,acceleration}=longitudinalMotion(speed,input);
+export function driveStep(physics:PhysicsWorld, pose:ParkedVehicle, gravityUp:Vec3, speed:number, input:DriveInput, dt:number,
+  profile:DriveProfile='standard'):DriveMotion {
+  const {target,acceleration}=longitudinalMotion(speed,input,profile);
   speed=approach(speed,target,acceleration*dt);
   if (!speed) return { pose, speed, blocked: null };
 
