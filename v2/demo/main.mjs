@@ -846,7 +846,7 @@ export async function loadGameWorld({longitude,latitude,source='mapbox',heading,
   nightHunt?.clear();
   nightHunt=undefined;
   cityPlay?.dispose();
-  cityPlay=new CityPlay(view.scene,career,onCityEvent);
+  cityPlay=new CityPlay(view,career,onCityEvent);
   cityLife?.dispose();
   cityLife=new CityLife(view,details.greenery,gameStreetGuides);
   playerSession.driving.traffic=cityLife;
@@ -1187,6 +1187,7 @@ export function gameGlobalIlluminationInfo(){
 
 export function setGameControls(active){
   gameControls=active;
+  if(view)view.adaptiveResolution=active;
   if(!playerSession)return;
   playerSession.autoResume=active;
   if(active)playerSession.start();

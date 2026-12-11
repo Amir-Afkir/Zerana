@@ -470,7 +470,7 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
 .game-city-objective span { color: #e0ddd0; font-variant-numeric: tabular-nums; }
 .game-activity[data-phase="night"] { border-color: #9ab8e576; background: #141d2ded; }
 .game-activity[data-phase="night"] .game-city-objective strong { color: #c3d8fb; }
-.game-city-board {
+.game .game-city-board {
   width: min(740px, calc(100vw - 28px));
   max-height: min(790px, calc(100dvh - 26px));
   padding: clamp(20px, 4vw, 36px);
@@ -479,13 +479,13 @@ body[data-mode="game"]:has(.game:is([data-state="intro"], [data-state="arrival"]
   background: linear-gradient(145deg,#222c31,#12191e 62%);
 }
 .game-city-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
-.game-city-heading h2 { margin: 0; color: #f5dfb9; }
+.game-city-board .game-city-heading h2 { margin: 0; color: #f5dfb9; }
 .game-city-heading p { margin: .4rem 0 0; }
 .game-city-board section { margin-top: 1.2rem; }
 .game-city-board h3 { margin: 0 0 .45rem; color: #f5e9d7; font-size: .92rem; }
 .game-city-board p { color: #cdd7dc; font-size: .82rem; }
 .game-city-board .game-secondary { margin-top: .45rem; }
-.game-city-items { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: .45rem; }
+.game-city-items { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(175px,100%),1fr)); gap: .45rem; }
 .game .game-city-items button {
   display: grid;
   align-content: start;

@@ -82,6 +82,19 @@ function clearStep(physics,from,to,radius,height) {
 
 function distanceXZ(a,b){return Math.hypot(a[0]-b[0],a[2]-b[2]);}
 
+function shoulder(car,frame,physics) {
+  const [x,y,z]=car.local;
+  const [dx,dz]=[Math.sin(car.yaw),Math.cos(car.yaw)];
+  const tx=x+3*dx-2.25*dz,tz=z+3*dz+2.25*dx;
+  const hit=physics.raycast([tx,y+1.5,tz],[0,-1,0],3);
+  if(!hit||hit.normal[1]<.90)return null;
+  const to=[tx,y+1.515-hit.distance,tz];
+  if(Math.abs(y-to[1])>.18||!clearStep(physics,car.local,to,.88,1.76))return null;
+  const front=[tx+1.5*dx,to[1],tz+1.5*dz],rear=[tx-1.5*dx,to[1],tz-1.5*dz];
+  if(!clearStep(physics,front,front,.79,1.58)||!clearStep(physics,rear,rear,.79,1.58))return null;
+  return {from:car.position,to:threeLocalToEcef(to,frame),yaw:car.yaw,t:0};
+}
+
 export class CityLife {
   constructor(view,greenery,readGuides) {
     this.view=view;
@@ -116,11 +129,19 @@ export class CityLife {
       this.greenery.applyModel(mesh,appearance);
       mesh.name='daytime-city-traffic';
       mesh.castShadow=false;
+      mesh.material=mesh.material.clone();
+      mesh.material.alphaHash=true;
+      this.view.haze?.apply(mesh.material);
       const position=threeLocalToEcef(local,frame);
-      this.cars.push({mesh,path,length,meters,yaw,local,position,previous:position,cruise:5.5+serial%4*.7,speed:2,blockedFor:0});
+      const car={mesh,path,length,meters,yaw,local,position,previous:position,cruise:5.5+serial%4*.7,speed:2,blockedFor:0};
+      this.cars.push(car);
       mesh.position.fromArray(local);
       mesh.rotation.y=yaw;
-      this.view.scene.add(mesh);
+      this.view.renderer.compileAsync(mesh,this.view.camera,this.view.scene).then(()=>{
+        if(car.remove||this.view.disposed)return;
+        this.view.warmMesh(mesh);
+        this.view.scene.add(mesh);
+      }).catch(()=>{car.remove=true;});
       return;
     }
   }
@@ -138,7 +159,7 @@ export class CityLife {
       const positionAt=meters=>laterally(cityPoint(edge.a,edge.b,meters/edge.length),yaw,side);
       const local=grounded(positionAt(distance),elevation,frame,physics);
       if(!local||this.walkers.some(walker=>distanceXZ(walker.local,local)<7)||!clearStep(physics,local,local,.26,1.72))continue;
-      const actor=new CityCharacter({kind:'pedestrian',tint:tints[serial%tints.length],shadow:false});
+      const actor=new CityCharacter({kind:'pedestrian',tint:tints[serial%tints.length],shadow:false,view:this.view});
       actor.root.scale.setScalar(.91+.027*(serial%5));
       const position=threeLocalToEcef(local,frame);
       const direction=serial%2?1:-1;
@@ -153,9 +174,38 @@ export class CityLife {
     const origin=mapPoint(pose.footEcef);
     const elevation=ecefToGeodetic(pose.footEcef).ellipsoidHeightMeters;
     for(const car of this.cars){
+      if(car.remove||!car.mesh.parent)continue;
       car.local=ecefToThreeLocal(car.position,frame);
       const distance=distanceXZ(pose.foot,car.local);
       if(distance>116||car.meters>car.length-.35&&distance>38||car.blockedFor>18&&distance>36){car.remove=true;continue;}
+      if(car.parked){
+        car.previous=car.position;
+        if(distance>42)car.remove=true;
+        continue;
+      }
+      const waiting=car.yieldAt===undefined?0:this.time-car.yieldAt;
+      if(waiting>.65&&!car.pullingOver&&!car.queriedShoulder){
+        car.queriedShoulder=true;
+        car.pullingOver=shoulder(car,frame,physics);
+      }
+      if(car.pullingOver){
+        const move=car.pullingOver;
+        move.t=Math.min(1,move.t+step/1.35);
+        const ease=move.t**2*(3-2*move.t);
+        const from=ecefToThreeLocal(move.from,frame),to=ecefToThreeLocal(move.to,frame);
+        car.previous=car.position;
+        car.local=from.map((part,i)=>MathUtils.lerp(part,to[i],ease));
+        car.position=threeLocalToEcef(car.local,frame);
+        car.yaw=move.yaw-Math.sin(move.t*Math.PI)*.42;
+        car.speed=0;
+        car.parked=move.t>=1;
+        continue;
+      }
+      if(waiting>2.65){
+        car.mesh.material.opacity=Math.max(0,1-(waiting-2.65)/.42);
+        if(!car.mesh.material.opacity){car.remove=true;this.nextSpawn=Math.max(this.nextSpawn,this.time+3);}
+        continue;
+      }
       const ahead=trafficPoint(car.path,Math.min(car.length,car.meters+Math.max(4,car.speed)));
       const [x,y,z]=car.local;
       const near=[x+Math.sin(ahead.yaw)*3,y,z+Math.cos(ahead.yaw)*3];
@@ -173,6 +223,7 @@ export class CityLife {
         car.local=local;
         car.position=threeLocalToEcef(local,frame);
         car.blockedFor=0;
+        if(distance>12){car.yieldAt=undefined;car.queriedShoulder=false;}
       }else{
         car.speed=0;
         car.blockedFor+=step;
@@ -216,16 +267,17 @@ export class CityLife {
     return agents.filter(agent=>{
       if(!agent.remove)return true;
       if(agent.actor)agent.actor.dispose();
-      else {agent.mesh.removeFromParent();agent.mesh.dispose();}
+      else {agent.mesh.removeFromParent();agent.mesh.dispose();agent.mesh.material.dispose();}
       return false;
     });
   }
 
   update(dt,pose,frame,physics,daytime) {
     this.time+=Math.min(.066,dt);
+    this.frameAverage=(this.frameAverage??dt)*.96+dt*.04;
     if(!this.lastStep||this.time>=this.lastStep+step){
       this.lastStep=this.time;
-      if(daytime||this.cars.length||this.walkers.length)this.simulate(pose,frame,physics,daytime);
+      if(daytime||this.cars.length||this.walkers.length)this.simulate(pose,frame,physics,daytime&&this.frameAverage<.027);
     }
     const alpha=MathUtils.clamp((this.time-this.lastStep)/step,0,1);
     for(const agent of [...this.cars,...this.walkers]){
@@ -239,13 +291,16 @@ export class CityLife {
 
   blocks(from,to,frame) {
     return this.cars.some(car=>{
+      if(!car.mesh.parent||car.remove||car.mesh.material.opacity<.85)return false;
       const [x,y,z]=ecefToThreeLocal(car.position,frame);
       const ahead=Math.sin(car.yaw),along=Math.cos(car.yaw);
       const gap=point=>{
         const dx=point[0]-x,dz=point[2]-z;
         return Math.hypot((dx*ahead+dz*along)*.55,dx*along-dz*ahead);
       };
-      return Math.abs(to[1]-y)<1.9&&gap(to)<1.9&&gap(to)+.001<gap(from);
+      const intersects=Math.abs(to[1]-y)<1.9&&gap(to)<1.9&&gap(to)+.001<gap(from);
+      if(intersects&&!car.parked)car.yieldAt??=this.time;
+      return intersects;
     });
   }
 

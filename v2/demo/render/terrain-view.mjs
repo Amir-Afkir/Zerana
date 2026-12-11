@@ -71,7 +71,13 @@ export class TerrainView{
     this.radiance.setEnabled(radiance);
     this.detailReveal=detailReveal ? new DetailReveal() : null;
     this.profile=profile ? new FrameProfile(this.renderer) : null;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
+    this.basePixelRatio=Math.min(window.devicePixelRatio||1,1.5);
+    this.resolutionLevel=0;
+    this.resolutionFrames=0;
+    this.resolutionSlow=0;
+    this.resolutionFast=0;
+    this.resolutionChangedAt=-Infinity;
+    this.renderer.setPixelRatio(this.basePixelRatio);
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
     const anisotropy=this.renderer.capabilities.getMaxAnisotropy();
@@ -107,6 +113,7 @@ export class TerrainView{
       if(this.cellViews.length&&!document.hidden&&dt>0){
         this.frameIntervals[this.frameSamples++%this.frameIntervals.length]=dt*1000;
         if(!this.deferRender&&!this.photoReference)this.radiance.observeFrame(dt*1000,now);
+        if(this.adaptiveResolution&&!this.deferRender&&!this.photoReference)this.observeResolution(dt*1000,now);
       }
       const profile=this.profile;
       const started=profile&&performance.now();
@@ -120,6 +127,21 @@ export class TerrainView{
       this.frame=requestAnimationFrame(this.animate);
     };
     this.animate(performance.now());
+  }
+  observeResolution(ms,now) {
+    if(ms>110)return;
+    this.resolutionFrames++;
+    this.resolutionSlow+=Number(ms>24);
+    this.resolutionFast+=Number(ms<18.5);
+    if(this.resolutionFrames<64)return;
+    const weights=[1,.89,.77];
+    const previous=this.resolutionLevel, elapsed=now-this.resolutionChangedAt;
+    if(this.resolutionSlow>=10&&elapsed>2400)this.resolutionLevel=Math.min(weights.length-1,previous+1);
+    else if(this.resolutionFast>=61&&elapsed>8000)this.resolutionLevel=Math.max(0,previous-1);
+    this.resolutionFrames=this.resolutionSlow=this.resolutionFast=0;
+    if(previous===this.resolutionLevel)return;
+    this.resolutionChangedAt=now;
+    this.renderer.setPixelRatio(this.basePixelRatio*weights[this.resolutionLevel]);
   }
   own(resource){
     const materials=resource.isMaterial?[resource]:resource.isMesh?[resource.material].flat():[];

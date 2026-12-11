@@ -271,7 +271,7 @@ export class PlayerSession {
   }
   enableGameCharacter(camera,interior) {
     if(!this.gameCharacter){
-      this.gameCharacter=new CityCharacter();
+      this.gameCharacter=new CityCharacter({view:this.view});
       this.root.add(this.gameCharacter.root);
       this.mesh.visible=false;
     }

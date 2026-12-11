@@ -17,8 +17,6 @@ export function buildStreetGuide(graph:RoadGraph,id:WorldCellId): Float64Array {
     if(attributes.structure!=='ground'||attributes.access==='restricted')continue;
     const drive=streets.has(attributes.category);
     if(!drive&&!paths.has(attributes.category))continue;
-    const style=resolveRoadSurfaceStyle(attributes);
-    if(!style)continue;
     const au=value(a.u),bu=value(b.u),av=value(a.v),bv=value(b.v);
     if(Math.max(av,bv)<north||Math.min(av,bv)>south)continue;
     const shift=Math.round(middle-(au+bu)/2);
@@ -26,6 +24,8 @@ export function buildStreetGuide(graph:RoadGraph,id:WorldCellId): Float64Array {
     const delta=fraction(shift);
     const span=clip(shift?{...a,u:add(a.u,delta)}:a,shift?{...b,u:add(b.u,delta)}:b,bounds);
     if(!span)continue;
+    const style=resolveRoadSurfaceStyle(attributes);
+    if(!style)continue;
     const [start,end]=span;
     values.push(value(start.u),value(start.v),value(end.u),value(end.v),
       STREET_GUIDE.foot|(drive?STREET_GUIDE.drive:0),Number(drive&&attributes.oneway==='forward'),style.widthMeters);

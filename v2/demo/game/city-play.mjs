@@ -17,7 +17,8 @@ export function localPoint([u,v],height,frame) {
 }
 
 export class CityPlay {
-  constructor(scene,saved,onEvent) {
+  constructor(view,saved,onEvent) {
+    this.view=view;
     this.career=new CityCareer(saved);
     this.onEvent=onEvent;
     this.marker=new Group();
@@ -30,7 +31,7 @@ export class CityPlay {
     parcel.position.y=.15;
     this.marker.add(ring,gem,parcel);
     this.marker.visible=false;
-    scene.add(this.marker);
+    view.scene.add(this.marker);
     this.gem=gem;
     this.parcel=parcel;
     this.time=0;
@@ -109,7 +110,7 @@ export class CityPlay {
       return;
     }
     if(!this.passenger){
-      this.passenger=new CityCharacter({kind:'pedestrian',tint:0xb6b9c9,shadow:false});
+      this.passenger=new CityCharacter({kind:'pedestrian',tint:0xb6b9c9,shadow:false,view:this.view});
       this.marker.parent.add(this.passenger.root);
     }
     this.passenger.root.position.fromArray(foot);
@@ -125,8 +126,14 @@ export class CityPlay {
   map(frame,ecef,clock) {
     const active=this.career.state.active;
     if(!active||clock.phase==='night')return undefined;
-    const height=ecefToGeodetic(ecef).ellipsoidHeightMeters;
-    return {path:active.route.map(point=>localPoint(point,height,frame)),target:localPoint(this.target,height,frame)};
+    if(this.mapFrame!==frame||this.mapRoute!==active.route){
+      this.mapFrame=frame;
+      this.mapRoute=active.route;
+      const height=ecefToGeodetic(ecef).ellipsoidHeightMeters;
+      this.pathLocal=active.route.map(point=>localPoint(point,height,frame));
+      this.gatesLocal=active.gates.map(point=>localPoint(point,height,frame));
+    }
+    return {path:this.pathLocal,target:this.gatesLocal[active.index]};
   }
 
   status(clock,position) {

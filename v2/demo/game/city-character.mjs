@@ -8,6 +8,7 @@ const models={
   pedestrian:new URL('../assets/characters/zerana-pedestrian.glb',import.meta.url).href,
 };
 const loading=new Map();
+const warmed=new WeakMap();
 const xAxis=new Vector3(1,0,0);
 let contactShadow, batGeometry, batMaterial;
 
@@ -38,6 +39,21 @@ function fetchCharacter(kind) {
   ]).then(([{GLTFLoader},{MeshoptDecoder}])=>
     new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(models[kind])));
   return loading.get(kind);
+}
+
+function warmCharacter(view,kind,model) {
+  if(!view||view.disposed)return undefined;
+  let variants=warmed.get(view);
+  if(!variants)warmed.set(view,variants=new Map());
+  if(!variants.has(kind)){
+    const meshes=[];
+    model.traverse(object=>{if(object.isSkinnedMesh)meshes.push(object);});
+    const prepared=view.renderer.compileAsync(model,view.camera,view.scene).then(()=>{
+      if(!view.disposed)view.warmMeshes(meshes);
+    }).catch(()=>{variants.delete(kind);});
+    variants.set(kind,prepared);
+  }
+  return variants.get(kind);
 }
 
 const colors = {
@@ -187,7 +203,7 @@ class FallbackCharacter {
 }
 
 export class CityCharacter {
-  constructor({kind='player',tint,shadow=true}={}) {
+  constructor({kind='player',tint,shadow=true,view}={}) {
     this.root=new Group();
     this.root.name='Zerana '+kind;
     this.fallback=new FallbackCharacter({shadow:false});
@@ -202,6 +218,7 @@ export class CityCharacter {
     this.ownedMaterials=[];
     this.kind=kind;
     this.tint=tint;
+    this.view=view;
     if(kind!=='player')this.prepare();
   }
 
@@ -209,11 +226,16 @@ export class CityCharacter {
     if(this.preparing||this.disposed)return;
     this.preparing=true;
     const {kind,tint}=this;
-    fetchCharacter(kind).then(({scene,animations})=>{
+    fetchCharacter(kind).then(async ({scene,animations})=>{
       if(this.disposed)return;
       const idle=animations.find(clip=>clip.name==='idle'),walk=animations.find(clip=>clip.name==='walk');
       if(!idle||!walk)return;
       const model=clone(scene);
+      await warmCharacter(this.view,kind,model);
+      if(this.disposed){
+        model.traverse(object=>{if(object.isSkinnedMesh)object.skeleton.dispose();});
+        return;
+      }
       model.traverse(object=>{
         if(!object.isSkinnedMesh)return;
         object.frustumCulled=false;
