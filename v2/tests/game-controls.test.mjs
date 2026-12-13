@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conflictingAction, loadControls, resolveBindings, saveControls } from '../demo/runtime/controls.mjs';
+import { directionSlot } from '../demo/game/inventory.mjs';
 
 test('default bindings support both keyboard layouts and arrow keys', () => {
   assert.deepEqual(resolveBindings({}).forward, ['KeyZ', 'KeyW', 'ArrowUp']);
@@ -32,9 +33,19 @@ test('new inventory actions do not replace pre-existing custom controls', () => 
   assert.notEqual(bindings.quickSelect[0], bindings.inventory[0]);
 });
 
-test('vehicle summon has a default shortcut and respects a saved binding to V',()=>{
-  assert.deepEqual(resolveBindings({}).summonVehicle,['KeyV']);
-  const bindings=resolveBindings({interact:{code:'KeyV'}});
-  assert.deepEqual(bindings.interact,['KeyV']);
-  assert.notEqual(bindings.summonVehicle[0],'KeyV');
+test('the gamepad wheel keeps the four cardinal slots and adds an upper-right pulse slot', () => {
+  assert.equal(directionSlot(.01, .01), null);
+  assert.equal(directionSlot(0, -1), 'weapon');
+  assert.equal(directionSlot(-.4, -.9), 'weapon');
+  assert.equal(directionSlot(.4, -.9), 'pulse');
+  assert.equal(directionSlot(1, 0), 'aid');
+  assert.equal(directionSlot(0, 1), 'tool');
+  assert.equal(directionSlot(-1, 0), 'radio');
+});
+
+test('door reinforcement respects a custom binding to R',()=>{
+  assert.deepEqual(resolveBindings({}).reinforce,['KeyR']);
+  const bindings=resolveBindings({interact:{code:'KeyR'}});
+  assert.deepEqual(bindings.interact,['KeyR']);
+  assert.notEqual(bindings.reinforce[0],'KeyR');
 });

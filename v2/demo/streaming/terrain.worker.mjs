@@ -1,6 +1,6 @@
 import { HydroSource } from '../hydro/source.mjs';
 import { buildReliefPreview, reliefTransfer } from '../hydro/relief-preview.mjs';
-import { buildSceneryPreview, sceneryTransfer } from '../hydro/scenery-preview.mjs';
+import { buildSceneryPreview, buildSkyline, sceneryTransfer } from '../hydro/scenery-preview.mjs';
 import { RealRoadSource } from '../roads/real-road-source.mjs';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { COLLISION } from '../../src/physics/terrain-physics.ts';
@@ -29,11 +29,11 @@ const REMEMBERED_SCENERY_SECTORS=48;
 const SCENERY_COOLDOWN_JOBS=3;
 let sceneryJob=0,sceneryTask=null,sceneryTimer=null;
 function prepareColliders(bundle) {
-  bundle.collider??=new TriangleIndex(bundle.packet.positions,bundle.packet.indices).snapshot();
+  bundle.collider??=TriangleIndex.prepare(bundle.packet.positions,bundle.packet.indices);
   const road=bundle.roadSurface;
   if(road?.walkableIndices?.length){
     if(road.walkableIndices.length>COLLISION.maxWalkableTrianglesPerCell*3)throw new Error('ROAD_STREET_COLLISION_BUDGET');
-    try{bundle.streetCollider=new TriangleIndex(road.positions,road.walkableIndices).snapshot();}
+    try{bundle.streetCollider=TriangleIndex.prepare(road.positions,road.walkableIndices);}
     catch{throw new Error('ROAD_STREET_COLLIDER_INVALID');}
   }
 }
@@ -198,10 +198,27 @@ self.onmessage = async ({data}) => {
       if(job.streetDetails&&!job.visuals&&packetBytes(bundle)>STREAM_LIMITS.reservedCellBytes){
         bundle=await hydroSource.build({...job,streetDetails:false},controller.signal,onHttpAttempt,undefined,fitHydroBundle,ms=>{regionMs+=ms;});
       }
-      // Negative revisions belong to spawn preparation. Publish a street cell
-      // before expanding the decorative sectors during the live stream.
+      const skylinePending=job.earlyRelief&&job.probe&&job.completeVisuals&&job.sceneryPreview&&!!onRelief;
       const sceneryPending=job.reliefPreview===true&&job.visuals===true&&job.sceneryPreview!==false&&ticket.revision>0;
-      publishBundle(bundle,false,hydroSource.accountedBytes,sceneryPending);
+      // The main thread can adopt the colliders while this worker prepares
+      // the horizon. A failed preview must still release its pool slot.
+      publishBundle(bundle,false,hydroSource.accountedBytes,skylinePending||sceneryPending);
+      if(skylinePending){
+        let scenery=[],attributions=[];
+        try{
+          // Full sectors use the unpruned mosaic. The gameplay packet may
+          // have dropped neighbouring buildings to fit the byte budget.
+          const context=hydroSource.sceneryContext(job,{buildingsOnly:true});
+          if(context){
+            const {source,profile,sectors}=context;
+            const tiles=sectors.map(s=>s.tile()).filter(Boolean);
+            const relief=buildReliefPreview(source,sectors.map(s=>s.elevation));
+            scenery=buildSkyline({tiles,relief,source,profile,revision:bundle.snapshotId,position:job.probe});
+            attributions=context.attributions;
+          }
+        }catch{/* The playable terrain remains usable after a cache miss. */}
+        self.postMessage({kind:'scenery',ticket,tiles:[],scenery,attributions,sceneryDone:!sceneryPending},sceneryTransfer(scenery));
+      }
       if(sceneryPending)sceneryTask={job,ticket,cycle:++sceneryJob,index:0,parentRelief:new Map(),
         resident:Array.isArray(job.sceneryResident)?new Set(job.sceneryResident):null};
       return;
@@ -241,7 +258,7 @@ self.onmessage = async ({data}) => {
       bundle={packet,texture:null,
         ...(job.probe?{probeHeight:Number(source.heightAt(job.probe))}:{}),
         evidence:result?.evidence||[],attributions:result?.attributions||[],snapshotId:result?.snapshotId||source.id};
-      bundle.collider = new TriangleIndex(packet.positions,packet.indices).snapshot();
+      bundle.collider = TriangleIndex.prepare(packet.positions,packet.indices);
       validatePacket(bundle,job);
       if(!controller.signal.aborted) await disk.put(job,bundle);
     }

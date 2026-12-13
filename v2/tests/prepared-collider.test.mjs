@@ -22,6 +22,50 @@ function adopt(snapshot,p){
   return {index:next.value,yields};
 }
 const clean=items=>items.map(({a,b,c})=>({a,b,c}));
+test('worker preparation preserves the stable median splits, ties and shared-edge ray order',()=>{
+  // The repeated coordinates straddle both sides of the median. Compare the
+  // transferred order to the original stable-sort rule, including uneven halves.
+  const faces=Array.from({length:137},(_,i)=>{
+    const x=(i*17)%9,z=(i*13)%7,dy=(i%2)*.25;
+    return [[x,dy,z],[x,dy,z+1],[x+1,dy,z]];
+  });
+  const reference=ids=>{
+    if(ids.length<=8)return ids;
+    const ranges=[0,1,2].map(axis=>{
+      const positions=ids.flatMap(id=>faces[id].map(p=>p[axis]));
+      return Math.max(...positions)-Math.min(...positions);
+    });
+    const axis=ranges.indexOf(Math.max(...ranges));
+    const sum=id=>faces[id].reduce((s,p)=>s+p[axis],0);
+    ids.sort((a,b)=>sum(a)-sum(b));
+    const mid=Math.floor(ids.length/2);
+    return [...reference(ids.slice(0,mid)),...reference(ids.slice(mid))];
+  };
+  const expected=reference(faces.map((_,i)=>i));
+  const p={positions:Float32Array.from([42,...faces.flat(2)]).subarray(1),
+    indices:Uint32Array.from(faces.flat(),(_,i)=>i)};
+  const snapshot=TriangleIndex.prepare(p.positions,p.indices);
+  assert.deepEqual([...snapshot.sourceIds],expected);
+  assert.deepEqual(new TriangleIndex(p.positions,p.indices).snapshot(),snapshot);
+  const {index}=adopt(snapshot,p);
+  assert.throws(()=>index.snapshot(),/owned/);
+  assert.equal(index.raycast([1,1,1],[0,-1,0],5).distance,.75);
+});
+test('direct worker preparation validates the same geometry and does not alias source or runtime arrays',()=>{
+  const p=packet();
+  const index=new TriangleIndex(p.positions,p.indices);
+  const direct=TriangleIndex.prepare(p.positions,p.indices);
+  const transferable=index.snapshot();
+  const received=structuredClone(transferable,{transfer:colliderArrays(transferable).map(a=>a.buffer)});
+  p.positions.fill(0);
+  p.indices.fill(0);
+  assert.deepEqual(index.snapshot(),direct);
+  assert.deepEqual(received,direct);
+  assert.throws(()=>TriangleIndex.prepare(p.positions,p.indices),/Invalid direction/);
+  assert.throws(()=>TriangleIndex.prepare(new Float32Array(9),new Uint16Array([0,1,3])),/out of range/);
+  assert.throws(()=>TriangleIndex.prepare(new Float32Array([0,NaN,0]),new Uint16Array([0,0,0])),/Non-finite/);
+  assert.throws(()=>TriangleIndex.prepare(new Float32Array(9),new Uint32Array(3*131073)),/budget/);
+});
 for(const [lon,lat] of [[2.35,48.86],[0,0],[-5.81,35.76],[179.999,35],[0,85]]){
   test(`prepared BVH queries match the original index exactly at ${lon},${lat}`,()=>{
     const p=packet(lon,lat),reference=new TriangleIndex(p.positions,p.indices);

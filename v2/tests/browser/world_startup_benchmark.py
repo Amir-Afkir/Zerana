@@ -15,7 +15,7 @@ import threading
 from playwright.async_api import async_playwright
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from game_streaming_smoke import ROOT, STREET
+from game_streaming_smoke import game_context, ROOT, STREET
 from provider_smoke import QuietHandler
 
 
@@ -93,7 +93,7 @@ async def sample(page, source, full):
 
 async def sector(browser, url, key, iteration, download_log, screenshots):
     name, source, location = SECTORS[key]
-    context = await browser.new_context(viewport=VIEWPORT)
+    context = await game_context(browser, viewport=VIEWPORT)
     save = dict(version=1, introComplete=True, name='Camille', homeQuery=name, health=100,
                 checkpoint={'source': source, 'pitch': 0, **location})
     errors = []

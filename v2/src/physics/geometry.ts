@@ -76,17 +76,19 @@ export function rayTriangle(origin: Vec3,direction: Vec3,t: Triangle, edgeTolera
   return rayTriangleWithEdges(origin,direction,t,e1,e2,undefined,edgeToleranceMeters);
 }
 function rayTriangleWithEdges(origin: Vec3,direction: Vec3,t: Triangle,e1: Vec3,e2: Vec3,
-  parallelTolerance: number|undefined,edgeToleranceMeters: number): number | null {
-  return rayFace(origin,direction,t.a[0],t.a[1],t.a[2],e1[0],e1[1],e1[2],e2[0],e2[1],e2[2],parallelTolerance,edgeToleranceMeters);
+  parallelTolerance: number|undefined,edgeToleranceMeters: number,minFacingCosine?: number): number | null {
+  return rayFace(origin,direction,t.a[0],t.a[1],t.a[2],e1[0],e1[1],e1[2],e2[0],e2[1],e2[2],parallelTolerance,edgeToleranceMeters,minFacingCosine);
 }
 function rayFace(origin: Vec3,direction: Vec3,x: number,y: number,z: number,
   ax: number,ay: number,az: number,bx: number,by: number,bz: number,
-  parallelTolerance: number|undefined,edgeToleranceMeters: number): number|null {
+  parallelTolerance: number|undefined,edgeToleranceMeters: number,minFacingCosine?: number): number|null {
   const [dx,dy,dz]=direction;
   const hx=dy*bz-dz*by,hy=dz*bx-dx*bz,hz=dx*by-dy*bx;
   const det=ax*hx+ay*hy+az*hz;
   const ab=ax*ax+ay*ay+az*az,ac=bx*bx+by*by+bz*bz;
   if(Math.abs(det)<(parallelTolerance??1e-12*Math.sqrt(ab*ac))) return null;
+  if(minFacingCosine!==undefined&&det<minFacingCosine*Math.hypot(ay*bz-az*by,az*bx-ax*bz,ax*by-ay*bx))
+    return null;
   const sx=origin[0]-x,sy=origin[1]-y,sz=origin[2]-z;
   const u=(sx*hx+sy*hy+sz*hz)/det;
   if(u < -1e-12 && edgeToleranceMeters===0) return null;
@@ -145,17 +147,13 @@ export function contactSegmentTriangle(segment: ReturnType<typeof prepareContact
   return {distance:best,normal:difference===null ? [0,1,0] : best>1e-12 ? scale(difference,1/best) : faceNormal()};
 }
 
-interface IndexedTriangle extends Triangle { readonly sourceIndex: number; }
-interface Leaf { readonly box: Box; readonly triangles: readonly IndexedTriangle[]; readonly first: number; }
-interface Branch { readonly box: Box; readonly left: Node; readonly right: Node; }
-type Node=Leaf|Branch;
 type TriangleElements=Uint16Array|Uint32Array;
-type AdoptedIndex=Pick<PreparedTriangleIndex,'boxes'|'links'|'sourceIds'> & {positions:Float32Array; indices:TriangleElements};
+type PackedTree = Pick<PreparedTriangleIndex,'boxes'|'links'|'sourceIds'>;
+type ColliderData=PackedTree & {positions:Float32Array; indices:TriangleElements};
 const readVertex=(positions:Float32Array,i:number):Vec3=>[positions[i*3]!,positions[i*3+1]!,positions[i*3+2]!];
 const readTriangle=(positions:Float32Array,indices:TriangleElements,offset:number):Triangle=>
   ({a:readVertex(positions,indices[offset]!),b:readVertex(positions,indices[offset+1]!),c:readVertex(positions,indices[offset+2]!)});
 function collisionSignature(){
-  const coord=new Float32Array(1),bits=new Uint32Array(coord.buffer);
   let low=2166136261,high=0x9e3779b9;
   const addBits=(word:number):void=>{
     low=Math.imul(low^word,16777619);
@@ -163,12 +161,6 @@ function collisionSignature(){
     high^=high>>>16;
   };
   return {
-    add({a,b,c}:Triangle){
-      for(const point of [a,b,c])for(const axis of point){
-        coord[0]=axis;
-        addBits(bits[0]!);
-      }
-    },
     addIndexed(words:Uint32Array,a:number,b:number,c:number){
       for(let axis=0;axis<3;axis++)addBits(words[a+axis]!);
       for(let axis=0;axis<3;axis++)addBits(words[b+axis]!);
@@ -178,61 +170,121 @@ function collisionSignature(){
   };
 }
 
+function validFace(positions:Float32Array,a:number,b:number,c:number): boolean {
+  const abx=positions[b]!-positions[a]!,aby=positions[b+1]!-positions[a+1]!,abz=positions[b+2]!-positions[a+2]!;
+  const acx=positions[c]!-positions[a]!,acy=positions[c+1]!-positions[a+1]!,acz=positions[c+2]!-positions[a+2]!;
+  return Math.hypot(aby*acz-abz*acy,abz*acx-abx*acz,abx*acy-aby*acx)>=1e-12;
+}
+
+// Allocate the exact number of nodes for a median split with at most eight faces per leaf.
+function nodeCount(count: number): number {
+  const half=count>>1;
+  return count<=8 ? 1 : 1+nodeCount(half)+nodeCount(count-half);
+}
+
+// A stable split keeps rays that meet exactly on a shared edge deterministic.
+// Use one scratch buffer across all levels instead of copying each subtree.
+function sortFaces(ids: Uint32Array, scratch: Uint32Array, key: Float64Array, start: number, end: number): void {
+  if(end-start<=16){
+    for(let i=start+1;i<end;i++){
+      const id=ids[i]!, value=key[id]!;
+      let j=i;
+      while(j>start && key[ids[j-1]!]!>value){ids[j]=ids[j-1]!;j--;}
+      ids[j]=id;
+    }
+    return;
+  }
+  const mid=(start+end)>>1;
+  sortFaces(ids,scratch,key,start,mid);
+  sortFaces(ids,scratch,key,mid,end);
+  if(key[ids[mid-1]!]!<=key[ids[mid]!]!)return;
+  for(let i=start;i<mid;i++)scratch[i]=ids[i]!;
+  let left=start,right=mid;
+  for(let i=start;left<mid;i++){
+    ids[i]=right===end || key[scratch[left]!]!<=key[ids[right]!]! ? scratch[left++]! : ids[right++]!;
+  }
+}
+
+function buildTree(positions:Float32Array,indices:TriangleElements): PackedTree {
+  if(positions.length%3 || indices.length%3 || !indices.length) throw new RangeError('Invalid collider buffers');
+  const n=indices.length/3;
+  if(n>131072) throw new RangeError('Collider triangle budget exceeded');
+  for(let i=0;i<positions.length;i++) if(!Number.isFinite(positions[i]!)) throw new RangeError('Non-finite collider position');
+  const nodes=nodeCount(n);
+  const boxes=new Float32Array(nodes*6), links=new Int32Array(nodes*4), sourceIds=new Uint32Array(n);
+  // Compare sums in Float64, even though bounds and vertices are Float32.
+  // Rounding these sums would reorder near-coincident faces at seams.
+  const sums=new Float64Array(n*3);
+  const centroids=[sums.subarray(0,n),sums.subarray(n,2*n),sums.subarray(2*n)];
+  const limits=new Float32Array(6*n), scratch=new Uint32Array(n);
+  for(let i=0;i<n;i++){
+    const a=indices[3*i]!*3,b=indices[3*i+1]!*3,c=indices[3*i+2]!*3;
+    if(Math.max(a,b,c)>=positions.length)throw new RangeError('Collider index out of range');
+    if(!validFace(positions,a,b,c))throw new RangeError('Invalid direction');
+    sourceIds[i]=i;
+    for(let axis=0;axis<3;axis++){
+      const u=positions[a+axis]!,v=positions[b+axis]!,w=positions[c+axis]!;
+      centroids[axis]![i]=u+v+w;
+      limits[i*6+axis]=Math.min(u,v,w);
+      limits[i*6+axis+3]=Math.max(u,v,w);
+    }
+  }
+  let next=0;
+  function build(start:number,end:number,sortedAxis:number): number {
+    const node=next++, b=node*6, o=node*4;
+    let minX=Infinity,minY=Infinity,minZ=Infinity,maxX=-Infinity,maxY=-Infinity,maxZ=-Infinity;
+    for(let i=start;i<end;i++){
+      const at=sourceIds[i]!*6;
+      minX=Math.min(minX,limits[at]!); minY=Math.min(minY,limits[at+1]!); minZ=Math.min(minZ,limits[at+2]!);
+      maxX=Math.max(maxX,limits[at+3]!); maxY=Math.max(maxY,limits[at+4]!); maxZ=Math.max(maxZ,limits[at+5]!);
+    }
+    boxes[b]=minX; boxes[b+1]=minY; boxes[b+2]=minZ;
+    boxes[b+3]=maxX; boxes[b+4]=maxY; boxes[b+5]=maxZ;
+    if(end-start<=8){
+      links[o]=links[o+1]=-1;
+      links[o+2]=start;links[o+3]=end-start;
+    }else{
+      const dx=maxX-minX,dy=maxY-minY,dz=maxZ-minZ;
+      const axis=dz>Math.max(dx,dy) ? 2 : dy>dx ? 1 : 0;
+      if(axis!==sortedAxis)sortFaces(sourceIds,scratch,centroids[axis]!,start,end);
+      const mid=(start+end)>>1;
+      links[o]=build(start,mid,axis);
+      links[o+1]=build(mid,end,axis);
+    }
+    return node;
+  }
+  build(0,n,-1);
+  return {boxes,links,sourceIds};
+}
+
+function transferable(tree:PackedTree,positions:Float32Array,indices:TriangleElements): PreparedTriangleIndex {
+  const signature=collisionSignature();
+  const words=new Uint32Array(positions.buffer,positions.byteOffset,positions.length);
+  for(let i=0;i<tree.sourceIds.length;i++){
+    const offset=tree.sourceIds[i]!*3;
+    signature.addIndexed(words,indices[offset]!*3,indices[offset+1]!*3,indices[offset+2]!*3);
+  }
+  return {version:'cell-bvh-v2',...tree,signature:signature.value()};
+}
+
 /** Immutable cell-local BVH. Render-origin changes never modify these vertices. */
 export class TriangleIndex {
-  private readonly root: Node | null;
-  private readonly prepared: AdoptedIndex | null = null;
+  private readonly prepared: ColliderData;
+  private readonly adopted: boolean = false;
   readonly triangleCount: number;
-  constructor(positions: Float32Array,indices: Uint16Array|Uint32Array){
-    if(positions.length%3 || indices.length%3 || !indices.length) throw new RangeError('Invalid collider buffers');
-    if(indices.length/3>131072) throw new RangeError('Collider triangle budget exceeded');
-    for(const v of positions) if(!Number.isFinite(v)) throw new RangeError('Non-finite collider position');
-    const read=(i: number): Vec3=>{
-      if(i*3+2>=positions.length) throw new RangeError('Collider index out of range');
-      return readVertex(positions,i);
-    };
-    const triangles: IndexedTriangle[]=[];
-    for(let i=0;i<indices.length;i+=3){
-      const t={a:read(indices[i]!),b:read(indices[i+1]!),c:read(indices[i+2]!),sourceIndex:i/3};
-      unit(cross(sub(t.b,t.a),sub(t.c,t.a)));triangles.push(t);
-    }
-    this.triangleCount=triangles.length;
-    let order=0;
-    const build=(items: IndexedTriangle[]): Node=>{
-      // Avoid spreading a potentially large array into Math.min/max.
-      const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
-      for(const t of items) for(const p of [t.a,t.b,t.c]) for(let i=0;i<3;i++){
-        min[i]=Math.min(min[i]!,p[i]!);max[i]=Math.max(max[i]!,p[i]!);
-      }
-      const box={min:min as unknown as Vec3,max:max as unknown as Vec3};
-      if(items.length<=8){
-        const first=order;order+=items.length;
-        return {box,triangles:items,first};
-      }
-      let axis=0;for(let i=1;i<3;i++) if(max[i]!-min[i]!>max[axis]!-min[axis]!) axis=i;
-      items.sort((a,b)=>(a.a[axis]!+a.b[axis]!+a.c[axis]!)-(b.a[axis]!+b.b[axis]!+b.c[axis]!));
-      const middle=Math.floor(items.length/2);
-      return {box,left:build(items.slice(0,middle)),right:build(items.slice(middle))};
-    };
-    this.root=build(triangles);
+  constructor(positions: Float32Array,indices: TriangleElements){
+    const tree=buildTree(positions,indices);
+    this.prepared={...tree,positions:positions.slice(),indices:indices.slice()};
+    this.triangleCount=tree.sourceIds.length;
   }
-  /** Transfer the tree and its triangle order. The receiver uses the exact
-   * terrain/road position and index buffers already carried by the packet. */
+  /** Workers transfer the tree directly, without copying render buffers or constructing a runtime index. */
+  static prepare(positions: Float32Array,indices: TriangleElements): PreparedTriangleIndex {
+    return transferable(buildTree(positions,indices),positions,indices);
+  }
   snapshot(): PreparedTriangleIndex {
-    if (this.prepared) throw new Error('An adopted collider is owned by the physics world');
-    const boxes: number[] = [], links: number[] = [], sourceIds: number[] = [],signature=collisionSignature();
-    const visit = (node: Node): number => {
-      const id = boxes.length / 6;
-      boxes.push(...node.box.min, ...node.box.max); links.push(-1, -1, 0, 0);
-      if ('triangles' in node) {
-        links[id * 4 + 2] = sourceIds.length; links[id * 4 + 3] = node.triangles.length;
-        for(const triangle of node.triangles){sourceIds.push(triangle.sourceIndex);signature.add(triangle);}
-      } else { links[id * 4] = visit(node.left); links[id * 4 + 1] = visit(node.right); }
-      return id;
-    };
-    visit(this.root!);
-    return { version: 'cell-bvh-v2', boxes: new Float32Array(boxes), links: new Int32Array(links),
-      sourceIds: new Uint32Array(sourceIds),signature:signature.value() };
+    if(this.adopted)throw new Error('An adopted collider is owned by the physics world');
+    const {boxes,links,sourceIds,positions,indices}=this.prepared;
+    return transferable({boxes:boxes.slice(),links:links.slice(),sourceIds:sourceIds.slice()},positions,indices);
   }
   /** Validation is cooperative (one batch per next()). The caller transfers
    * ownership of snapshot arrays after success; never mutate or retransfer them.
@@ -272,9 +324,7 @@ export class TriangleIndex {
             snapshot.triangles[start+6+axis]!==positions[c+axis])invalid();
         }
       }else signature!.addIndexed(words,a,b,c);
-      const abx=positions[b]!-positions[a]!,aby=positions[b+1]!-positions[a+1]!,abz=positions[b+2]!-positions[a+2]!;
-      const acx=positions[c]!-positions[a]!,acy=positions[c+1]!-positions[a+1]!,acz=positions[c+2]!-positions[a+2]!;
-      if(Math.hypot(aby*acz-abz*acy,abz*acx-abx*acz,abx*acy-aby*acx)<1e-12)invalid();
+      if(!validFace(positions,a,b,c))invalid();
       if (t % 128 === 127) yield;
     }
     if(snapshot.version==='cell-bvh-v2'&&signature!.value()!==snapshot.signature)invalid();
@@ -303,14 +353,19 @@ export class TriangleIndex {
     if (parents[0] || parents.subarray(1).some(v => v !== 1) || rangesSeen.some(v => v !== 1)) invalid();
     const index = Object.create(TriangleIndex.prototype) as TriangleIndex;
     const prepared={boxes,links,sourceIds,positions,indices};
-    Object.defineProperties(index,{root:{value:null},prepared:{value:prepared},triangleCount:{value:n}});
+    Object.defineProperties(index,{adopted:{value:true},prepared:{value:prepared},triangleCount:{value:n}});
     return index;
   }
+  /** A bound around the local origin, including geometry outside its owner cell. */
+  get radiusFromOrigin(): number {
+    const b=this.prepared.boxes;
+    return Math.hypot(Math.max(-b[0]!,b[3]!),Math.max(-b[1]!,b[4]!),Math.max(-b[2]!,b[5]!));
+  }
   intersectsBox(box: Box): boolean {
-    return this.prepared ? overlapsPacked(box,this.prepared.boxes,0) : !!this.root && overlaps(box,this.root.box);
+    return overlapsPacked(box,this.prepared.boxes,0);
   }
   /** Ray traversal visits the near end first and tightens the search box after every closer hit. */
-  raycast(origin: Vec3, direction: Vec3, maxDistance: number, edgeToleranceMeters = 0):
+  raycast(origin: Vec3, direction: Vec3, maxDistance: number, edgeToleranceMeters = 0, minFacingCosine?: number):
     {distance: number; triangle: Triangle} | null {
     // Order nodes along the ray's dominant axis. The other coordinates are
     // rejected by the bounds of the ray segment, including the edge tolerance.
@@ -326,66 +381,38 @@ export class TriangleIndex {
       if(distance<nearest)box=bounds([origin,add(origin,scale(direction,distance))],padding);
       nearest=distance;lastOrder=order;
     };
-    if(this.prepared){
-      const {boxes,links,sourceIds,positions,indices}=this.prepared,stack=[0];
-      while(stack.length){
-        const id=stack.pop()!;
-        if(!overlapsPacked(box,boxes,id*6))continue;
-        const o=id*4,left=links[o]!,right=links[o+1]!;
-        if(left===-1){
-          for(let t=links[o+2]!,end=t+links[o+3]!;t<end;t++){
-            const offset=sourceIds[t]!*3;
-            const a=indices[offset]!*3,b=indices[offset+1]!*3,c=indices[offset+2]!*3;
-            const x=positions[a]!,y=positions[a+1]!,z=positions[a+2]!;
-            const distance=rayFace(origin,direction,x,y,z,
-              positions[b]!-x,positions[b+1]!-y,positions[b+2]!-z,
-              positions[c]!-x,positions[c+1]!-y,positions[c+2]!-z,undefined,edgeToleranceMeters);
-            if(distance!==null&&(distance<nearest||distance===nearest&&t>lastOrder))accept(distance,t);
-          }
-        }else if(sign*(boxes[left*6+extreme+axis]!-boxes[right*6+extreme+axis]!)<=0)stack.push(right,left);
-        else stack.push(left,right);
-      }
-      if(lastOrder>=0)hit=readTriangle(positions,indices,sourceIds[lastOrder]!*3);
-    }else{
-      const visit=(node: Node): void=>{
-        if(!overlaps(box,node.box))return;
-        if('triangles' in node){
-          for(let i=0;i<node.triangles.length;i++){
-            const triangle=node.triangles[i]!,order=node.first+i;
-            const distance=rayTriangle(origin,direction,triangle,edgeToleranceMeters);
-            if(distance!==null&&(distance<nearest||distance===nearest&&order>lastOrder)){
-              accept(distance,order);hit=triangle;
-            }
-          }
-        }else{
-          const near=sign>0?'min':'max';
-          if(sign*(node.left.box[near][axis]!-node.right.box[near][axis]!)<=0){visit(node.left);visit(node.right);}
-          else {visit(node.right);visit(node.left);}
+    const {boxes,links,sourceIds,positions,indices}=this.prepared,stack=[0];
+    while(stack.length){
+      const id=stack.pop()!;
+      if(!overlapsPacked(box,boxes,id*6))continue;
+      const o=id*4,left=links[o]!,right=links[o+1]!;
+      if(left===-1){
+        for(let t=links[o+2]!,end=t+links[o+3]!;t<end;t++){
+          const offset=sourceIds[t]!*3;
+          const a=indices[offset]!*3,b=indices[offset+1]!*3,c=indices[offset+2]!*3;
+          const x=positions[a]!,y=positions[a+1]!,z=positions[a+2]!;
+          const distance=rayFace(origin,direction,x,y,z,
+            positions[b]!-x,positions[b+1]!-y,positions[b+2]!-z,
+            positions[c]!-x,positions[c+1]!-y,positions[c+2]!-z,undefined,edgeToleranceMeters,minFacingCosine);
+          if(distance!==null&&(distance<nearest||distance===nearest&&t>lastOrder))accept(distance,t);
         }
-      };
-      visit(this.root!);
+      }else if(sign*(boxes[left*6+extreme+axis]!-boxes[right*6+extreme+axis]!)<=0)stack.push(right,left);
+      else stack.push(left,right);
     }
+    if(lastOrder>=0)hit=readTriangle(positions,indices,sourceIds[lastOrder]!*3);
     return hit?{distance:nearest,triangle:hit}:null;
   }
   query(box: Box): readonly Triangle[]{
-    if (this.prepared) {
-      const {boxes,links,sourceIds,positions,indices}=this.prepared, stack = [0], found: Triangle[] = [];
-      while (stack.length) {
-        const id = stack.pop()!, b = id*6, o = id*4;
-        if (!overlapsPacked(box,boxes,b)) continue;
-        if (links[o] !== -1) { stack.push(links[o+1]!, links[o]!); continue; }
-        for (let t = links[o+2]!; t < links[o+2]! + links[o+3]!; t++) {
-          found.push(readTriangle(positions,indices,sourceIds[t]!*3));
-        }
+    const {boxes,links,sourceIds,positions,indices}=this.prepared, stack = [0], found: Triangle[] = [];
+    while (stack.length) {
+      const id = stack.pop()!, b = id*6, o = id*4;
+      if (!overlapsPacked(box,boxes,b)) continue;
+      if (links[o] !== -1) { stack.push(links[o+1]!, links[o]!); continue; }
+      for (let t = links[o+2]!; t < links[o+2]! + links[o+3]!; t++) {
+        found.push(readTriangle(positions,indices,sourceIds[t]!*3));
       }
-      return found;
     }
-    const found: Triangle[]=[];
-    const visit=(node: Node): void=>{
-      if(!overlaps(box,node.box)) return;
-      if('triangles' in node) found.push(...node.triangles);else{visit(node.left);visit(node.right);}
-    };
-    visit(this.root!);return found;
+    return found;
   }
 }
 

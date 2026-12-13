@@ -7,13 +7,13 @@ import { BuildingMeshQueue } from './building-mesh-queue.mjs';
 import { StreetGreeneryView } from './street-greenery.mjs';
 import { gardenArrival } from './district-frontage.mjs';
 import { DoorLayer } from '../buildings/door-layer.mjs';
-import { insideBuilding, insideBuildingLevel, matchesBuildingDoor } from '../buildings/portal-plan.mjs';
+import { insideBuilding, insideRoom, matchesBuildingDoor } from '../buildings/portal-plan.mjs';
 import { planHouseFacades } from '../buildings/house-facades.mjs';
 import { canRenderGroundPlants } from './ground-plants.mjs';
 import { BUILDING_VERSION } from '../../src/generation/buildings/model.ts';
 import { vehicleArrival, vehicleSolids } from '../../src/physics/parking-vehicles.ts';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
-import { trafficArrival, trafficSolids } from './traffic-fixtures.mjs';
+import { cityStreetArrival, cityStreetObstacles, cityStreetSolids, trafficArrival, trafficSolids } from './traffic-fixtures.mjs';
 import { parcelFenceArrival, parcelFenceSolids } from '../../src/physics/parcel-fence.ts';
 import { StreamWorkerPool } from '../streaming/worker-pool.mjs';
 
@@ -125,6 +125,7 @@ export class DistrictDetails {
     this.doors?.release(detail.portals);
     if (detail.hasWalls) this.stream.player.physics?.setBuildingWalls(terrain, null);
     if (detail.hasVehicles) this.stream.player.physics?.setParkedVehicles(terrain, null);
+    if(detail.hasVehicles)detail.road.cell.parkedContacts=null;
     if(detail.stage==='ready')this.buildings.view.paintDistrictFrontage(detail.road.cell);
     this.buildings.remove(detail.building);
     this.greenery.remove(detail.trees);
@@ -148,9 +149,11 @@ export class DistrictDetails {
     const {renderedBuildings=[],doors=[],approaches=[],gardenWalls=[],gardenSolids,soffits}=detail.building??{};
     const trees=detail.trees?.trees??[];
     const traffic=detail.trees?.traffic??[];
-    const fences=parcelFenceSolids(detail.trees?.furnishings??[]);
+    const furnishings=detail.trees?.furnishings??[];
+    const fences=parcelFenceSolids(furnishings);
+    const citySolids=cityStreetSolids(cityStreetObstacles(furnishings,detail.trees?.lamps??[]));
     const paint=sourceId==='synthetic-district-v1'&&!detail.road.bundle.landCover;
-    if(!paint&&!renderedBuildings.length&&!traffic.length&&!fences.length)return;
+    if(!paint&&!renderedBuildings.length&&!traffic.length&&!fences.length&&!citySolids.length)return;
     const entries=this.doors&&session.physics ? this.wallEntries(doors) : undefined;
     const foot=session.player&&ecefToThreeLocal(session.player.state.ecefPosition,anchor);
     const spawn=session.origin&&ecefToThreeLocal(session.origin,anchor);
@@ -162,7 +165,7 @@ export class DistrictDetails {
     this.preparationPool.run(ticket,{
       terrain:{id,anchor,sourceId},
       packet:{schema:BUILDING_VERSION,terrainSourceId:sourceId,buildings:renderedBuildings},
-      omissions,entries,gardenSolids,soffits,traffic:[...trafficSolids(traffic),...fences],
+      omissions,entries,gardenSolids,soffits,traffic:[...trafficSolids(traffic),...fences,...citySolids],
       frontage:paint ? {approaches,gardens:gardenWalls.map(({line,bed})=>({line,bed})),trees} : null,
     },controller.signal).then(({walls,pixels})=>{
       if(controller.signal.aborted)return;
@@ -201,7 +204,12 @@ export class DistrictDetails {
     const solid = vehicleSolids(vehicles);
     const index = solid.length ? new TriangleIndex(Float32Array.from(solid.flat()),
       Uint16Array.from({ length: solid.length }, (_, i) => i)) : null;
-    if (detail.hasVehicles || index) this.stream.player.physics?.setParkedVehicles(terrain,index);
+    if (detail.hasVehicles || index) {
+      this.stream.player.physics?.setParkedVehicles(terrain,index);
+      detail.road.cell.parkedContacts=vehicles;
+      const field=this.buildings.view.districtField;
+      if(field&&detail.road.cell.root.visible)field.dirty=true;
+    }
     detail.hasVehicles = Boolean(index);
     return vehicles;
   }
@@ -236,6 +244,7 @@ export class DistrictDetails {
   }
 
   cancelInterior() {
+    this.pendingInterior.layout?.cancel();
     this.buildings.discardInterior(this.pendingInterior.interior);
     this.pendingInterior=null;
   }
@@ -245,7 +254,7 @@ export class DistrictDetails {
     const {bytes,plan}=interior;
     this.bytes+=bytes;
     detail.residentBytes=(detail.residentBytes||0)+bytes;
-    this.shelter?.mount(detail,plan);
+    this.shelter?.mount(detail,plan,interior.layout);
     this.doors.visuals.invalidateShadows();
     if(detail.stage==='ready')this.report();
   }
@@ -262,9 +271,14 @@ export class DistrictDetails {
       const [x,,z]=ecefToThreeLocal(origin,anchor);
       if(!insideBuilding(x,z,plan.building))continue;
       const height=plan.floor+(doorLayer.resumeInteriorHeight??0);
-      const keepLevel=height>plan.floor&&height<plan.interiorTop&&insideBuildingLevel(x,height,z,plan.building);
+      const room=this.shelter?.rooms.get(doorLayer.resumeInterior);
+      if(room){
+        const level=room.heights.findIndex(y=>Math.abs(height-y)<.3);
+        if(level>0&&this.shelter.furnish(room,level))this.shelter.collide(room.handle);
+      }
+      const keepLevel=height!==plan.floor&&insideRoom(plan,x,height,z);
       const origins=(keepLevel?[height,plan.floor]:[plan.floor]).flatMap(y=>ROOM_ARRIVAL_OFFSETS
-        .map(([dx,dz])=>[x+dx,y,z+dz]).filter(([u,y,v])=>insideBuildingLevel(u,y,v,plan.building)));
+        .map(([dx,dz])=>[x+dx,y,z+dz]).filter(([u,y,v])=>insideRoom(plan,u,y,v)));
       if(!session.reseatArrival(origins.map(point=>threeLocalToEcef(point,anchor)),true))continue;
       doorLayer.resumeInterior=undefined;
       doorLayer.resumeInteriorHeight=undefined;
@@ -298,16 +312,53 @@ export class DistrictDetails {
     const {interior}=work;
     if (!work.compiled) {
       this.buildings.compileInterior(interior);
+      work.layout=this.shelter?.beginLayout(detail,plan);
       work.compiled=true;
       return true;
     }
-    try { this.buildings.view.warmMesh(interior.uploads.shift()); }
-    catch { interior.uploads.length=0; }
-    if (!interior.uploads.length) {
+    if(work.layout){
+      const start=performance.now();
+      // Looking at the building is speculative. Once the player presses
+      // E, use more of the frame to avoid holding a requested door shut.
+      const budget=door.target?7:4;
+      interior.layout=work.layout.advance(budget);
+      if(interior.layout)work.layout=null;
+      // Use spare approach frames for uploads. Only publish the floor
+      // together with its complete navigation and collision data.
+      if(performance.now()-start>=budget||!interior.uploads.length&&work.layout)return true;
+    }
+    if(interior.uploads.length){
+      try { this.buildings.view.warmMesh(interior.uploads.shift()); }
+      catch { interior.uploads.length=0; }
+    }
+    if (!interior.uploads.length&&!work.layout) {
       this.pendingInterior=null;
       this.installInterior(detail,interior);
     }
     return true;
+  }
+
+  // A provisional spawn can suppress a whole non-enterable shell to
+  // avoid trapping the player. Rebuild only affected cells after reseating.
+  restoreArrivalWalls(){
+    const session=this.stream.player;
+    for(const detail of this.records.values()){
+      if(!detail.arrivalOmissions)continue;
+      const terrain=detail.road.bundle.packet;
+      const foot=ecefToThreeLocal(session.player.state.ecefPosition,terrain.anchor);
+      const spawn=ecefToThreeLocal(session.origin,terrain.anchor);
+      const entries=detail.portals?this.wallEntries(detail.building.doors):undefined;
+      const generated=detail.building.renderedBuildings;
+      const omissions=buildingWallOmissions(generated,entries,foot,spawn);
+      if(omissions.length>=detail.arrivalOmissions.length)continue;
+      const {traffic=[],furnishings=[],lamps=[]}=detail.trees??{};
+      const obstacles=cityStreetObstacles(furnishings,lamps);
+      const walls=buildBuildingWallIndex(terrain,{...detail.road.buildings,buildings:generated},
+        foot,spawn,entries,detail.building.gardenSolids,detail.building.soffits,
+        [...trafficSolids(traffic),...parcelFenceSolids(furnishings),...cityStreetSolids(obstacles)]);
+      if(walls)detail.hasWalls=session.physics.setBuildingWalls(terrain,walls);
+      detail.arrivalOmissions=omissions.length?omissions:null;
+    }
   }
 
   finish(detail) {
@@ -318,28 +369,34 @@ export class DistrictDetails {
     const traffic=detail.trees?.traffic??[];
     const furnishings=detail.trees?.furnishings??[];
     const fences=parcelFenceSolids(furnishings);
-    if (player && (generated.length||vehicles.length||traffic.length||fences.length)) {
+    const cityObstacles=cityStreetObstacles(furnishings,detail.trees?.lamps??[]);
+    if (player && (generated.length||vehicles.length||traffic.length||fences.length||cityObstacles.length)) {
       const foot = ecefToThreeLocal(player.state.ecefPosition, terrain.anchor);
       const spawn = ecefToThreeLocal(this.stream.player.origin, terrain.anchor);
       const plans = detail.building?.doors??[];
       detail.portals=this.doors?.commit(detail.stagedPortals);
       detail.stagedPortals=null;
-      if(detail.portals)detail.portals.detail=detail;
+      if(detail.portals){
+        detail.portals.detail=detail;
+        this.doors.syncPanes(detail.portals);
+      }
       const entries = detail.portals ? this.wallEntries(plans) : undefined;
       const {gardenWalls=[],gardenSolids,soffits}=detail.building??{};
       const packet=detail.road.buildings??{schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId};
       const prepared=detail.preparation;
       const omissions=buildingWallOmissions(generated,entries,foot,spawn);
+      if(omissions.length&&!this.stream.player.active)detail.arrivalOmissions=omissions;
       const usePrepared=prepared?.state==='ready'&&prepared.hasEntries===Boolean(entries?.size)&&
         prepared.omissions.length===omissions.length&&prepared.omissions.every((id,i)=>id===omissions[i]);
       if(usePrepared)this.preparedCells++;
       else if(prepared)this.preparationFallbacks++;
       const walls = usePrepared ? prepared.index : buildBuildingWallIndex(terrain,{...packet,buildings:generated},
-        foot,spawn,entries,gardenSolids,soffits,[...trafficSolids(traffic),...fences]);
+        foot,spawn,entries,gardenSolids,soffits,[...trafficSolids(traffic),...fences,...cityStreetSolids(cityObstacles)]);
       if (walls) detail.hasWalls = this.stream.player.physics.setBuildingWalls(terrain, walls);
       const interior = detail.portals && plans.find(plan => plan.storeys && matchesBuildingDoor(plan.building,this.doors.resumeInterior));
       for (const {plan,room,target} of detail.portals?.doors??[]) {
-        if (room && (target || plan===interior || insideBuilding(foot[0],foot[2],plan.building))) {
+        const exposed=plan.panes?.some(pane=>this.doors.brokenPanes.has(pane.id));
+        if (room && (exposed || target || plan===interior || insideBuilding(foot[0],foot[2],plan.building))) {
           const staged=this.buildings.stageInterior(detail.building,room);
           if (!staged) continue;
           this.installInterior(detail,staged);
@@ -347,7 +404,8 @@ export class DistrictDetails {
         }
       }
       if (!interior) {
-        const origins=vehicleArrival(vehicles,foot)??trafficArrival(traffic,foot)??parcelFenceArrival(furnishings,foot)??gardenArrival(gardenWalls,foot);
+        const origins=vehicleArrival(vehicles,foot)??trafficArrival(traffic,foot)??parcelFenceArrival(furnishings,foot)??
+          cityStreetArrival(cityObstacles,foot)??gardenArrival(gardenWalls,foot);
         if (origins) this.stream.player.reseatArrival(origins.map(point=>threeLocalToEcef(point,terrain.anchor)),true);
       }
     }
@@ -365,7 +423,9 @@ export class DistrictDetails {
     this.didPrepareInterior=false;
     this.didWarmDetails=false;
     this.visibleGeometryChanged=false;
-    this.greenery.windTime.value=performance.now()/1000;
+    const windNow=performance.now()/1000;
+    this.greenery.windTime.value+=Math.min(.1,windNow-(this.lastWindTime??windNow))*(this.greenery.windRate??1);
+    this.lastWindTime=windNow;
     let changed = false;
     const shown = this.stream.shown;
     const prefetch = this.stream.config?.completeVisuals;
@@ -583,6 +643,7 @@ export class DistrictDetails {
       surveyedRoofs:detail.building?.renderedBuildings.filter(building=>building.roofAuthority==='surveyed').length??0,
       datedBuildings:detail.building?.renderedBuildings.filter(building=>building.constructionYear!==undefined).length??0,
       facadeOpenings: detail.building?.stats.detailedBays || 0,
+      roofUnits: detail.building?.stats.roofUnits??[],coolers:detail.building?.stats.coolers??0,
       houseWindows: detail.building?.stats.houseWindows || 0,
       facadeModules: detail.building?.stats.facadeModules || 0,
       shopDisplays: detail.building?.stats.shopDisplays || 0,
@@ -593,6 +654,7 @@ export class DistrictDetails {
       balconyFamilies:detail.building?.stats.balconyFamilies??{},
       playableBalconies:detail.building?.doors.filter(plan=>plan.balcony).length??0,
       doors: detail.portals?.doors.length || 0,
+      panes:detail.building?.doors.reduce((n,plan)=>n+(plan.panes?.length??0),0)??0,
       interiors: detail.building?.interiors.size || 0,
       stairs: detail.building?.doors.reduce((count,door)=>count+Math.max(0,door.storeys-1),0) || 0,
       gardenWalls:detail.building?.gardenWalls.length || 0,
@@ -606,6 +668,11 @@ export class DistrictDetails {
       surveyedTrees: detail.trees?.trees.filter(tree=>tree.id.startsWith('mapped/tree/ign-crown/')).length??0,
       forestFerns: detail.trees?.ferns.length || 0,
       streetLamps: detail.trees?.lamps.length || 0, streetFurniture:detail.trees?.furnishings?.length || 0,
+      manhattanFixtures: (detail.trees?.lamps.filter(item=>item.variant==='manhattan').length??0)+
+        (detail.trees?.furnishings?.filter(item=>item.kind.startsWith('ny-')).length??0),
+      sidewalkScenes:detail.trees?.furnishings?.filter(item=>item.kind.startsWith('street-')).map(item=>item.kind)??[],
+      curbBays: detail.road?.bundle?.dressing?.curbBays?.length??0,
+      fleet: detail.trees?.vehicles?.map(v=>v.body)??[],
       parkedVehicles: detail.trees?.vehicles?.length??0,
       trafficSignals: (detail.trees?.traffic??[]).filter(item=>item.model.startsWith('signal')).length,
       stopSigns: (detail.trees?.traffic??[]).filter(item=>item.model.startsWith('stop')).length,
@@ -620,6 +687,7 @@ export class DistrictDetails {
       buildingMeshWorker:{completed:this.meshQueue.completed,maxMs:this.meshQueue.maxMs,fallbacks:this.meshQueue.fallbacks,
         reused:this.meshQueue.reused,retainedBytes:this.meshQueue.retained.bytes},
       importedFurnitureModels:this.greenery.furniture?.size??0,
+      manhattanKitModels:this.greenery.manhattanModels?.size??0,
       detailedRefugeProps:this.shelter?.props.models.size??0,
       doorWood:this.doors?.visuals.textures.length?'poly-haven':'fallback',
       interiorWood:this.buildings.interiorWood?.zeranaInteriorWoodReady.value?'poly-haven':'fallback',

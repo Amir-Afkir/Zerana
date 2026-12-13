@@ -445,6 +445,15 @@ test('a surveyed parcel fence supplies collision panels along the observed line'
   const panels=packet.furnishings.filter(item=>item.parcelBoundary);
   assert.ok(panels.length>1&&panels.every(item=>item.origin==='mapped'));
   assert.equal(parcelFenceSolids(panels).length,panels.length*8*3);
+
+  const water=environmentLayer('water','',square(0,0,4096));
+  const land=environmentLayer('landuse','residential',square(0,0,4096));
+  const garden=()=>clipEnvironmentCell([canonicalizeEnvironmentTile({...fixtureTile,layers:[land,water]})],terrain.id);
+  const onSite=()=>realStreetDressing(terrain,null,{features:[feature],environment:garden()})
+    .furnishings.filter(item=>item.parcelBoundary);
+  assert.equal(onSite().length,0,'water overrides residential ground');
+  water.features[0].paths.push(square(1500,1500,1100).reverse());
+  assert.deepEqual(onSite(),panels,'dry island remains usable');
 });
 
 test('real residential road generates lamps outside the carriageway with stable ownership', () => {

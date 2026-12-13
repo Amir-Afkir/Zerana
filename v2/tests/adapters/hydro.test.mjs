@@ -295,6 +295,23 @@ test('hydro scenery can render a neighboring bridge from the warm map context',a
  assert.equal(bridge,scenery.bridges()[0]);
  assert.deepEqual(f.calls,{vector:1,raster:1});
 });
+test('an unchanged survey grid is sampled once, including the halo, with independent transfer buffers',async()=>{
+ let reads=0;
+ const tiles=context().map(tile=>({...tile,environment:topologyTile(tile.x,tile.y)}));
+ const elevation={...sourceHeight,heightAt:p=>{reads++;return 10+p.longitudeRad*2-p.latitudeRad;}};
+ const f=fixture({tiles,elevation});
+ // Count the cell alone, independent of the region's water profile samples.
+ const region=await f.source.region(job().id,token,signal(),()=>{});
+ f.source.region=async()=>region;
+ reads=0;
+ const bundle=await build(f);
+ assert.equal(reads,33**2+4*33);
+ assert.notEqual(bundle.rawHeightsMeters.buffer,bundle.packet.heightsMeters.buffer);
+ assert.deepEqual(bundle.rawHeightsMeters,bundle.packet.heightsMeters);
+ assert.equal(bundle.hydro.modifiedSamples,0);
+ assert.ok(bundle.hydro.certificate.passed);
+ validatePacket(bundle,job());
+});
 test('hydro adapter: a dry mapped overpass leaves a separate and clear lower route',async()=>{
  const road=(structure,points)=>({attributes:normalizeMapboxRoad({class:'tertiary',type:'tertiary',structure,
    layer:structure==='bridge'?1:0}),lines:[points]});

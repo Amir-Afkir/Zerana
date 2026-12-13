@@ -141,7 +141,8 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   water: readonly HydroFootprint[] = [],
   effectiveWater?: readonly Pick<WaterPrimitive, 'polygon' | 'bounds'>[],
   survey?: (u: number, v: number) => number,
-  streetGround: readonly StreetGroundArea[] = [], parkingRows:readonly ParkingRow[] = []): LandCoverTexture | null {
+  streetGround: readonly StreetGroundArea[] = [], parkingRows:readonly ParkingRow[] = [],
+  urbanGround = false): LandCoverTexture | null {
   const size=LAND_COVER_SIZE, scale=2**id.level, priorities=new Uint8Array(size*size);
   const classes=new Uint8Array(size*size);
   const courts: { rings:Polygon; bounds:readonly [number,number,number,number]; priority:number; layout:readonly number[] }[]=[];
@@ -199,7 +200,7 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   for(const {shape,mask} of cell.fragments){
     if(shape.geometry!=='polygon')continue;
     const attributes=shape.attributes;
-    if(localFrontages.length&&(NATURAL_ZONES.has(attributes.use)||attributes.wetland||attributes.water==='WATER_AREA')){
+    if((localFrontages.length||urbanGround)&&(NATURAL_ZONES.has(attributes.use)||attributes.wetland||attributes.water==='WATER_AREA')){
       const bounds=uvBounds(mask);
       for(const polygon of shape.polygons)reserves.push({
         rings:polygon.map(ring=>ring.map(point=>[x(value(point.u)),y(value(point.v))] as const)),
@@ -261,6 +262,20 @@ export function buildLandCover(cell: EnvironmentCell, id: WorldCellId,
   }
   for(const area of inferred)if(!cover(area,1+LAND_SURFACE_IDS[area.cover]))break;
   const moisture=water.length ? shoreMoisture(classes,id,water) : undefined;
+  if (urbanGround) {
+    // Unknown ground and inferred stone paving in this district read as
+    // concrete. Protect natural reserves and mapped surface tags.
+    const reserved=new Uint8Array(size*size), ranks=new Uint8Array(size*size);
+    for (const {rings,mask} of reserves) raster(rings,1,1,mask,reserved,ranks);
+    for(let i=0;i<classes.length;i++){
+      if(!reserved[i]&&!moisture?.[i]&&(classes[i]===0&&priorities[i]===0||
+          classes[i]===LAND_SURFACE_IDS.PAVERS&&priorities[i]!<21)){
+        classes[i]=LAND_SURFACE_IDS.CONCRETE;
+        priorities[i]=2;
+        painted=true;
+      }
+    }
+  }
   const waterMasks=(effectiveWater??[]).flatMap(({polygon,bounds})=>{
     const mask=uvBounds(bounds);
     return mask[0]>=mask[2]||mask[1]>=mask[3] ? [] :

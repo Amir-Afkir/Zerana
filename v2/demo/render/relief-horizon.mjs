@@ -169,9 +169,9 @@ function addWaterReflection(shader, water, weight) {
     `);
 }
 
-function maskMaterial(material, coverage, {facades=false,water,quayElevation,reveal=false}={}) {
+function maskMaterial(material, coverage, {facades=false,water,sky,quayElevation,reveal=false}={}) {
   const key = water ? `scenery-water-cover/${Number(!!water.sky)}` :
-    facades ? 'scenery-window-grid-v4' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
+    facades ? 'scenery-window-grid-v6' : quayElevation!==undefined ? 'scenery-quay-stone-v2' : 'relief-coverage';
   material.customProgramCacheKey = () => reveal ? key+'/detail-reveal' : key;
   material.onBeforeCompile = shader => {
     shader.uniforms.reliefCoverage = coverage;
@@ -185,11 +185,13 @@ function maskMaterial(material, coverage, {facades=false,water,quayElevation,rev
       shader.fragmentShader.replace('#include <clipping_planes_fragment>',`#include <clipping_planes_fragment>\n${coverageTest}`);
     if(water)addWaterReflection(shader,water,'diffuseColor.a');
     if(facades){
+      shader.uniforms.sceneryNight=sky?.districtSkyNight??{value:0};
+      shader.uniforms.sceneryGrid=sky?.districtGrid??{value:new THREE.Vector4(1,1,1,1)};
       shader.vertexShader='attribute vec3 sceneryFacade; varying vec4 vSceneryFacade;\n'+shader.vertexShader
         .replace('#include <begin_vertex>',`#include <begin_vertex>
           vSceneryFacade=vec4(mod(sceneryFacade.x,${BAY_SCALE}.),(sceneryFacade.y-${ROW_ORIGIN}.)/${ROW_SCALE}.,
             sceneryFacade.z,floor(sceneryFacade.x/${BAY_SCALE}.));`);
-      shader.fragmentShader='varying vec4 vSceneryFacade;\n'+windowRevealFunctions+shader.fragmentShader
+      shader.fragmentShader='uniform float sceneryNight; uniform vec4 sceneryGrid; varying vec4 vSceneryFacade;\n'+windowRevealFunctions+shader.fragmentShader
         .replace('#include <color_fragment>',`#include <color_fragment>
           vec2 grid=vSceneryFacade.xy;
           float style=floor((vSceneryFacade.z+.5)/${STYLE_SCALE}.);
@@ -199,10 +201,18 @@ function maskMaterial(material, coverage, {facades=false,water,quayElevation,rev
             grid.y=grid.y<first ? grid.y/first : 1.+(grid.y-first)*(rows-1.)/(rows-first);
           }
           vec2 bay=fract(grid);
+          // UV is constant per footprint. Quantization keeps the pattern
+          // stationary across view changes and floating-origin rebases.
+          vec2 owner=floor(vReliefUv*16384.+.5);
+          float block=fract(dot(owner,vec2(.1031,.0797)));
+          float lamp=0.;
           bool traditional=style>1.5&&style<2.5;
-          bool shopWindow=style>3.5&&grid.y<1.;
+          bool shopWindow=(style==4.||style==6.)&&grid.y<1.;
           vec2 halfSize=style<1.5?vec2(.16,.211):traditional?vec2(.14,.245):vec2(.23,.18);
-          if(shopWindow)halfSize=vec2(.36,.26);
+          bool tall=rows>=5.&&style>=2.5;
+          bool curtain=style>=5.;
+          if(tall)halfSize=curtain?vec2(.39,.349):vec2(.204+.079*block,.262);
+          if(shopWindow)halfSize=vec2(.36,.31);
           vec2 footprint=fwidth(grid);
           vec2 aa=clamp(footprint,vec2(.007),vec2(.12));
           float facing=step(.5,style)*step(0.,grid.y)*(1.-smoothstep(.24,.62,max(footprint.x,footprint.y)));
@@ -218,13 +228,36 @@ function maskMaterial(material, coverage, {facades=false,water,quayElevation,rev
             float glass=windowOpeningMask(rear,halfSize-vec2(.021),aa);
             float skyward=smoothstep(-.16,.22,dot(reflect(-eye,normalView),viewMatrix[1].xyz));
             vec3 glazing=mix(vec3(.072,.090,.105),vec3(.23,.30,.34),skyward);
+            vec2 room=floor(grid);
+            float roomKey=fract(dot(room,vec2(.618,.413))+block*11.31);
+            float roomTone=fract((roomKey+block)*(roomKey+3.17)*47.17);
+            float closed=step(.73,roomTone)*smoothstep(-.06,.07,rear.y-.19+roomKey*.38);
+            glazing*=.48+.38*roomKey;
+            glazing=mix(glazing,vec3(.244,.203,.146),closed*.68);
+            float transom=1.-smoothstep(.016,.016+aa.y,abs(rear.y-.11));
+            float mullion=1.-smoothstep(.016,.016+aa.x,abs(rear.x));
+            glass*=1.-max(mullion,transom*.82)*.84;
+            int feeder=int(step(.5,vReliefUv.x)+2.*step(.5,vReliefUv.y));
+            lamp=sceneryNight*sceneryGrid[feeder]*step(.91,roomTone)*step(.19,block)*opening*glass*facing;
             vec3 wall=diffuseColor.rgb;
+            if(rows>=3.){
+              float ledge=1.-smoothstep(.03,.04+aa.y,abs(bay.y-.08));
+              float cap=1.-smoothstep(.05,.07+aa.y,abs(grid.y-rows+.14));
+              float band=1.-smoothstep(.056,.067+aa.y,abs(grid.y-1.09));
+              float pier=1.-smoothstep(.034,.051+aa.x,min(bay.x,1.-bay.x));
+              float grime=1.-smoothstep(.08,1.7,grid.y);
+              float relief=1.-.18*ledge+.27*cap-.24*band-.26*grime;
+              relief+=pier*(curtain ? -.48 : .12);
+              if(curtain)wall=mix(wall,vec3(.071,.098,.127),.64);
+              wall*=mix(1.,relief,facing);
+            }
             vec3 joinery=mix(wall*.69,glazing,glass);
             vec3 inset=mix(windowJambColor(wall,rear,halfSize),joinery,sash);
             diffuseColor.rgb=mix(wall,wall*1.12,surround*facing);
             diffuseColor.rgb=mix(diffuseColor.rgb,inset,opening*facing);
           }
-        `);
+        `).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+          totalEmissiveRadiance+=vec3(.40,.28,.14)*lamp;`);
     }
     if(quayElevation!==undefined){
       shader.uniforms.quayElevation={value:quayElevation};
@@ -313,7 +346,7 @@ function makeSceneryLayer(layer, id, cells, emptyMask, canopies, water, anchor, 
   const material = kind === 'water' ? waterMaterial({packet:{id}},coverage,{daySky:water.sky}) : maskMaterial(new THREE.MeshLambertMaterial({
       color: 0xffffff, map: texture, vertexColors: true, side: THREE.DoubleSide,
       ...(kind === 'cover' ? {polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1} : {}),
-    }), coverage, {facades:!!facades,water:waterCover ? water : undefined,
+    }), coverage, {facades:!!facades,water:waterCover ? water : undefined,sky:id.level===16?water.sky?.uniforms:undefined,
       quayElevation:quay ? anchor.geodetic.ellipsoidHeightMeters : undefined,
       reveal:layer.kind==='buildings'||layer.kind==='trees'});
   const mesh = new THREE.Mesh(geometry, material);
@@ -579,7 +612,7 @@ export class ReliefHorizon {
       if (!packet?.id || !packet.anchor || typeof packet.revision !== 'string' || !Array.isArray(packet.layers) ||
         !packet.layers.length || packet.layers.length > 5 || packet.layers.some(layer => !layer)) continue;
       const key = tileKey(packet.id), old = this.scenery.get(key);
-      if (old?.revision === packet.revision) continue;
+      if (old?.revision === packet.revision || (old && packet.skyline)) continue;
       const bytes = packet.layers.reduce((sum, layer) => sum + (layer.positions?.byteLength ?? 0) +
         (layer.normals?.byteLength ?? 0) + (layer.indices?.byteLength ?? 0) + (layer.colors?.byteLength ?? 0) +
         (layer.uvs?.byteLength ?? 0) + (layer.map?.rgba?.byteLength ?? 0) + (layer.facades?.byteLength ?? 0) + (layer.quay?.byteLength ?? 0) +
@@ -618,7 +651,7 @@ export class ReliefHorizon {
         if (old) this.removeScenery(key);
         for (const victim of victims) this.removeScenery(victim);
         this.sceneryRoot.add(group);
-        this.scenery.set(key, {id:packet.id, revision:packet.revision, anchor:packet.anchor, group, layers, bytes,indexCost:indexBytes});
+        this.scenery.set(key, {id:packet.id, skyline:!!packet.skyline, revision:packet.revision, anchor:packet.anchor, group, layers, bytes,indexCost:indexBytes});
         this.sceneryBytes += bytes;
         this.buildingIndexBytes += indexBytes;
       };
@@ -889,7 +922,9 @@ export class ReliefHorizon {
       trees += layer.trees??0;
       if(layer.fogHidden)fogCulled+=layer.triangles;
     }
-    return {sectors: this.scenery.size, loadedKeys:[...this.scenery.keys()], layers, visible, triangles,fogCulled,
+    const loadedKeys=[],skylineKeys=[];
+    for(const [key,sector] of this.scenery)(sector.skyline?skylineKeys:loadedKeys).push(key);
+    return {sectors: this.scenery.size, loadedKeys, skylineKeys, layers, visible, triangles,fogCulled,
       coveredBuildingTriangles,buildingIndexBytes:this.buildingIndexBytes,trees,
       bytes: this.sceneryBytes, maxSectors: MAX_SCENERY_SECTORS, maxBytes: MAX_SCENERY_BYTES};
   }

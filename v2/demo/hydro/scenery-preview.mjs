@@ -1,3 +1,5 @@
+import { cachedStreetSurvey } from '../regional/streets/survey.mjs';
+import { surveyParts } from '../regional/streets/layout.mjs';
 import earcut from 'earcut';
 import { ecefToGeodetic, geodeticToEcef } from '../../src/geo/ecef.ts';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
@@ -21,6 +23,8 @@ import { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 import { buildingRoofFaces, lowerStoreyRoof } from '../buildings/roof-planes.mjs';
 import { semoyShopRoof } from '../regional/sites/semoy/shop-roof.mjs';
 import { semoyShopPart, semoyShopVolume } from '../regional/sites/semoy/shop-survey.mjs';
+import { highHall, hallPanels } from '../buildings/high-hall.mjs';
+import { sceneryVolumes } from '../buildings/scenery-envelopes.mjs';
 import { sceneryWindowGrid } from '../buildings/scenery-grid.mjs';
 import { planHouseFacades } from '../buildings/house-facades.mjs';
 import { canPlanBalconies } from '../../src/generation/buildings/balcony-frontage.ts';
@@ -275,7 +279,7 @@ function ribbon(a,b,width,metric) {
     [b[0]-side[0],b[1]-side[1]],[b[0]+side[0],b[1]+side[1]]];
 }
 
-function roadLayer(frame, tile, bridgeProfiles, cover, quays) {
+function roadLayer(frame, tile, bridgeProfiles, cover, quays, measuredOnly=false) {
   const walls=quays.length ? buildRetainingWallGeometry(frame,quays) : null;
   const wallVertices=walls ? walls.positions.length/3 : 0;
   const road = layerBuilder('road',false,LAYER_VERTICES.road*(frame.steps>16?2:1)+wallVertices);
@@ -335,6 +339,32 @@ function roadLayer(frame, tile, bridgeProfiles, cover, quays) {
       bridgeStrip(at(from),at(to),widthMeters,-thicknessMeters,-fromDepth,-toDepth,true);
     }
   }
+  // Share the resident outlines with the interactive mesh. A coarse
+  // sampling grid limits distant geometry without moving the kerb line.
+  const survey=cachedStreetSurvey(frame.id)?.query(frame.id)??[];
+  const measured=survey.map(({kind,rings})=>{
+    const local=rings.map(r=>r.map(p=>frame.toUV(...p)));
+    return {kind,rings:local,bounds:footprintBounds(local[0])};
+  });
+  const covered=([x,y])=>measured.some(({rings,bounds:[w,n,e,s]})=>{
+    if(x<w||x>e||y<n||y>s)return false;
+    let inside=false;
+    for(const ring of rings){
+      let a=ring.at(-1);
+      for(const b of ring){
+        if((a[1]>y)!==(b[1]>y)&&x<a[0]+(b[0]-a[0])*(y-a[1])/(b[1]-a[1]))inside=!inside;
+        a=b;
+      }
+    }
+    return inside;
+  });
+  const coarse={...frame,steps:Math.min(8,frame.steps)};
+  for(const {kind,rings} of measured){
+    if(!road.room(8))break;
+    surveyParts(rings,part=>drape(road,coarse,part,kind===2?[.325,.307,.274]:[.065,.074,.085],
+      GROUND_LIFT+(kind===2 ? .14 : .18)));
+  }
+  if(measuredOnly)return finish();
   const usable = tile.features.map(({ attributes, lines }) => ({ attributes, lines, style: resolveRoadSurfaceStyle(attributes) }))
     .filter(({style,attributes}) => style && ROAD_CATEGORIES.includes(attributes.category))
     .sort((a,b) => ROAD_CATEGORIES.indexOf(a.attributes.category)-ROAD_CATEGORIES.indexOf(b.attributes.category));
@@ -344,6 +374,7 @@ function roadLayer(frame, tile, bridgeProfiles, cover, quays) {
     const strip = ribbon(a,b,style.widthMeters,frame.metric);
     if (!strip) continue;
     const middle = interpolate(a,b,.5), [u,v] = frame.geographic(middle);
+    if (measured.length&&covered(middle)) continue;
     if (haramPavingAt(u,v) || makkahClockBaseAt(u,v)) continue;
     if (attributes.structure !== 'ford' && cover && [a,middle,b].every(uv => coverClass(cover,uv) === LAND_SURFACE_IDS.WATER)) continue;
     const lift = GROUND_LIFT + (style.material === 'asphalt' ? .18 : .13);
@@ -524,7 +555,7 @@ function streetFacade(a,b,winding,roads,frame,plazas) {
   });
 }
 
-function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null, plazas, houses) {
+function buildingLayer(frame, footprints, waterFootprints, district = false, streets = null, plazas, houses, skyline=false, towersOnly=false) {
   const withFacades=district||!!streets||!!plazas||footprints.some(footprint=>
     (footprint.heightMeters??(footprint.levels??0)*3.3+.5)>=HIGH_RISE_MIN_HEIGHT_METERS);
   const buildings = layerBuilder('buildings',withFacades), seen = new Set(), deferredRoofs=[];
@@ -534,7 +565,10 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
   const shopGrade=shopReference?.outer.map(p=>frame.sample(frame.toUV(...p))?.[1]);
   const shopDatum=shopGrade?.every(Number.isFinite)?Math.max(...shopGrade):undefined;
   let elevatedBuildings=0, roofReserve=0;
-  const ordered = [...footprints].sort((a,b) => (b.heightMeters??0) - (a.heightMeters??0) || a.id.localeCompare(b.id));
+  // Resolve overlapping shells against the entire tile, before dropping
+  // smaller neighbours from the distant preview.
+  const volumes=sceneryVolumes(footprints,frame);
+  const ordered = (towersOnly?volumes.filter(b=>(b.heightMeters??(b.levels??0)*3.3)>=15):[...volumes]).sort((a,b) => (b.heightMeters??0) - (a.heightMeters??0) || a.id.localeCompare(b.id));
   for (const footprint of ordered) {
     if (!buildings.room(32+roofReserve)) break;
     const rings = [footprint.outer,...footprint.holes].map(ring => ring.map(p=>frame.toUV(...p)));
@@ -569,16 +603,19 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
     const lowerHeight=stepped?style.storeyStep.height:style.height;
     const lowerTop=baseY+lowerHeight;
     const lowerLevels=stepped ? {...levels,rows:1} : levels;
-    const highRise=withFacades&&isHighRise(volume);
     const windowed=['residential','commercial','mixed','office'].includes(style.use)
       || style.use==='unknown'&&style.kind==='residential'&&style.floors>=2;
+    const highRise=withFacades&&(isHighRise(volume)||
+      footprint.parentFeatureId!==undefined&&style.floors>=4&&windowed);
     const streetWindows=!!streets&&windowed;
     const plazaWindows=lift===undefined&&plazas&&plazaFrontageBuilding(style) ? plazas : undefined;
     const baySpacing=2.7*(levels.rows>1 ? neighborhoodBaySpacing(style.neighborhood) : 1);
     // The shader shares one quad for masonry windows, modern bays and shop fronts.
-    const facadeType=district?1:lift===undefined&&style.groundFloorUse==='retail'?4:
+    const retail=lift===undefined&&style.groundFloorUse==='retail';
+    const facadeType=district?1:style.wallMaterial==='glass'?(retail?6:5):retail?4:
       (style.kind==='residential'&&(style.floors<=3||(style.constructionYear??2000)<1948))?2:3;
-    const winding=streetWindows||plazaWindows?Math.sign(rings[0].reduce((area,p,i)=>{
+    const hall=highHall(volume);
+    const winding=hall||streetWindows||plazaWindows?Math.sign(rings[0].reduce((area,p,i)=>{
       const next=rings[0][(i+1)%rings[0].length];
       return area+p[0]*next[1]-next[0]*p[1];
     },0)):0;
@@ -586,20 +623,28 @@ function buildingLayer(frame, footprints, waterFootprints, district = false, str
       outer:ground[0],holes:ground.slice(1),baseY:baseY+.03,stationEntrances:footprint.stationEntrances};
     const house=stepped?undefined:houses?.get(footprint.id);
     const publicFaces=new Set();
-    const planBalconies=canPlanBalconies(mass);
+    const planBalconies=!skyline&&canPlanBalconies(mass);
     // The foundations overlap the coarse terrain and the roof uses the same height authority as the detailed model.
     for (const [index, ring] of rings.entries()) for (let i = 0; i < ring.length; i++) {
       const j = (i + 1) % ring.length, a = ground[index][i], b = ground[index][j];
       const middle = lift===undefined?frame.sample(interpolate(ring[i],ring[j],.5)):null;
       const base = lift===undefined?Math.min(a[1],b[1],middle?.[1]??a[1])-.3:baseY;
       const bays=Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[2]-a[2])/baySpacing));
-      const streetFace=index===0&&(streetWindows||plazaWindows)&&
+      const streetFace=!(skyline&&highRise)&&index===0&&(streetWindows||plazaWindows)&&
         streetFacade(ring[i],ring[j],winding,streetWindows?streets:null,frame,plazaWindows);
       if(planBalconies&&streetFace)publicFaces.add(i);
       const windows=!house&&!style.windowlessShaft&&(district||index===0&&(highRise||streetFace));
       const bottom=(base-baseY)*lowerLevels.rows/lowerHeight;
       buildings.face([[a[0],base,a[2]],[b[0],base,b[2]],[b[0],lowerTop,b[2]],[a[0],lowerTop,a[2]]],
         [owner,owner,owner,owner],wallColor,false,windows?sceneryWindowGrid(bays,bottom,facadeType,lowerLevels,lowerHeight):undefined);
+      if(hall&&!index&&i!==footprint.entryEdge&&!footprint.partyWallEdges?.includes(i)&&
+          buildings.room(340+roofReserve+pointCount*9)){
+        const dx=b[0]-a[0],dz=b[2]-a[2],length=Math.hypot(dx,dz);
+        hallPanels(length,top-baseY,Math.max(a[1],b[1])-baseY,false,(vertices,tint)=>{
+          const points=vertices.map(([x,y,d])=>[a[0]+(x*dx+winding*d*dz)/length,baseY+y,a[2]+(x*dz-winding*d*dx)/length]);
+          buildings.face(winding<0?points.reverse():points,points.map(()=>owner),colorsOf(tint));
+        });
+      }
       const openings=house&&(index===0?house.walls:house.courtyards[index-1])[i];
       if(openings?.length)houseOpenings.push({a,b,baseY,top,owner,
         openings,winding:(index===0?1:-1)*Math.sign(ring.reduce((area,p,i)=>{
@@ -715,6 +760,41 @@ function treeLayer(frame, cover, landscape, mappedTrees, environment) {
     trees.add(uv,frame.sample(uv),streetTreeShape(id,species,depth));
   }
   return trees.finish();
+}
+
+// Build the initial skyline from the same stitched footprint owners, DEM and
+// vertical datum as the later sectors. No parcel lookup, terrain jobs or new
+// network reads. Full sectors replace these render-only layers atomically.
+export function buildSkyline({tiles,relief,source,profile,revision,position}){
+  const origin=projectMercator(position.longitudeRad,position.latitudeRad);
+  const [mx,mz]=metricFactors(origin.v);
+  const near=[];
+  for(const tile of tiles){
+    if(!tile.buildings?.length)continue;
+    const size=2**tile.z;
+    const dx=Math.abs((tile.x+.5)/size-origin.u);
+    const dz=Math.abs((tile.y+.5)/size-origin.v);
+    const distance=Math.hypot(Math.max(0,Math.min(dx,1-dx)-.5/size)*mx,Math.max(0,dz-.5/size)*mz);
+    if(distance<=480)near.push({tile,distance});
+  }
+  const sectors=[];
+  for(const {tile,distance} of near.sort((a,b)=>a.distance-b.distance).slice(0,9)){
+    const id=cellId(tile.z,tile.x,tile.y),frame=sectorFrame(id,relief,source);
+    if(!frame)continue;
+    const streets=frontageSegments(frame,tile);
+    const plazas=pedestrianAreaQuery(mappedPedestrianPlazas(tile.streetGround),frame.geographic([.5,.5])[0]);
+    const layer=buildingLayer(frame,tile.buildings,profile?.footprints,false,streets,plazas,undefined,true,distance>=240);
+    if(!layer)continue;
+    const layers=[layer];
+    // Carry measured sidewalks into the first frame where a street survey
+    // is resident. Avoid projecting estimated roads over unevaluated water.
+    if(distance<240&&cachedStreetSurvey(id)){
+      const road=roadLayer(frame,tile,[],null,[],true);
+      if(road)layers.push(road);
+    }
+    sectors.push({id,revision:'skyline/'+revision,skyline:true,anchor:frame.anchor,layers});
+  }
+  return sectors;
 }
 
 /** Bounded, render-only geometry reusing the vector mosaic and drawn DEM. */

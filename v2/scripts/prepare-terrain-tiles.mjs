@@ -48,7 +48,7 @@ try {
       const job={id,source:'synthetic',profile,subdivisions,allowPreview:false};
       const path=toolkit.preparedTilePath(job,revision);
       const packet=toolkit.buildTerrainCell(id,sampler,subdivisions);
-      const collider=new toolkit.TriangleIndex(packet.positions,packet.indices).snapshot();
+      const collider=toolkit.TriangleIndex.prepare(packet.positions,packet.indices);
       const encoded=gzipSync(await toolkit.encodePreparedTile(job,{packet,collider,texture:null,
         evidence:[],attributions:[],snapshotId:source.id}));
       const destination=resolve(out,path);

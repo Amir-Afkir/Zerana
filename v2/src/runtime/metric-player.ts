@@ -40,6 +40,64 @@ export class MetricPlayer {
   private current: PlayerGeoState;
   private previous: EcefPosition;
   private jumpHeld=false;
+  private assistTime=0;
+  private impact=0;
+  private duck=0;
+  private landing=0;
+  get crouch():number {return this.duck;}
+  get landingShock():number {return this.landing;}
+  setCrouch(wanted:boolean,dt:number):void{
+    if(!this.current.grounded)return;
+    const target=Math.max(0,Math.min(1,this.duck+(wanted?1:-1)*dt*4));
+    if(target<this.duck){
+      const foot=ecefToThreeLocal(this.current.ecefPosition,this.frame);
+      const {up}=this.basis(this.current.ecefPosition,this.current.headingRad);
+      const clearance=(this.duck-target)*.39;
+      const probe=this.physics.move(this.capsule(foot,up),scale(up,clearance));
+      if(probe.limited||dot(sub(probe.position,foot),up)<clearance-.001)return;
+    }
+    this.duck=target;
+  }
+  private passage:{points:EcefPosition[];tick:number}|undefined;
+  get mantling():boolean {return Boolean(this.passage);}
+  get vaulting():boolean { return this.mantling||this.assistTime>0; }
+  // Waypoints are supplied by the opening planner after both capsule sweeps.
+  beginPassage(route:readonly Vec3[]):boolean {
+    if(this.passage||!this.current.grounded||route.length!==3)return false;
+    const points=[this.current.ecefPosition,...route.map(p=>threeLocalToEcef(p,this.frame))];
+    if(points.slice(1).some((p,i)=>length(sub(ecefToThreeLocal(p,this.frame),ecefToThreeLocal(points[i]!,this.frame)))>1.75))return false;
+    this.passage={points,tick:0};
+    return true;
+  }
+  private advancePassage():void {
+    const path=this.passage!;
+    const tick=++path.tick,leg=Math.floor((tick-1)/15),t=(tick-leg*15)/15;
+    const end=tick===45;
+    this.duck=Math.min(1,tick/8,(45-tick)/6);
+    this.previous=this.current.ecefPosition;
+    const position=lerpEcef(path.points[leg]!,path.points[leg+1]!,t*t*(3-2*t));
+    this.current=Object.freeze({...this.current,ecefPosition:position,grounded:end,
+      velocityEcefMetersPerSecond:vector(0,0,0),boundaryBlocked:false,collisionLimited:false});
+    if(end){this.passage=undefined;this.landing=.37;}
+  }
+  get wallImpact():number { return this.impact; }
+  // An assisted jump still uses the normal capsule sweep on every tick.
+  // Reserve headroom and an actual landing before committing to the lift.
+  private lowBarrier(position:Vec3,up:Vec3,forward:Vec3):boolean {
+    const ray=(height:number)=>this.physics.raycast(add(position,scale(up,height)),forward,.88);
+    const barrier=ray(.54);
+    if(!barrier||Math.abs(dot(barrier.normal,up))>.32||ray(1.33))return false;
+    const raised=this.physics.move(this.capsule(position,up),scale(up,1.48));
+    if(raised.limited||dot(sub(raised.position,position),up)<1.46)return false;
+    const stride=barrier.distance+.83;
+    const across=this.physics.move(this.capsule(raised.position,up),scale(forward,stride));
+    if(across.limited||dot(sub(across.position,raised.position),forward)<stride-.02)return false;
+    const target=add(position,scale(forward,stride));
+    if(!this.physics.hasSupport(target,up,PLAYER.radiusMeters))return false;
+    const ground=this.physics.raycast(across.position,scale(up,-1),1.92);
+    return !!ground&&ground.distance>1.09&&dot(ground.normal,up)>.74;
+  }
+  private floorNormalEcef: Vec3 | undefined;
   frame: GeoAnchor;
   readonly physics: PhysicsWorld;
   constructor(origin: EcefPosition,frame: GeoAnchor,physics: PhysicsWorld,nearSurface=false){
@@ -61,15 +119,17 @@ export class MetricPlayer {
       }
     }
     if(!seated) throw new Error('SPAWN_COLLISION_UNRESOLVED');
+    this.floorNormalEcef=globalVector(floor.normal,frame);
     const position=threeLocalToEcef(seated.position,frame);
     this.current=Object.freeze({ecefPosition:position,velocityEcefMetersPerSecond:vector(0,0,0),
       headingRad:radians(0),pitchRad:radians(.35),grounded:true,boundaryBlocked:false,collisionLimited:false});
     this.previous=position;
   }
   get state(): PlayerGeoState {return this.current;}
+  get groundNormalEcef(): Vec3 | undefined {return this.floorNormalEcef;}
   freezeInterpolation(): void {this.previous=this.current.ecefPosition;this.jumpHeld=false;}
   private capsule(foot: Vec3,up: Vec3): Capsule {
-    return {foot,up,height:PLAYER.heightMeters,radius:PLAYER.radiusMeters};
+    return {foot,up,height:PLAYER.heightMeters-this.duck*.39,radius:PLAYER.radiusMeters};
   }
   private basis(position: EcefPosition,heading:number): {up:Vec3;forward:Vec3;right:Vec3}{
     const r=createGeoAnchor(ecefToGeodetic(position)).ecefToEnu;
@@ -84,10 +144,14 @@ export class MetricPlayer {
     const lift=this.physics.move(this.capsule(position,up),scale(up,PLAYER.stepMeters));
     if(lift.limited||dot(sub(lift.position,position),up)<PLAYER.stepMeters-1e-5)return null;
     const moved=this.physics.move(this.capsule(lift.position,up),advance);
-    if(moved.limited||dot(sub(moved.position,blocked.position),advance)<dot(advance,advance)*.1)return null;
-    const seated=this.physics.move(this.capsule(moved.position,up),scale(up,-PLAYER.stepMeters-.02));
+    if(moved.limited||dot(sub(moved.position,position),advance)<dot(advance,advance)*.95)return null;
+    const body=this.capsule(moved.position,up);
+    const seated=this.physics.stepSupport
+      ? this.physics.stepSupport(body,PLAYER.stepMeters+.02,walkable)
+      : this.physics.move(body,scale(up,-PLAYER.stepMeters-.02));
+    if(!seated)return null;
     const rise=dot(sub(seated.position,position),up);
-    return !seated.limited&&rise>.003&&rise<=PLAYER.stepMeters+1e-5&&
+    return !seated.limited&&rise>1e-6&&rise<=PLAYER.stepMeters+1e-5&&
       seated.normals.some(n=>dot(n,up)>=walkable)?seated:null;
   }
   look(deltaHeading:number,deltaPitch:number,firstPerson=false): void {
@@ -96,7 +160,9 @@ export class MetricPlayer {
       pitchRad:radians(Math.max(firstPerson ? -1.45 : -.15,Math.min(1.2,this.current.pitchRad+deltaPitch)))});
   }
   followVehicle(position:EcefPosition, heading:number, velocity:Vec3, boundaryBlocked:boolean, collisionLimited:boolean): void {
+    this.floorNormalEcef=undefined;
     this.previous=this.current.ecefPosition;
+    this.assistTime=this.impact=0;
     this.current=Object.freeze({...this.current,ecefPosition:position,headingRad:normalizeLongitude(radians(heading)),
       velocityEcefMetersPerSecond:velocity,grounded:true,boundaryBlocked,collisionLimited});
   }
@@ -104,13 +170,24 @@ export class MetricPlayer {
     if(!Number.isFinite(dt)||Math.abs(dt-1/60)>1e-12) throw new RangeError('Player requires a fixed 1/60 second step');
     if(!Number.isFinite(input.forward)||!Number.isFinite(input.right)||Math.abs(input.forward)>1||Math.abs(input.right)>1)
       throw new RangeError('Invalid movement input');
+    if(this.passage)return this.advancePassage();
     const state=this.current,position=ecefToThreeLocal(state.ecefPosition,this.frame),{up,forward,right}=this.basis(state.ecefPosition,state.headingRad);
     const speed=input.sprint?PLAYER.sprintMetersPerSecond:PLAYER.walkMetersPerSecond;
     const magnitude=Math.max(1,Math.hypot(input.forward,input.right));
     let horizontal=scale(add(scale(forward,input.forward),scale(right,input.right)),speed/magnitude);
     const jump=input.jump&&!this.jumpHeld&&state.grounded;this.jumpHeld=input.jump;
     let vertical=state.grounded?0:dot(localVector(state.velocityEcefMetersPerSecond,this.frame),up);
-    if(jump) vertical=PLAYER.jumpMetersPerSecond;
+    this.assistTime=Math.max(0,this.assistTime-dt);
+    this.impact=Math.max(0,this.impact-dt*3.1);
+    if(jump){
+      const vault=input.forward>.18&&Math.abs(input.right)<.15&&this.lowBarrier(position,up,forward);
+      vertical=vault?5.39:PLAYER.jumpMetersPerSecond;
+      this.assistTime=vault ? .77 : 0;
+    }
+    if(this.assistTime>0&&input.forward>0){
+      const speedLimit=this.assistTime>.37?1.05:3.85;
+      horizontal=scale(horizontal,Math.min(1,speedLimit/Math.max(.01,length(horizontal))));
+    }
     vertical=Math.max(-PLAYER.terminalMetersPerSecond,vertical-PLAYER.gravityMetersPerSecondSquared*dt);
     let delta=scale(add(horizontal,scale(up,vertical)),dt);
     const boundaryBlocked=!this.physics.hasSupport(add(position,delta),up,PLAYER.radiusMeters);
@@ -122,10 +199,12 @@ export class MetricPlayer {
     const step=state.grounded&&!jump&&length(horizontal)>0?this.stepOver(position,up,scale(horizontal,dt),result):null;
     if(step)result=step;
     else if(steep && length(horizontal)>0) result=this.physics.move(this.capsule(position,up),scale(up,vertical*dt));
-    let grounded=vertical<=0 && result.normals.some(n=>dot(n,up)>=Math.cos(PLAYER.maxSlopeRadians));
-    if(state.grounded&&!jump&&!grounded&&vertical<=0&&!result.limited){
+    const walkable=(n:Vec3)=>dot(n,up)>=Math.cos(PLAYER.maxSlopeRadians);
+    let support=vertical<=0 ? result.normals.find(walkable) : undefined;
+    if(state.grounded&&!jump&&!support&&vertical<=0&&!result.limited){
       const snapped=this.physics.move(this.capsule(result.position,up),scale(up,-PLAYER.groundSnapMeters));
-      if(!snapped.limited && snapped.normals.some(n=>dot(n,up)>=Math.cos(PLAYER.maxSlopeRadians))){result=snapped;grounded=true;}
+      const normal=snapped.normals.find(walkable);
+      if(!snapped.limited && normal){result=snapped;support=normal;}
     }
     // Sweep/sliding and snap may add displacement beyond the input endpoint
     // checked above. Never commit an unsupported result at a streaming edge.
@@ -135,10 +214,18 @@ export class MetricPlayer {
       this.current=Object.freeze({...state,velocityEcefMetersPerSecond:vector(0,0,0),boundaryBlocked:true,collisionLimited:true});
       return;
     }
+    this.landing=Math.max(0,this.landing-dt*3.4);
+    if(support&&!state.grounded)this.landing=Math.min(1,Math.max(0,(-vertical-4.8)/6));
+    if(support)this.assistTime=0;
+    if(support&&!step&&!boundaryBlocked&&length(horizontal)>1.1&&
+       result.normals.some(n=>Math.abs(dot(n,up))<.2&&dot(n,forward)<-.7)&&
+       dot(sub(result.position,position),forward)<.24*dt)
+      this.impact=Math.max(this.impact,Math.min(1,length(horizontal)/5));
     const velocity=globalVector(scale(sub(result.position,position),1/dt),this.frame);
+    this.floorNormalEcef=support?globalVector(support,this.frame):undefined;
     this.previous=state.ecefPosition;
     this.current=Object.freeze({...state,ecefPosition:threeLocalToEcef(result.position,this.frame),
-      velocityEcefMetersPerSecond:vector(...velocity),grounded,boundaryBlocked,collisionLimited:result.limited});
+      velocityEcefMetersPerSecond:vector(...velocity),grounded:Boolean(support),boundaryBlocked,collisionLimited:result.limited});
   }
   rebase(next:GeoAnchor): void {
     this.physics.rebase(next);this.frame=next;
@@ -152,14 +239,14 @@ export class MetricPlayer {
   }
   renderFirstPersonPose(alpha:number): CameraPose {
     const body=this.renderBodyPose(alpha),{foot,up,forward}=body,pitch=this.current.pitchRad;
-    const eye=add(foot,scale(up,PLAYER.heightMeters-.16));
+    const eye=add(foot,scale(up,PLAYER.heightMeters-.16-this.duck*.39-this.landing*.12));
     const target=add(add(scale(forward,Math.cos(pitch)),scale(up,-Math.sin(pitch))),eye);
     return {...body,eye,target,eyeEcef:threeLocalToEcef(eye,this.frame)};
   }
   renderPose(alpha:number, pitchOffset=0, shoulder=0): CameraPose {
     const body=this.renderBodyPose(alpha),{foot,up,forward}=body;
     const pitch=Math.max(-1.45,Math.min(1.2,this.current.pitchRad+pitchOffset));
-    const center=add(foot,scale(up,PLAYER.cameraTargetHeightMeters)),right=cross(forward,up);
+    const center=add(foot,scale(up,PLAYER.cameraTargetHeightMeters-this.duck*.32-this.landing*.08)),right=cross(forward,up);
     const offset=add(add(scale(forward,-PLAYER.cameraDistanceMeters*Math.cos(pitch)),
       scale(up,PLAYER.cameraDistanceMeters*Math.sin(pitch))),scale(right,shoulder));
     const radius=PLAYER.cameraRadiusMeters;

@@ -9,6 +9,7 @@ import { cellId, MercatorCellScheme } from '../dist/geo/mercator-cell-scheme.js'
 import { MERCATOR_MAX_LATITUDE_RAD } from '../dist/geo/mercator.js';
 import { threeLocalToEcef, ecefToThreeLocal } from '../dist/geo/three-frame.js';
 import { frameTransform, transformPoint } from '../dist/geo/floating-origin.js';
+import { rotate } from '../dist/geo/linear.js';
 import { latticeAddress, cellSampleAddress, validateTerrainGrid } from '../dist/generation/terrain/lattice.js';
 import { syntheticElevation } from '../dist/generation/terrain/synthetic-elevation.js';
 import { TerrainSampler } from '../dist/generation/terrain/terrain-sampler.js';
@@ -137,6 +138,26 @@ test('loading order and fresh caches do not change geometry or normals',()=>{
     const old=built.get(scheme.getStableKey(id)), next=buildTerrainCell(id,reverse,8);
     assert.deepEqual(next.positions,old.positions); assert.deepEqual(next.normals,old.normals);
     assert.deepEqual(next.sampleKeys,old.sampleKeys);
+  }
+});
+
+test('one sample per vertex and halo point preserves exact normals with a tiny cache',()=>{
+  const width=33,period=2**19;
+  for (const id of [cellId(19,264983,182397),cellId(19,0,0),cellId(19,period-1,period-1)]) {
+    let reads=0;
+    const source=syntheticElevation('waves');
+    const sampler=new TerrainSampler({...source,heightAt:p=>{reads++;return source.heightAt(p);}},1);
+    const cell=buildTerrainCell(id,sampler,32);
+    const polar=id.y===0||id.y===period-1;
+    assert.equal(reads,width**2+(polar?3:4)*width);
+    assert.equal(sampler.size,1);
+    const reference=new TerrainSampler(source);
+    for(let row=0;row<width;row++)for(let col=0;col<width;col++){
+      const ecef=reference.normal(24,id.x*32+col,id.y*32+row);
+      const [east,north,up]=rotate(cell.anchor.ecefToEnu,ecef);
+      const offset=(row*width+col)*3;
+      assert.deepEqual(cell.normals.subarray(offset,offset+3),new Float32Array([east,up,-north]));
+    }
   }
 });
 

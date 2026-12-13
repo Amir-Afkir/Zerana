@@ -4,7 +4,10 @@ import { storefrontCategories, storefrontLocales } from '../../src/generation/bu
 export const STOREFRONT_SLOT = 64;
 export const STOREFRONT_ASPECT = 5.3;
 const CELL_WIDTH = 192, CELL_HEIGHT = 36, COLUMNS = 8;
-const ROWS = Math.ceil(storefrontCategories.length * storefrontLocales.length / COLUMNS);
+const SIGN_ROWS = Math.ceil(storefrontCategories.length * storefrontLocales.length / COLUMNS);
+const ROWS = SIGN_ROWS + 1;
+export const NOTICE_SLOT = 127;
+const notes=['NO WATER','DON’T RUN','GONE NORTH','MISSING','SANS EAU','PAS UN BRUIT','PARTIS AU NORD','DISPARU'];
 const ATLAS_WIDTH=COLUMNS*CELL_WIDTH, ATLAS_HEIGHT=ROWS*CELL_HEIGHT;
 const LETTERING = {
   fr:['BOUTIQUE','RESTAURANT','CAFÉ','BOULANGERIE','ÉPICERIE','PRÊT-À-PORTER','LIBRAIRIE','FLEURISTE','COIFFURE'],
@@ -62,6 +65,11 @@ export function drawStorefrontMask(canvas) {
     ctx.font = activity===2||activity===3||activity===6 ? 'bold 24px Georgia, serif' : 'bold 23px system-ui, sans-serif';
     ctx.fillText(LETTERING[locale][activity],x+CELL_WIDTH/2,y+CELL_HEIGHT/2,170);
   }
+  ctx.direction='ltr';
+  for(const [i,note] of notes.entries()){
+    ctx.font=i%2?'italic bold 23px Georgia, serif':'bold 24px system-ui, sans-serif';
+    ctx.fillText(note,(i+.5)*CELL_WIDTH,(SIGN_ROWS+.5)*CELL_HEIGHT,170);
+  }
   const image = ctx.getImageData(0,0,canvas.width,canvas.height).data;
   const mask = new Uint8Array(canvas.width*canvas.height);
   for(let i=0;i<mask.length;i++)mask[i]=image[i*4+3];
@@ -81,6 +89,22 @@ export function storefrontTexture(mask) {
 
 export const storefrontSignFunctions = /* glsl */`
   uniform sampler2D zeranaStorefrontSigns;
+  vec3 survivorNotice(vec3 base,vec2 uv,float note,vec2 meters,vec2 pixel){
+    float angle=.08*(fract(note*1.723)-.5);
+    uv=mat2(1.,angle*4.,-angle*.25,1.)*(uv-.5)+.5;
+    vec2 sampleUv=vec2(1.-uv.x,1.-uv.y);
+    float mip=clamp(log2(max(1.,pixel.x*192.)),0.,2.);
+    vec2 atlas=(vec2(note,${SIGN_ROWS}.)+clamp(sampleUv,.01,.99))/vec2(${COLUMNS}.,${ROWS}.);
+    float letters=textureLod(zeranaStorefrontSigns,atlas,mip).r;
+    vec2 grain=textureLod(zeranaBuildingGrain,meters*vec2(1.7,2.1),mip).rg;
+    float edge=min(min(uv.y,1.-uv.y),3.*min(uv.x,1.-uv.x));
+    float paper=smoothstep(.018,.056,edge+.17*(grain.r-.48)-.07*step(.74,grain.g));
+    vec3 paint=mix(vec3(.39,.052,.022),vec3(.023,.043,.049),step(.5,mod(note,2.)));
+    float wear=.54+.42*grain.g;
+    if(mod(note,2.)<.5)return mix(base,paint,letters*wear*paper);
+    vec3 sheet=vec3(.84,.72,.48)*(.77+.21*grain.r);
+    return mix(base,mix(sheet,paint,letters),paper*wear);
+  }
   float zeranaStorefrontInk(float slot,vec2 uv,vec2 pixel,vec2 meters) {
     if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.))))return 0.;
     float index=slot-${STOREFRONT_SLOT}.;

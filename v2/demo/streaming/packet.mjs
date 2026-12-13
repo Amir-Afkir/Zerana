@@ -1,3 +1,4 @@
+import { streetPackKey, STREET_SURVEY_VERSION } from '../regional/streets/survey.mjs';
 import { HYDRO_VERSION } from '../../src/generation/hydro/conditioned-elevation.ts';
 import { validateHydroCohort } from '../hydro/cohort.mjs';
 import { waterPacketBytes } from '../../src/generation/water/surface.ts';
@@ -13,15 +14,19 @@ import { REAL_ENGINEERING_VERSION } from '../../src/generation/roads/real-engine
 import { streamCellKey, STREAM_LIMITS } from '../../src/streaming/selection.ts';
 import { buildingPacketBytes, validateBuildingPacket } from '../../src/generation/buildings/model.ts';
 import { streetDressingPacketBytes,validateStreetDressingPacket } from '../../src/generation/dressing/street-greenery.ts';
+import { inManhattan, MANHATTAN_STREET_REVISION } from '../../src/generation/dressing/manhattan.ts';
 import { colliderArrays } from '../../src/physics/geometry.ts';
 
 const MAX_LAND_SURFACE_ID=Math.max(...Object.values(LAND_SURFACE_IDS));
 
 export function packetCacheKey(job) {
   // Every change of formula/format/source/LOD creates a separate namespace.
-  const version=job.source==='mapbox'&&job.streetDetails?'stream-packet-v4-guide':'stream-packet-v3-bvh';
+  const version=job.source==='mapbox'&&job.streetDetails?'stream-packet-v5-street':'stream-packet-v3-bvh';
+  const scale=2**job.id.level;
+  const survey=job.source==='mapbox'&&job.hydro&&streetPackKey(job.id)?STREET_SURVEY_VERSION+'/':'';
+  const regional=job.source==='mapbox'&&inManhattan((job.id.x+.5)/scale,(job.id.y+.5)/scale) ? MANHATTAN_STREET_REVISION+'/' : '';
   return `${version}/WGS84-ECEF/terrain-v1/${job.source}/${job.profile}/` +
-    `${job.source === 'mapbox' ? 'unresolved-preview' : 'ellipsoidal'}/${job.hydro?`${HYDRO_VERSION}/${WATER_VERSION}/${LAND_COVER_VERSION}/${ROAD_STYLE_VERSION}/`:''}${job.engineering?'real-engineering-v1/':''}${streamCellKey(job.id)}/N${job.subdivisions}`;
+    `${job.source === 'mapbox' ? 'unresolved-preview' : 'ellipsoidal'}/${job.hydro?`${HYDRO_VERSION}/${WATER_VERSION}/${LAND_COVER_VERSION}/${ROAD_STYLE_VERSION}/`:''}${job.engineering?'real-engineering-v1/':''}${regional}${survey}${streamCellKey(job.id)}/N${job.subdivisions}`;
 }
 export function packetBytes(bundle) {
   const p = bundle.packet;
@@ -154,7 +159,6 @@ export function transferBuffers(bundle) {
     ...(bundle.landCover?.sportCourts ? [bundle.landCover.sportCourts.mask.buffer,bundle.landCover.sportCourts.layouts.buffer] : []),
     ...(bundle.roadSurface ? [bundle.roadSurface.positions.buffer,bundle.roadSurface.normals.buffer,bundle.roadSurface.colors.buffer,bundle.roadSurface.uvs.buffer,bundle.roadSurface.paintCoordinates.buffer,bundle.roadSurface.indices.buffer] : []),
     ...(bundle.roadSurface?.walkableIndices?[bundle.roadSurface.walkableIndices.buffer]:[]),
-    ...(bundle.roadSurface?.streetGuide?[bundle.roadSurface.streetGuide.buffer]:[]),
     ...(bundle.water ? [bundle.water.positions.buffer,bundle.water.normals.buffer,bundle.water.uvs.buffer,bundle.water.indices.buffer,
       bundle.water.shoreInfluence.buffer,bundle.water.flowAxis.buffer,...(bundle.water.flowCurrent?[bundle.water.flowCurrent.buffer]:[]),
       ...(bundle.water.opticalFlow?[bundle.water.opticalFlow.buffer]:[])] : []),

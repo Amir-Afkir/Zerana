@@ -35,6 +35,8 @@ export default class CameraController {
     });
 
     this.domElement.addEventListener('click', () => {
+      // Headless Chromium can still move the system cursor on macOS.
+      if (navigator.webdriver || window.__ZERANA_AUTOMATED_TEST__ === true) return;
       this.domElement.requestPointerLock();
     });
 

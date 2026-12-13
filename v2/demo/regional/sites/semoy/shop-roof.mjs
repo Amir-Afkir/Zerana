@@ -47,7 +47,8 @@ function dormerFaces(survey, dormer, at, front) {
   const panel=(x0,x1,y0,y1,offset=0)=>[
     at([x1,n+offset],y0),at([x1,n+offset],y1),at([x0,n+offset],y1),at([x0,n+offset],y0),
   ];
-  survey.surface.push([at(a,lip),at(b,lip),at(c,join),at(d,join)]);
+  const roof=[at(a,lip),at(b,lip),at(c,join),at(d,join)];
+  survey.surface.push(roof);
   survey.walls.push([at(a,foot),at(a,lip),at(d,join)], [at(b,foot),at(c,join),at(b,lip)]);
   survey.walls.push(panel(left,right,foot,glazedLow),panel(left,right,glazedHigh,lip),
     panel(left,left+rim,glazedLow,glazedHigh),panel(right-rim,right,glazedLow,glazedHigh));
@@ -55,13 +56,16 @@ function dormerFaces(survey, dormer, at, front) {
   for(const [x0,x1] of [[left+rim,mid-.035],[mid+.035,right-rim]])
     survey.clerestories.push(panel(x0,x1,glazedLow,glazedHigh,.012));
   survey.walls.push(panel(mid-.035,mid+.035,glazedLow,glazedHigh));
+  survey.dormers.push({roof,panes:survey.clerestories.slice(-2)});
 }
 
 function roofLight(survey,[x,n,width,depth],at,front){
   const pane=(w,d,offset)=>outlineFor({x,width:w,north:n-d/2,depth:d})
     .map(point=>at(point,value(front,point)+offset));
-  survey.walls.push(pane(width,depth,.028));
-  survey.clerestories.push(pane(width-.105,depth-.115,.035));
+  const curb=pane(width,depth,.028), glass=pane(width-.105,depth-.115,.035);
+  survey.walls.push(curb);
+  survey.clerestories.push(glass);
+  survey.roofLights.push({curb,glass});
 }
 
 export function semoyShopRoof(building,top,anchor,plan=semoyShopSurvey){
@@ -73,7 +77,7 @@ export function semoyShopRoof(building,top,anchor,plan=semoyShopSurvey){
   const at=(p,h)=>frame.at(p,top+h);
   const cuts=part.dormers.map(dormer=>[outlineFor(dormer)]);
   const footprint=polygonClipping.difference([outline],...cuts);
-  const survey={axis:[1,0,0],flat:false,surface:[],walls:[],clerestories:[],towerOpenings:[]};
+  const survey={axis:[1,0,0],flat:false,surface:[],walls:[],clerestories:[],towerOpenings:[],dormers:[],roofLights:[]};
   const boundary=area(outline)<0?outline:[...outline].reverse();
   for(const {plane,cuts,domain} of bands){
     for(const rings of polygonClipping.intersection(footprint,[domain])){

@@ -1,21 +1,27 @@
+import { warmUniforms } from './stream-renderer.mjs';
 import { loadStreetFoliage, loadStreetFurniture, disposeStreetModel, STREET_FURNITURE_MODELS } from './street-models.mjs';
-import { woodlandTreeGeometry } from './woodland-tree.mjs';
+import { sidewalkGeometry, sidewalkMaterial } from './sidewalk-scenes.mjs';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { districtParkedVehicles, parkedVehicles } from '../../src/physics/parking-vehicles.ts';
+import { addCurbVehicles, districtParkedVehicles, parkedVehicles } from '../../src/physics/parking-vehicles.ts';
 import { disposeParkedVehicleModels, loadParkedVehicleModels, vehicleBatch, vehicleGeometry, vehicleMaterial } from './vehicle-models.mjs';
-import { refitTraffic, trafficModelParts } from './traffic-fixtures.mjs';
+import { refitStreetFixtures, refitTraffic, trafficModelParts } from './traffic-fixtures.mjs';
 import { STREET_TRAFFIC_MODELS } from '../../src/generation/roads/traffic-layout.ts';
-import { districtStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
+import { districtStreetDressing, MANHATTAN_FIXTURES } from '../../src/generation/dressing/street-greenery.ts';
+import { distantManhattanFixture, loadManhattanStreetKit, manhattanFireEscapes, manhattanRanges } from './manhattan-street-models.mjs';
+import { inManhattan } from '../../src/generation/dressing/manhattan.ts';
 import { treeInstanceAppearance } from './woodland-canopy.mjs';
 import { clearHedgeEntrances } from './district-frontage.mjs';
+import { distantFurniture, furnitureRanges } from './street-furniture.mjs';
+import { circuitIndex } from '../game/power-grid.mjs';
+import { lampGlowGeometry, lampGlowMaterial } from './street-lamp-glow.mjs';
 import { buildGroundPlants, canRenderGroundPlants, groundPlantGeometry, groundPlantMaterial, prepareGroundPlantPlots } from './ground-plants.mjs';
 
 const up = new THREE.Vector3(0, 1, 0);
 const CANOPY_LOD_IN_METERS = 55;
 const CANOPY_LOD_OUT_METERS = 70;
-const VEHICLE_LOD_IN_METERS = 31;
-const VEHICLE_LOD_OUT_METERS = 39;
+const VEHICLE_LOD_IN_METERS = 27;
+const VEHICLE_LOD_OUT_METERS = 34;
 const CANOPY_LOD_UPDATE_MS = 125;
 const MAX_MESHES_PER_UPLOAD = 3;
 const PLANT_LOD = {
@@ -158,24 +164,6 @@ function coniferGeometry() {
   return paintedGeometry(parts);
 }
 
-function lampGeometry() {
-  const iron = new THREE.Color(0x303835), glass = new THREE.Color(0xe7dbb3);
-  const end = new THREE.Vector3(0, 3.74, 0.38);
-  const reach = new THREE.QuadraticBezierCurve3(
-    new THREE.Vector3(0, 3.10, 0), new THREE.Vector3(0, 3.74, 0), end,
-  );
-  return paintedGeometry([
-    [new THREE.CylinderGeometry(0.115, 0.162, 0.085, 8).translate(0, 0.035, 0), iron],
-    [new THREE.CylinderGeometry(0.07, 0.093, 0.42, 7).translate(0, 0.27, 0), iron],
-    [new THREE.CylinderGeometry(0.041, 0.065, 2.65, 7).translate(0, 1.81, 0), iron],
-    [new THREE.TubeGeometry(reach, 7, 0.045, 6, false), iron],
-    [new THREE.CylinderGeometry(0.048, 0.048, 0.17, 6).translate(0, 3.675, end.z), iron],
-    [new THREE.CylinderGeometry(0.165, 0.183, 0.12, 6).translate(0, 3.56, end.z), iron],
-    [new THREE.CylinderGeometry(0.148, 0.114, 0.125, 6).translate(0, 3.44, end.z), glass],
-    [new THREE.CylinderGeometry(0.115, 0.1, 0.035, 6).translate(0, 3.365, end.z), iron],
-  ]);
-}
-
 function furnitureGeometry(kind) {
   const iron = new THREE.Color(0x343d3b), wood = new THREE.Color(0x997457);
   const box = (x, y, z, a, b, c, color) => [new THREE.BoxGeometry(x, y, z).translate(a, b, c), color];
@@ -237,14 +225,6 @@ function furnitureGeometry(kind) {
       new THREE.Color([0x597447, 0x64804c, 0x4c693b][i]),
     ]),
   ]);
-  if (kind === 'bench') return paintedGeometry([
-    ...[-.34, .34].flatMap(z => [
-      box(.65, .12, .10, .02, .07, z, iron), box(.08, .76, .09, -.32, .45, z, iron),
-      box(.08, .52, .10, .28, .26, z, iron),
-    ]),
-    ...[-.24, 0, .24].map(x => box(.21, .075, 1, x, .55, 0, wood)),
-    ...[.76, .93].map(y => box(.085, .13, 1, -.35, y, 0, wood)),
-  ]);
   if (kind === 'bus_shelter') return paintedGeometry([
     ...[-.46, .46].flatMap(z => [
       box(.052, .95, .026, -.45, .47, z, iron), box(.055, .95, .026, .38, .47, z, iron),
@@ -253,15 +233,7 @@ function furnitureGeometry(kind) {
     box(.33, .035, .68, -.27, .28, 0, wood),
     box(.043, .26, .044, -.27, .14, -.28, iron), box(.043, .26, .044, -.27, .14, .28, iron),
   ]);
-  if (kind === 'bin') return paintedGeometry([
-    [new THREE.CylinderGeometry(.45, .36, .74, 10).translate(0, .45, 0), iron],
-    [new THREE.CylinderGeometry(.47, .47, .11, 10).translate(0, .86, 0), new THREE.Color(0x63746b)],
-    [new THREE.CylinderGeometry(.26, .32, .12, 10).translate(0, .06, 0), iron],
-  ]);
-  return paintedGeometry([
-    [new THREE.CylinderGeometry(.41, .5, .85, 9).translate(0, .43, 0), iron],
-    [new THREE.CylinderGeometry(.34, .41, .14, 9).translate(0, .92, 0), new THREE.Color(0x829286)],
-  ]);
+  throw new Error('STREET_FURNITURE_KIND');
 }
 
 function streetInstances(name, geometry, material, entries, kind, shadows) {
@@ -277,6 +249,8 @@ function streetInstances(name, geometry, material, entries, kind, shadows) {
       treeInstanceAppearance(transform.scale,tint,entry.radiusMeters,entry.heightMeters,entry.leafTint,
         entry.variant==='woodland'||entry.variant==='conifer');
       mesh.setColorAt(i,tint);
+    } else if (manhattanRanges[kind]) {
+      transform.scale.set(1,entry.verticalScale??1,1);
     } else if (kind !== 'lamp' && kind !== 'traffic') {
       transform.scale.set(entry.widthMeters, entry.heightMeters, entry.lengthMeters);
     }
@@ -341,7 +315,7 @@ export class StreetGreeneryView {
     this.models = new Map();
     this.furniture = null;
     this.disposed = false;
-    this.windTime = {value:0};
+    this.windTime = {value:0,focus:{value:0},season:{value:0}};
   }
 
   stage(cell, bundle, gardenPlants = [], building, plots) {
@@ -353,15 +327,30 @@ export class StreetGreeneryView {
     const model=this.vehicleModels?.get(body);
     if(model)return model.near;
     if(!this.geometries.has(body))this.geometries.set(body,vehicleGeometry(body));
+    return {geometry:this.geometries.get(body),material:this.vehiclePaint()};
+  }
+
+  vehiclePaint(){
     if(!this.materials.has('parked-vehicles'))this.materials.set('parked-vehicles',vehicleMaterial());
-    return {geometry:this.geometries.get(body),material:this.materials.get('parked-vehicles')};
+    return this.materials.get('parked-vehicles');
   }
 
   *prepare(cell, bundle, gardenPlants = [], building, plots) {
     const dressing = bundle.dressing ?? (bundle.buildings && districtStreetDressing(cell.packet, bundle.buildings,
       [bundle.roadSurface, bundle.water].filter(Boolean)));
-    const { trees=[], lamps=[], furnishings: streetFurniture=[], ferns=[], traffic:signs=[] } = dressing??{};
-    const qualified=clearHedgeEntrances(streetFurniture,building?.doors??[]);
+    const { trees=[], lamps:sourceLamps=[], furnishings: streetFurniture=[], ferns=[], traffic:signs=[] } = dressing??{};
+    const doors=building?.doors??[];
+    const lamps=sourceLamps.some(lamp=>lamp.variant) ?
+      [...sourceLamps.filter(lamp=>!lamp.variant),...refitStreetFixtures(sourceLamps.filter(lamp=>lamp.variant),bundle.streetIndex,doors)] :
+      sourceLamps;
+    const cityFixtures=streetFurniture.filter(item=>item.kind.startsWith('ny-')||item.kind.startsWith('street-'));
+    const {x,y,level}=cell.packet.id??{};
+    const n=2**level;
+    const escapes=Number.isFinite(n)&&inManhattan((x+.5)/n,(y+.5)/n) ?
+      manhattanFireEscapes(building?.renderedBuildings) : [];
+    const qualified=clearHedgeEntrances(cityFixtures.length ?
+      [...streetFurniture.filter(item=>!item.kind.startsWith('ny-')&&!item.kind.startsWith('street-')),...refitStreetFixtures(cityFixtures,bundle.streetIndex,doors)] :
+      streetFurniture,doors);
     const furnishings=gardenPlants.length ? [...qualified,...gardenPlants] : qualified;
     const traffic=refitTraffic(signs,bundle.streetIndex,building?.doors??[]);
     const parkingOptions={
@@ -370,9 +359,10 @@ export class StreetGreeneryView {
     };
     const vehicles=bundle.districtParking ? districtParkedVehicles(cell.packet,parkingOptions) :
       parkedVehicles(cell.packet,bundle.landCover,parkingOptions);
+    if(dressing?.curbBays?.length)addCurbVehicles(vehicles,dressing.curbBays,cell.packet,parkingOptions);
     const group = new THREE.Group();
     const meshes = [], resources = [], loadLevels = [];
-    const plants = [];
+    const plants = [], furnitureLods = [];
     group.visible = false;
     const geometryFor = (name, build) => {
       if (!this.geometries.has(name)) this.geometries.set(name, build());
@@ -392,15 +382,33 @@ export class StreetGreeneryView {
     const append = (name, build, entries, kind, shadows = true, distantBuild) => {
       if (!entries.length) return;
       const foliage = kind === 'tree' || kind === 'hedge' || kind === 'fern';
-      const asset = this.furniture?.get(kind);
-      const mesh = streetInstances(name, asset?.geometry??geometryFor(name, build),asset?.material??defaultMaterial(foliage),entries,kind,shadows);
+      const ny=manhattanRanges[kind];
+      if(ny)this.loadManhattanKit();
+      const asset = ny ? this.manhattanModels?.get(kind) : this.furniture?.get(kind);
+      const range = ny ?? furnitureRanges[kind];
+      // The lightweight mesh also fills in while the GLB is unavailable.
+      const distanceShape = range && geometryFor(name + '-distance', () => ny ? distantManhattanFixture(kind) : distantFurniture(kind));
+      const mesh = streetInstances(name, asset?.geometry??distanceShape??geometryFor(name, build),asset?.material??defaultMaterial(foliage),entries,kind,shadows);
       if(STREET_FURNITURE_MODELS.has(kind))mesh.userData.streetFurniture=kind;
+      if(ny)mesh.userData.manhattanFixture=kind;
       if (name.endsWith('scrub')) mesh.userData.streetModel = 'shrub';
       if (kind === 'hedge') {
         mesh.userData.streetModel = 'shrub';
         mesh.userData.hedge = true;
       }
       attach(mesh);
+      if (range && this.view.camera) {
+        const far = new THREE.InstancedMesh(distanceShape, defaultMaterial(false), mesh.count);
+        far.name = name + '-distance';
+        far.castShadow = mesh.castShadow && !ny;
+        far.receiveShadow = true;
+        far.visible = false;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        far.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        attach(far);
+        furnitureLods.push({ entries, levels: [far,mesh], range, bands: new Uint8Array(entries.length),
+          matrices: mesh.instanceMatrix.array.slice() });
+      }
       if (!distantBuild) return true;
       const distant = new THREE.InstancedMesh(geometryFor(name + '-distance', distantBuild), mesh.material, mesh.count);
       distant.name = name + '-distance';
@@ -450,7 +458,7 @@ export class StreetGreeneryView {
       }
       if(appendPlant('oak', trees.filter(tree => !tree.variant || tree.variant === 'woodland' || tree.variant === 'street' ||
         (!bundle.dressing && tree.variant==='orchard')),
-        band => band ? woodlandTreeGeometry(0) : treeGeometry('woodland', true), true))yield;
+        band => treeGeometry('woodland', !band), true))yield;
       if(appendPlant('pine', trees.filter(tree => tree.variant === 'conifer'), band => treeGeometry('conifer', !band), true))yield;
       if(appendPlant('fern', ferns, () => treeGeometry('scrub', true), false))yield;
       if (bundle.dressing) {
@@ -461,25 +469,40 @@ export class StreetGreeneryView {
           }
         }
       }
-      if(append('procedural-street-lamps', lampGeometry, lamps, 'lamp'))yield;
+      if(append('procedural-street-lamps', null, lamps.filter(lamp=>!lamp.variant), 'lamp'))yield;
+      if(append('manhattan-street-lamps', null, lamps.filter(lamp=>lamp.variant==='manhattan'), 'ny-lamp'))yield;
+      let lampGlow;
+      if (lamps.length && this.view.streetLampNight) {
+        const geometry = lampGlowGeometry(lamps,bundle.roadSurface,circuitIndex(cell.packet.id));
+        if (geometry) {
+          if (!this.materials.has('lamp-glow')) this.materials.set('lamp-glow',lampGlowMaterial(this.view.streetLampNight,this.view.daySky?.uniforms.districtWeather,this.view.daySky?.uniforms.districtGrid));
+          lampGlow = new THREE.Mesh(geometry,this.materials.get('lamp-glow'));
+          lampGlow.name = 'street-lamp-glow';
+          group.add(lampGlow);
+          meshes.push(lampGlow);
+          resources.push(geometry);
+          yield;
+        }
+      }
       for (const model of STREET_TRAFFIC_MODELS){
         if(append('procedural-traffic-'+model,()=>paintedGeometry(trafficModelParts(model)),
           traffic.filter(item=>item.model===model),'traffic'))yield;
       }
       if (vehicles.length) {
         this.loadVehicles();
-        for(const body of ['hatchback','estate']){
+        for(const body of new Set(vehicles.map(car=>car.body))){
           const batch=vehicles.filter(vehicle=>vehicle.body===body);
           if(!batch.length)continue;
           const model=this.vehicleModels?.get(body);
           const {geometry,material}=this.vehicleAppearance(body);
           const near=vehicleBatch(geometry,material,batch);
-          const distant=new THREE.InstancedMesh(model?.distant.geometry??geometryFor(body+'-distance',()=>vehicleGeometry(body,true)),
-            model?.distant.material??material,near.count);
+          const distant=new THREE.InstancedMesh(geometryFor(body+'-distance',()=>vehicleGeometry(body,true)),
+            this.vehiclePaint(),near.count);
           distant.name=near.name+'-distance';
           distant.instanceMatrix=near.instanceMatrix;
           distant.instanceColor=near.instanceColor;
-          distant.castShadow=distant.receiveShadow=true;
+          distant.castShadow=false;
+          distant.receiveShadow=true;
           distant.computeBoundingSphere();
           distant.visible=false;
           attach(near);
@@ -492,6 +515,28 @@ export class StreetGreeneryView {
         if(append('procedural-furniture-' + kind, () => furnitureGeometry(kind),
           furnishings.filter(item => item.kind === kind), kind, kind !== 'hedge'))yield;
       }
+      for (const kind of MANHATTAN_FIXTURES){
+        if(append('manhattan-'+kind,null,furnishings.filter(item=>item.kind===kind),kind,kind!=='ny-grate'))yield;
+      }
+      for (const kind of ['ny-fire-escape','ny-fire-stair']){
+        if(append('manhattan-'+kind,null,escapes.filter(item=>item.kind===kind),kind))yield;
+      }
+      const sidewalk=sidewalkGeometry(furnishings);
+      if(sidewalk){
+        if(!this.materials.has('pavement')){
+          const material=sidewalkMaterial(this.windTime);
+          this.view.haze?.apply(material);
+          this.materials.set('pavement',material);
+        }
+        const mesh=new THREE.Mesh(sidewalk,this.materials.get('pavement'));
+        mesh.name='sidewalk-scenes';
+        mesh.receiveShadow=mesh.castShadow=true;
+        group.add(mesh);
+        meshes.push(mesh);
+        resources.push(sidewalk);
+        loadLevels.push({near:mesh,pavement:true});
+        yield;
+      }
       if (!meshes.length) return null;
       cell.root.add(group);
       for (const resource of resources) {
@@ -500,16 +545,18 @@ export class StreetGreeneryView {
       }
       const attributes = new Set([
         ...meshes.flatMap(mesh => [mesh.instanceMatrix, mesh.instanceColor].filter(Boolean)),
+        ...(sidewalk?[sidewalk.index,...Object.values(sidewalk.attributes)]:[]),
+        ...Object.values(lampGlow?.geometry.attributes ?? {}),
       ]);
       const bytes = [...attributes].reduce((sum, attribute) => sum + attribute.array.byteLength, 0);
-      const plantBytes = plants.reduce((sum, { bands, matrices, colors }) =>
+      const instanceBytes = [...plants,...furnitureLods].reduce((sum, { bands, matrices, colors }) =>
         sum + bands.byteLength + matrices.byteLength + (colors?.byteLength ?? 0), 0);
       const groundGeometry=groundPlants?.geometry;
       const groundBytes=groundGeometry ? [groundGeometry.index,...Object.values(groundGeometry.attributes)]
         .reduce((sum,attribute)=>sum+attribute.array.byteLength,groundPlants.userData.selection.plots.byteLength) : 0;
       committed=true;
-      return { cell, group, meshes, resources, trees, lamps, furnishings, ferns, vehicles, traffic, loadLevels, plants, groundPlants,
-        lastLodUpdate: -Infinity, uploadCursor: 0, stats: { bytes: bytes + plantBytes + groundBytes }, disposed: false };
+      return { cell, group, meshes, resources, trees, lamps, lampGlow, furnishings, ferns, vehicles, traffic, loadLevels, plants, furnitureLods, groundPlants,
+        lastLodUpdate: -Infinity, uploadCursor: 0, stats: { bytes: bytes + instanceBytes + groundBytes }, disposed: false };
     } finally {
       if(!committed){
         group.removeFromParent();
@@ -536,6 +583,13 @@ export class StreetGreeneryView {
   requestModel(mesh) {
     const kind = mesh.userData.streetModel;
     if (!kind) return;
+    const entry=this.modelEntry(kind);
+    if(entry.model)this.applyModel(mesh,entry.model);
+    else entry.waiting?.add(mesh);
+    return entry.loading;
+  }
+
+  modelEntry(kind) {
     let entry = this.models.get(kind);
     if (!entry) {
       entry = { model: null, waiting: new Set() };
@@ -552,9 +606,18 @@ export class StreetGreeneryView {
       }, () => { /* The cell already has procedural geometry for this model. */ })
         .finally(() => { entry.waiting = null; });
     }
-    if (entry.model) this.applyModel(mesh, entry.model);
-    else entry.waiting?.add(mesh);
-    return entry.loading;
+    return entry;
+  }
+
+  primeFoliage(){
+    for(const kind of ['shrub','oak-canopy']){
+      const entry=this.modelEntry(kind);
+      entry.loading.then(()=>{
+        if(!entry.model||this.disposed||this.view.disposed)return;
+        const {geometry,material}=entry.model;
+        this.view.warmMesh(new THREE.Mesh(geometry,material));
+      }).catch(()=>{ /* The owning cell can still upload the textures. */ });
+    }
   }
 
   loadFurniture() {
@@ -566,6 +629,25 @@ export class StreetGreeneryView {
     return this.furnitureLoading;
   }
 
+  async prepareVehicles() {
+    const models=await this.loadVehicles();
+    if(!models||this.disposed||!this.view.renderer?.compileAsync)return;
+    const {view}=this, group=new THREE.Group();
+    try{
+      for(const {near} of models.values()){
+        view.haze?.apply(near.material);
+        const mesh=new THREE.InstancedMesh(near.geometry,near.material,1);
+        mesh.setColorAt(0,new THREE.Color());
+        group.add(mesh);
+      }
+      await view.renderer.compileAsync(group,view.camera,view.scene);
+      if(this.disposed||view.disposed)return;
+      for(const mesh of group.children)warmUniforms(view.renderer,mesh.material);
+      view.warmMeshes(group.children);
+    }catch{ /* Loading the real cell retries its own uploads. */ }
+    finally{for(const mesh of group.children)mesh.dispose();}
+  }
+
   loadVehicles() {
     this.vehicleLoading??=loadParkedVehicleModels().then(assets=>{
       if(!this.disposed)return (this.vehicleModels=assets);
@@ -574,25 +656,50 @@ export class StreetGreeneryView {
     return this.vehicleLoading;
   }
 
+  loadManhattanKit() {
+    this.manhattanLoading??=loadManhattanStreetKit().then(models=>{
+      if(!this.disposed)return (this.manhattanModels=models);
+      const released=new Set();
+      for(const model of models.values())disposeStreetModel(model,released);
+    },()=>null);
+    return this.manhattanLoading;
+  }
+
   async compile(handle, waitForAssets = false) {
     if (!handle || handle.disposed) return;
     const models = handle.meshes.map(mesh => [mesh, this.requestModel(mesh)]);
     const vegetation = new Set(handle.plants.flatMap(plant => plant.levels));
     const furniture = handle.meshes.filter(mesh=>mesh.userData.streetFurniture);
+    const cityFixtures=handle.meshes.filter(mesh=>mesh.userData.manhattanFixture);
     const [furnitureAssets,vehicleAssets]=await Promise.all([
       furniture.length ? this.loadFurniture() : null,
       handle.vehicles.length ? this.loadVehicles() : null,
     ]);
     if(handle.disposed)return;
+    const cityAssets=this.manhattanModels;
+    for (const mesh of cityFixtures) {
+      const model=cityAssets?.get(mesh.userData.manhattanFixture);
+      if(model && mesh.geometry!==model.geometry)this.applyModel(mesh,model);
+    }
+    if(cityFixtures.length && !cityAssets) this.loadManhattanKit().then(models=>{
+      if(handle.disposed||this.disposed||!models)return;
+      for(const mesh of cityFixtures){
+        const model=models.get(mesh.userData.manhattanFixture);
+        if(this.view.detailReveal) this.view.detailReveal.apply(model.material);
+        this.applyModel(mesh,model);
+      }
+      if(cityFixtures.some(mesh=>mesh.castShadow&&mesh.visible)&&handle.group.visible)
+        this.view.renderer.shadowMap.needsUpdate=true;
+    });
     for(const mesh of furniture){
       const model=furnitureAssets?.get(mesh.userData.streetFurniture);
       if(model&&mesh.geometry!==model.geometry)this.applyModel(mesh,model);
     }
-    if(vehicleAssets)for(const {near,distant,body} of handle.loadLevels){
+    if(vehicleAssets)for(const {near,body} of handle.loadLevels){
       const model=vehicleAssets.get(body);
       if(!model)continue;
       this.applyModel(near,model.near);
-      this.applyModel(distant,model.distant);
+
     }
     await Promise.all(models.filter(([mesh]) => waitForAssets || vegetation.has(mesh)).map(([, loading]) => loading));
     if (handle.disposed) return;
@@ -622,7 +729,8 @@ export class StreetGreeneryView {
   }
 
   updateLod(handle, force = false) {
-    if (!handle || handle.disposed || (!handle.plants.length && !handle.loadLevels.length)) return;
+    if (handle?.lampGlow) handle.lampGlow.visible = this.view.streetLampNight.value > .15;
+    if (!handle || handle.disposed || (!handle.plants.length && !handle.loadLevels.length && !handle.furnitureLods?.length)) return;
     const now = performance.now();
     if (!force && now - handle.lastLodUpdate < CANOPY_LOD_UPDATE_MS) return;
     handle.lastLodUpdate = now;
@@ -633,10 +741,13 @@ export class StreetGreeneryView {
     for (const plant of handle.plants) if (updatePlantLod(plant, camera, force,touchesShadow)) {
       this.view.renderer.shadowMap.needsUpdate = true;
     }
-    for (const { near, distant, body } of handle.loadLevels) {
-      const { center, radius } = near.boundingSphere;
+    for (const fixtures of handle.furnitureLods ?? []) if (updatePlantLod(fixtures, camera, force,touchesShadow)) {
+      this.view.renderer.shadowMap.needsUpdate = true;
+    }
+    for (const { near, distant, body, pavement } of handle.loadLevels) {
+      const { center, radius } = pavement ? near.geometry.boundingSphere : near.boundingSphere;
       const distance = camera.distanceTo(center) - radius;
-      const threshold = body
+      const threshold = pavement ? (near.visible ? 48 : 41) : body
         ? (near.visible ? VEHICLE_LOD_OUT_METERS : VEHICLE_LOD_IN_METERS)
         : (near.visible ? CANOPY_LOD_OUT_METERS : CANOPY_LOD_IN_METERS);
       const visible = distance < threshold;
@@ -656,6 +767,7 @@ export class StreetGreeneryView {
     }
     const released=new Set();
     for(const model of this.furniture?.values()??[])disposeStreetModel(model,released);
+    for(const model of this.manhattanModels?.values()??[])disposeStreetModel(model,released);
     this.furniture=null;
     disposeParkedVehicleModels(this.vehicleModels);
     this.vehicleModels=null;

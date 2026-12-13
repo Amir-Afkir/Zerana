@@ -1,3 +1,4 @@
+import { playableVolumes } from '../buildings/scenery-envelopes.mjs';
 import { WaterSource } from '../water/source.mjs';
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
 import { syntheticEnvironmentTile } from '../environment/synthetic.mjs';
@@ -36,7 +37,7 @@ self.onmessage=async({data})=>{
         if(surface.walkableIndices.length){
           if(surface.walkableIndices.length>COLLISION.maxWalkableTrianglesPerCell*3)
             throw new Error('ROAD_STREET_COLLISION_BUDGET');
-          streetCollider=new TriangleIndex(surface.positions,surface.walkableIndices).snapshot();
+          streetCollider=TriangleIndex.prepare(surface.positions,surface.walkableIndices);
         }
       }catch(e){surfaceError=/^ROAD_[A-Z_]+$/.test(e.message)?e.message:'ROAD_SURFACE_FAILURE';}
       let environment=null,environmentError=null;
@@ -58,7 +59,7 @@ self.onmessage=async({data})=>{
       }catch(e){waterError=/^WATER_[A-Z_]+$/.test(e.message)?e.message:'WATER_SOURCE_UNAVAILABLE';}
       let buildings=null;
       if(job.visuals)try{
-        const footprints=job.profile==='district'?syntheticBuildingFootprints(terrain.id):result.tiles.flatMap(t=>t.buildings||[]);
+        const footprints=job.profile==='district'?syntheticBuildingFootprints(terrain.id):result.tiles.flatMap(playableVolumes);
         const owner=job.source==='mapbox' ? result.tiles.find(tile=>{
           const factor=2**(terrain.id.level-tile.z);
           return Math.floor(terrain.id.x/factor)===tile.x&&Math.floor(terrain.id.y/factor)===tile.y;
@@ -76,7 +77,6 @@ self.onmessage=async({data})=>{
       self.postMessage({kind:'result',ticket,surface,streetCollider,surfaceError,environment,environmentError,water,waterError,waterCacheBytes,waterAttributions,buildings,attribution:result.attribution,attempts,
         summary:{decodedSnapshots:result.decodedSnapshots||0,cacheBytes:result.cacheBytes,cacheHits:result.cacheHits,generationMs:performance.now()-started}},
         [...(surface?[surface.positions.buffer,surface.normals.buffer,surface.colors.buffer,surface.uvs.buffer,surface.paintCoordinates.buffer,surface.indices.buffer,surface.walkableIndices.buffer]:[]),
-          ...(surface?.streetGuide?[surface.streetGuide.buffer]:[]),
           ...(streetCollider?colliderArrays(streetCollider).map(a=>a.buffer):[]),
           ...(environment?[environment.positions.buffer,environment.colors.buffer]:[]),...(water?[water.positions.buffer,water.normals.buffer,
             water.uvs.buffer,water.indices.buffer,water.shoreInfluence.buffer,water.flowAxis.buffer,

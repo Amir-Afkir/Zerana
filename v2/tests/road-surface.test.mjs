@@ -52,6 +52,19 @@ test('straight corridor has the correct horizontal metric width, not Mercator wi
  const width=uvArea(p)*m[1]/2**17;
  assert.ok(Math.abs(width-5.5)<.002,`${width}`);assert.ok(p.triangleCount>0);validateRoadSurface(p,t);
 });
+test('a dense street can abandon detail generation before it exceeds the admission budget',()=>{
+ const t=terrain(),g=graph([[[100,1024],[4000,1024]]]);
+ const detailed=buildRoadSurface(g,t,undefined,{streetDetails:true,denseSidewalks:true});
+ assert.ok(detailed.walkableIndices.length>0);
+ const budget=roadSurfaceBytes(detailed)+detailed.walkableIndices.length*20;
+ assert.throws(()=>buildRoadSurface(g,t,undefined,{streetDetails:true,denseSidewalks:true,
+  roadAndColliderBudgetBytes:budget-2048}),/ROAD_SURFACE_BYTES_BUDGET/);
+ const accepted=buildRoadSurface(g,t,undefined,{streetDetails:true,denseSidewalks:true,
+  roadAndColliderBudgetBytes:budget+1});
+ assert.deepEqual(accepted,detailed);
+ const painted=buildRoadSurface(g,t,undefined,{streetDetails:true,paintOnly:true});
+ assert.ok(painted.triangleCount>0&&painted.walkableIndices.length===0);
+});
 test('ribbon whose centerline is exactly at the cell border covers BOTH cells',()=>{
  const g=graph([[[2048,-100],[2048,4200]]]);
  const a=buildRoadSurface(g,terrain()),b=buildRoadSurface(g,terrain(65537));

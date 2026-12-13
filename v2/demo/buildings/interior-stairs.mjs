@@ -78,7 +78,7 @@ function doorClearance(building, entrance, garage=false) {
 }
 
 export function extraDoorClearances(building) {
-  const doors=[building.secondaryEntrance,building.publicExit].filter(Boolean).map(entrance=>doorClearance(building,entrance));
+  const doors=[building.secondaryEntrance,building.publicExit,...(building.publicEntrances??[])].filter(Boolean).map(entrance=>doorClearance(building,entrance));
   if(building.garageAccess&&!building.garageAccess.decorative)doors.push(doorClearance(building,building.garageAccess,true));
   return doors.filter(Boolean);
 }
@@ -88,7 +88,7 @@ export function blocksStairClearance({origin,axes:[ux,uz,vx,vz],reserved},points
     (x-origin[0])*vx+(z-origin[2])*vz]),reserved);
 }
 
-function locate(building, at, width, footprint, template, kind) {
+function locate(building, at, width, footprint, template, kind, keep=[]) {
   const door = at(width/2,0,0), along = at(width/2+1,0,0), inward = at(width/2,0,-1);
   const u = [along[0]-door[0],along[2]-door[2]], v = [inward[0]-door[0],inward[2]-door[2]];
   const entries = [rectangle(-width/2-.34,-.1,width/2+.34,1.5).map(([x,z])=>at(x+width/2,0,-z))];
@@ -102,6 +102,7 @@ function locate(building, at, width, footprint, template, kind) {
     const local = ([x,,z]) => [(x-door[0])*ux+(z-door[2])*uz,(x-door[0])*vx+(z-door[2])*vz];
     const rings = footprint.map(ring=>ring.map(local));
     const entryZones = entries.map(points=>points.map(local));
+    const exclusions=keep.map(points=>points.map(local));
     const xs=rings[0].map(p=>p[0]), zs=rings[0].map(p=>p[1]);
     const [a,b,c,d]=template.bounds;
     const x0=Math.min(...xs)-a+MARGIN, x1=Math.max(...xs)-c-MARGIN;
@@ -115,6 +116,7 @@ function locate(building, at, width, footprint, template, kind) {
       const score=Math.hypot(x+WIDTH/2,z-LANDING/2);
       if (score>=closest) continue;
       const reserved=[x+a,z+b,x+c,z+d];
+      if(exclusions.some(points=>overlaps(points,reserved)))continue;
       if (entryZones.some(points=>parts.some(([a,b,c,d])=>overlaps(points,[x+a,z+b,x+c,z+d])))) continue;
       const clearance=MARGIN-.0001;
       const test=[reserved[0]-clearance,reserved[1]-clearance,reserved[2]+clearance,reserved[3]+clearance];
@@ -131,16 +133,16 @@ function locate(building, at, width, footprint, template, kind) {
 }
 
 /** Use a shared U-shaped opening for stacked flights, with separate departure and arrival lanes. */
-export function chooseStairs(building, at, width, elevations, footprint=[building.outer,...building.holes]) {
+export function chooseStairs(building, at, width, elevations, footprint=[building.outer,...building.holes], keep=[]) {
   if (elevations.length<2) return null;
   const rise=elevations[1]-elevations[0];
   if (elevations.length>2) {
     const maxRise=Math.max(...elevations.slice(1).map((height,i)=>height-elevations[i]));
-    const stacked=locate(building,at,width,footprint,layout('u',maxRise),'u');
+    const stacked=locate(building,at,width,footprint,layout('u',maxRise),'u',keep);
     if (stacked) return {...stacked,elevations};
   }
   for (const kind of ['straight','l','u']) {
-    const stairs=locate(building,at,width,footprint,layout(kind,rise),kind);
+    const stairs=locate(building,at,width,footprint,layout(kind,rise),kind,keep);
     if (stairs) return {...stairs,elevations:elevations.slice(0,2)};
   }
   return null;
@@ -155,7 +157,8 @@ const top = (target,a,b,c,d) => target.push(...facingUp(a,b,c),...facingUp(a,c,d
 const mix = ([x,z],[a,b],t) => [x+(a-x)*t,z+(b-z)*t];
 
 export function buildStairs(stairs) {
-  const steps=[], rails=[], ramps=[], barriers=[];
+  const steps=[], treads=[], rails=[], ramps=[], barriers=[];
+  const routes=[];
   const {point, flights, opening, ends, elevations, turn}=stairs;
   function guard(a,b,low,high) {
     const height=1.02, first=point(a,low), last=point(b,high);
@@ -186,8 +189,17 @@ export function buildStairs(stairs) {
   }
   for (let level=1;level<elevations.length;level++) {
     const low=elevations[level-1], high=elevations[level], rise=(high-low)/flights.length;
+    const route=[];
     for (const [i,[a,b,c,d]] of flights.entries()) {
       const base=low+i*rise, end=base+rise;
+      const start=mix(a,b,.5), finish=mix(d,c,.5);
+      const run=Math.hypot(finish[0]-start[0],finish[1]-start[1]);
+      const extend=(p,q,meters)=>mix(p,q,-meters/run);
+      if(i===0) route.push(point(extend(start,finish,.48),base));
+      else route.push(point(extend(start,finish,WIDTH*.5),base));
+      route.push(point(start,base),point(finish,end));
+      if(i===flights.length-1) route.push(point(extend(finish,start,.48),end));
+      else route.push(point(extend(finish,start,WIDTH*.5),end));
       top(ramps,point(a,base),point(b,base),point(c,end),point(d,end));
       guard(a,d,base,end);
       guard(b,c,base,end);
@@ -196,7 +208,9 @@ export function buildStairs(stairs) {
         const from=step/count, to=(step+1)/count;
         const left=mix(a,d,from), right=mix(b,c,from), y=base+rise*to;
         const nextLeft=mix(a,d,to), nextRight=mix(b,c,to);
+        const first=steps.length;
         top(steps,point(left,y),point(right,y),point(nextRight,y),point(nextLeft,y));
+        treads.push(...steps.slice(first));
         quad(steps,point(left,base+rise*from),point(right,base+rise*from),point(right,y),point(left,y));
         const bottom=base+rise*from-.10;
         quad(steps,point(left,bottom),point(left,y),point(nextLeft,y),point(nextLeft,y-.10));
@@ -204,6 +218,7 @@ export function buildStairs(stairs) {
         quad(steps,point(left,bottom),point(nextLeft,y-.10),point(nextRight,y-.10),point(right,bottom));
       }
     }
+    routes.push(route);
     if (turn) {
       const [a,b,c,d]=turn, y=low+rise;
       top(steps,...turn.map(p=>point(p,y)));
@@ -217,5 +232,5 @@ export function buildStairs(stairs) {
       guard(a,opening[(i+1)%opening.length],high,high);
     }
   }
-  return {steps,rails,ramps,barriers};
+  return {steps,treads,rails,ramps,barriers,routes};
 }

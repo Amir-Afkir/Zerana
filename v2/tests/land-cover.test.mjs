@@ -209,6 +209,25 @@ test('land use alone leaves the ground material undetermined',()=>{
   ])]),id),null);
 });
 
+test('dense urban ground fills unknown space and preserves mapped natural and paved areas',()=>{
+  const street=feature('landuse','parking',[ring(3072,0,1024,4096)],2);
+  street.attributes=normalizeMapboxEnvironment('landuse',{class:'parking',surface:'asphalt'});
+  const environment=cell([
+    layer('landuse',[
+      feature('landuse','park',[ring(0,0,1024,4096)]),
+      feature('landuse','grass',[ring(1024,0,1024,4096)],1),
+      street,
+    ]),
+    layer('water',[feature('water','',[ring(2048,0,1024,1024)])]),
+  ]);
+  const texture=buildLandCover(environment,id,[],[],[],undefined,undefined,[],[],true);
+  assert.equal(material(texture,8,32),S.UNKNOWN);
+  assert.equal(material(texture,24,32),S.GRASS);
+  assert.equal(material(texture,38,32),S.CONCRETE);
+  assert.equal(material(texture,38,56),S.WATER);
+  assert.equal(material(texture,56,32),S.ASPHALT);
+});
+
 test('landscape subtypes survive rasterization and explicit surfaces keep priority',()=>{
   for(const [cls,type,expected] of [
     ['agriculture','vineyard',S.VINEYARD],['agriculture','orchard',S.ORCHARD],['agriculture','farmland',S.CROPS],

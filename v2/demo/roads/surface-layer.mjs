@@ -189,20 +189,21 @@ export class RoadSurfaceLayer {
     return didWork;
   }
   report() {
-    const cells=[...this.records].map(([key,r])=>({key,triangles:r.packet.triangleCount,walkableTriangles:(r.streetIndex??r.bundle.streetIndex)?.triangleCount||0,bytes:r.bytes,
+    const cells=[...this.records].map(([key,r])=>({key,widthAuthority:r.packet.widthAuthority,triangles:r.packet.triangleCount,walkableTriangles:(r.streetIndex??r.bundle.streetIndex)?.triangleCount||0,bytes:r.bytes,
       bridgeKeys:r.packet.bridges?.keys??[],bridgeTriangles:r.packet.bridges?.triangleCount??0,
       buildingShellTriangles:r.packet.buildingShellTriangles??0,
       geometryId:r.handle.geometry.uuid,bundled:r.bundled===true,terrainSourceId:r.bundle.packet.sourceId,visible:r.cell.root.visible&&r.handle.mesh.visible}));
     const collidersAdded=cells.filter(c=>c.walkableTriangles>0).length;
+    const surveyed=cells.filter(c=>c.visible&&c.widthAuthority==='survey-with-fallback').length;
     window.__ZERANA_ROAD_SURFACE_DEBUG__={enabled:this.enabled,cells,completed:this.completed,reused:this.reused,
       evicted:this.evicted,residentBytes:this.bytes,residentLimit:this.residentLimit,
       pendingBytes:this.pending?.bytes||0,stage:this.pending?.stage||null,inFlight:!!this.flight,error:this.error,
       failedCells:this.failures.size,suspended:this.suspended,sourceCacheBytes:this.sourceCacheBytes,sourceCacheHits:this.sourceCacheHits,
       httpCharged:this.session.charged,httpLimit:this.session.httpLimit,maxStageMs:this.stageMax,
-      widthAuthority:'estimated-horizontal-meters',
+      widthAuthority:surveyed?'survey-with-fallback':'estimated-horizontal-meters',surveyed,
       surfaceAuthority:this.stream.config?.engineering?'engineered-physical-ground':collidersAdded?'walkable-street-details':'visual-on-terrain',
       collidersAdded};
     const bridges=new Set(cells.filter(c=>c.visible).flatMap(c=>c.bridgeKeys.filter(key=>!key.startsWith('ramp-v1/')))).size;
-    this.status.textContent=this.enabled?`${cells.filter(c=>c.visible).length} cellules routières visibles${bridges?` · ${bridges} pont${bridges===1?'':'s'} 3D` : ''} · largeurs estimées · ${this.session.charged}/${this.session.httpLimit} requêtes sources routes/eau. ${this.error||''}`:'Surfaces automatiques désactivées. Le diagnostic manuel reste disponible.';
+    this.status.textContent=this.enabled?`${cells.filter(c=>c.visible).length} cellules routières visibles${bridges?` · ${bridges} pont${bridges===1?'':'s'} 3D` : ''} · ${surveyed?surveyed+' cellules avec relevés de voirie':'largeurs estimées'} · ${this.session.charged}/${this.session.httpLimit} requêtes sources routes/eau. ${this.error||''}`:'Surfaces automatiques désactivées. Le diagnostic manuel reste disponible.';
   }
 }

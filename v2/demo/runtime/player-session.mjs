@@ -1,3 +1,4 @@
+import { lockedCanvas } from './pointer-lock.mjs';
 import * as THREE from 'three';
 import './player.css';
 import { MetricPlayer, PLAYER } from '../../src/runtime/metric-player.ts';
@@ -7,6 +8,7 @@ import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
 import { frameTransform, shouldRebase } from '../../src/geo/floating-origin.ts';
+import { rotate } from '../../src/geo/linear.ts';
 import { defaultBindings, movementActions } from './controls.mjs';
 import { CityCharacter } from '../game/city-character.mjs';
 
@@ -30,6 +32,7 @@ export class PlayerSession {
     this.root = new THREE.Group();
     this.root.visible = false;
     this.root.matrixAutoUpdate = false;
+    this.sampleFoot=this.sampleFoot.bind(this);
     this.geometry = new THREE.CapsuleGeometry(PLAYER.radiusMeters, PLAYER.heightMeters - 2 * PLAYER.radiusMeters, 6, 16);
     this.material = new THREE.MeshStandardMaterial({ color: 0xffc768, roughness: .7 });
     this.mesh = new THREE.Mesh(this.geometry, this.material);
@@ -67,17 +70,32 @@ export class PlayerSession {
     this.listen(this.view.renderer.domElement, 'webglcontextlost', () => this.pause());
     const canvas = this.view.renderer.domElement;
     canvas.tabIndex = 0;
+    this.mouseSensitivity = 1;
+    this.listen(document, 'mousemove', event => {
+      if (this.active && lockedCanvas() === canvas) {
+        this.lookBy(event.movementX, event.movementY, this.mouseSensitivity / this.view.camera.zoom);
+      }
+    });
+    this.listen(canvas, 'mousedown', event => {
+      if (event.button === 2 && this.active && lockedCanvas() === canvas && !this.driving?.active) {
+        this.focusView = true;
+      }
+    });
+    this.listen(document, 'mouseup', event => {
+      if (event.button === 2) this.focusView = false;
+    });
+    this.listen(canvas, 'contextmenu', event => {
+      if (lockedCanvas() === canvas) event.preventDefault();
+    });
     this.listen(canvas, 'pointerdown', event => {
       if(!this.active&&this.autoResume&&!this.runtimeError&&event.button===0)this.start();
-      if (!this.active || event.button !== 0) return;
+      if (!this.active || event.button !== 0 || lockedCanvas() === canvas) return;
       this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
       canvas.setPointerCapture(event.pointerId); event.preventDefault();
     });
     this.listen(canvas, 'pointermove', event => {
-      if (!this.active || !this.drag || this.drag.id !== event.pointerId) return;
-      const yaw = (event.clientX - this.drag.x) * .003, pitch = (event.clientY - this.drag.y) * .003;
-      if (this.driving?.active) this.driving.look(yaw, pitch);
-      else this.player.look(yaw, pitch, this.firstPerson);
+      if (!this.active || this.drag?.id !== event.pointerId || lockedCanvas() === canvas) return;
+      this.lookBy(event.clientX - this.drag.x, event.clientY - this.drag.y, event.pointerType === 'mouse' ? this.mouseSensitivity : 1);
       this.drag.x = event.clientX; this.drag.y = event.clientY;
     });
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) this.listen(canvas, type, () => { this.drag = null; });
@@ -120,6 +138,19 @@ export class PlayerSession {
     this.view.onFrame = dt => this.update(dt);
   }
   listen(target, type, fn) { target.addEventListener(type, fn, { signal: this.events.signal }); }
+  lookBy(dx, dy, sensitivity) {
+    const yaw = dx * .003 * sensitivity, pitch = dy * .003 * sensitivity;
+    if (this.driving?.active) this.driving.look(yaw, pitch);
+    else this.player.look(yaw, pitch, this.firstPerson);
+  }
+  updateFocus(dt) {
+    const camera = this.view.camera;
+    const target = this.focusView ? 1.38 : 1;
+    if (camera.zoom === target) return;
+    const zoom = THREE.MathUtils.damp(camera.zoom, target, 19, dt);
+    camera.zoom = Math.abs(zoom - target) < .001 ? target : zoom;
+    camera.updateProjectionMatrix();
+  }
   setBindings(bindings) {
     this.bindings = bindings;
     this.movementKeys = new Set(movementActions.flatMap(action => bindings[action]));
@@ -133,7 +164,7 @@ export class PlayerSession {
     this.$('player-toggle').textContent = this.active ? 'Pause' : 'Marcher';
   }
   discardGround() {
-    this.pause();this.driving?.reset();this.physics?.dispose();this.physics=null;this.player=null;this.requestedOrigin=undefined;this.root.visible=false;this.buttons();this.report();
+    this.stealth=false;this.pause();this.driving?.reset();this.physics?.dispose();this.physics=null;this.player=null;this.requestedOrigin=undefined;this.root.visible=false;this.buttons();this.report();
   }
   install(packets, frame, origin, allowPreview, prepared, { firstPerson=false,lockWalkCamera=false,spawnLook,walkable,origins=[origin] }={}) {
     this.discardGround();
@@ -181,6 +212,8 @@ export class PlayerSession {
   start({focus=true}={}) {
     if (!this.player || this.loading || this.disposed) return;
     this.keys.clear(); this.clock.reset(); this.player.freezeInterpolation();
+    this.gameCharacter?.resetWalkingInput();
+    this.characterFoot=undefined;
     this.active = true; this.root.visible = !this.firstPerson && !this.driving?.active;
     this.prepareWalkView();
     if(focus)this.view.renderer.domElement.focus({ preventScroll: true });
@@ -195,6 +228,11 @@ export class PlayerSession {
     this.resetStick();
     this.touchJump = false;
     if (this.disposed) return;
+    this.focusView = false;
+    if (this.gameCharacter && this.view.camera.zoom !== 1) {
+      this.view.camera.zoom = 1;
+      this.view.camera.updateProjectionMatrix();
+    }
     if (this.active && this.player && !this.runtimeError) this.draw(1);
     this.active = false; this.keys.clear(); this.touchBrake = false; this.drag = null; this.clock.reset();
     this.player?.freezeInterpolation();
@@ -230,6 +268,9 @@ export class PlayerSession {
   }
   rebase(next) {
     this.player?.rebase(next); this.rebases++;
+    // Foot anchors are in renderer-local metres. Discard them on the rare
+    // origin change so the next pose can acquire the same support again.
+    this.gameCharacter?.resetFootContacts();
     if (this.active) this.draw(this.alpha ?? 1);
     else if (this.player && this.root.visible) this.drawBody(this.player.renderPose(1));
     this.report();
@@ -241,10 +282,29 @@ export class PlayerSession {
       const input = { forward: Math.max(-1, Math.min(1, this.touchMove.forward + Number(has('forward')) - Number(has('back')))),
         right: Math.max(-1, Math.min(1, this.touchMove.right + Number(has('right')) - Number(has('left')))),
         sprint: has('sprint') || Math.hypot(this.touchMove.forward, this.touchMove.right) > .92, jump: has('jump') || this.touchJump || this.touchBrake };
+      if(this.stealth&&input.sprint)this.stealth=false;
+      if(this.gameCharacter&&!this.driving?.active&&!input.sprint){
+        const magnitude=Math.hypot(input.forward,input.right);
+        // Match normal travel to the recorded stride. At 2.4 m/s the
+        // walk had to play almost like a jog while the body stayed upright.
+        const directionPace=Math.hypot(input.forward*(input.forward>=0 ? .34 : .28), input.right*.28);
+        const scale=magnitude?directionPace/(magnitude*Math.max(1,magnitude)):1;
+        input.forward*=scale;
+        input.right*=scale;
+      }
       const origin=this.onFirstMove && (input.forward || input.right) ? this.player.state.ecefPosition : null;
+      const droppedBefore=this.clock.droppedSeconds;
       this.alpha = this.clock.advance(dt, step => {
         if (this.driving?.active) this.driving.step(step, input);
-        else this.player.step(step, input);
+        else {
+          if(this.stealth||this.player.crouch)this.player.setCrouch(this.stealth,step);
+          if(this.player.crouch>.05){input.jump=false;input.sprint=false;}
+          const walking=this.gameCamera==='third'&&!this.gameInterior
+            ? this.gameCharacter?.walkingInput(input,step,this.player.state.grounded)
+            : input;
+          const move=walking??input, pace=(this.travelScale??1)*(1-this.player.crouch*.51);
+          this.player.step(step,pace===1?move:{...move,forward:move.forward*pace,right:move.right*pace});
+        }
         this.touchJump = false;
       });
       if(origin){
@@ -257,17 +317,19 @@ export class PlayerSession {
       if (shouldRebase(local, Number(this.$('player-threshold').value))) {
         this.rebaseWorld(createGeoAnchor(ecefToGeodetic(this.player.state.ecefPosition)));
       }
-      this.draw(this.alpha,dt); this.report();
+      this.draw(this.alpha,dt-(this.clock.droppedSeconds-droppedBefore)); this.report();
     } catch (error) {
       this.runtimeError = error.message; this.pause();
       this.$('player-status').textContent = `Marche arrêtée : ${error.message}`;
     }
   }
   drawBody(pose) {
-    const t = frameTransform(createGeoAnchor(ecefToGeodetic(pose.footEcef)), this.player.frame);
+    const bodyFrame = createGeoAnchor(ecefToGeodetic(pose.footEcef));
+    const t = frameTransform(bodyFrame, this.player.frame);
     const r = t.rotation, p = t.translationMeters;
     this.root.matrix.set(r[0], r[1], r[2], p[0], r[3], r[4], r[5], p[1], r[6], r[7], r[8], p[2], 0, 0, 0, 1);
     this.root.matrixWorldNeedsUpdate = true;
+    return bodyFrame;
   }
   enableGameCharacter(camera,interior) {
     if(!this.gameCharacter){
@@ -278,24 +340,87 @@ export class PlayerSession {
     this.gameCamera=camera;
     this.gameInterior=interior;
   }
+  sampleFoot(position,point,normal) {
+    const [x,y,z]=this.characterUp;
+    const lift=.38, reach=.80;
+    const hit=this.physics.raycastFootSupport([position.x+x*lift,position.y+y*lift,position.z+z*lift],
+      this.characterUp,reach);
+    if(!hit)return false;
+    const height=lift-hit.distance;
+    point.set(position.x+x*height,position.y+y*height,position.z+z*height);
+    normal.fromArray(hit.normal);
+    return true;
+  }
+  animateCharacter(pose,bodyFrame,dt) {
+    const state=this.player.state, heading=state.headingRad;
+    const previous=this.characterFoot;
+    const samePlayer=this.characterPlayer===this.player;
+    // A rebase can redraw this pose before the timed draw of the same frame.
+    // Keep the last timed ECEF sample across such redraws and origin shifts.
+    if(dt<=0&&previous&&samePlayer)return;
+    const foot=pose.footEcef;
+    let velocity=state.velocityEcefMetersPerSecond;
+    if(previous&&samePlayer&&dt>0){
+      velocity=[(foot.xMeters-previous.xMeters)/dt,(foot.yMeters-previous.yMeters)/dt,
+        (foot.zMeters-previous.zMeters)/dt];
+    }
+    if(!samePlayer)this.gameCharacter.resetFacing(heading);
+    this.characterPlayer=this.player;
+    this.characterFoot=foot;
+    const [east,north]=rotate(bodyFrame.ecefToEnu,velocity);
+    const vertical=state.grounded?0:rotate(bodyFrame.ecefToEnu,state.velocityEcefMetersPerSecond)[2];
+    const support=this.player.groundNormalEcef;
+    const groundNormal=support?rotate(bodyFrame.ecefToEnu,support):undefined;
+    const sine=Math.sin(heading), cosine=Math.cos(heading);
+    this.characterUp=pose.up;
+    this.gameCharacter.animate(Math.max(0,dt),{forward:north*cosine+east*sine,right:east*cosine-north*sine,
+      followLook:lockedCanvas()===this.view.renderer.domElement,
+      crouch:this.player.crouch,landing:this.player.landingShock,exertion:this.exertion,impact:this.player.wallImpact,vault:this.player.vaulting,vertical,grounded:state.grounded,heading,groundNormal,sampleFoot:this.sampleFoot,
+      slopeClearance:groundNormal?PLAYER.radiusMeters*(1-groundNormal[2]):0});
+    this.braceDelay=Math.max(0,(this.braceDelay??0)-dt);
+    if(this.player.wallImpact>.21&&!this.braceDelay){
+      this.braceDelay=1.13;
+      const frame=this.player.frame, direction=[sine,0,-cosine];
+      const origin=pose.foot.map((value,i)=>value+1.29*pose.up[i]);
+      const wall=this.physics.raycast(origin,direction,.62);
+      if(wall&&Math.abs(wall.normal[1])<.2){
+        this.gameCharacter.braceWall((point,normal)=>{
+          if(this.player.frame!==frame)return false;
+          normal.fromArray(wall.normal);
+          point.fromArray(direction);
+          if(normal.dot(point)>0)normal.negate();
+          point.multiplyScalar(wall.distance).add(new THREE.Vector3(...origin)).addScaledVector(normal,.025);
+          return true;
+        });
+      }
+    }
+  }
   draw(alpha,dt=0) {
+    if (this.gameCharacter) {
+      if (this.driving?.active) this.focusView = false;
+      this.updateFocus(dt);
+    }
     const drivingPose = this.driving?.draw(alpha);
     if (drivingPose) {
-      if(this.gameCharacter)this.root.visible=false;
+      this.characterFoot=undefined;
+      this.characterPlayer=undefined;
+      if(this.gameCharacter&&!this.driving.drawTransfer(dt))this.root.visible=false;
       this.lastPose = drivingPose;
       return;
     }
     const thirdPerson=this.gameCharacter&&this.gameCamera==='third'&&!this.gameInterior;
     const pose=thirdPerson ? this.player.renderPose(alpha,.20,.72) :
       this.firstPerson ? this.player.renderFirstPersonPose(alpha) : this.player.renderPose(alpha);
+    const bodyFrame=this.drawBody(pose);
     if(this.gameCharacter){
-      const state=this.player.state;
       const gap=Math.hypot(...pose.eye.map((value,i)=>value-pose.target[i]));
       this.root.visible=Boolean(thirdPerson&&gap>.75);
-      this.gameCharacter.root.rotation.y=Math.PI-state.headingRad;
-      if(this.root.visible)this.gameCharacter.animate(Math.min(.06,dt),Math.hypot(...state.velocityEcefMetersPerSecond),state.grounded);
+      if(this.root.visible&&!this.driving?.drawTransfer(dt))this.animateCharacter(pose,bodyFrame,dt);
+      else{
+        this.characterFoot=undefined;
+        this.characterPlayer=undefined;
+      }
     }
-    this.drawBody(pose);
     const { camera, controls } = this.view;
     camera.up.fromArray(pose.up);
     camera.position.fromArray(pose.eye);
@@ -318,7 +443,9 @@ export class PlayerSession {
       mainThreadBvhBuildCount:this.physics.mainThreadBvhBuildCount,preparedBvhAdoptions:this.physics.preparedBvhAdoptions,
       colliderCount: this.physics.colliderCount, activeColliderCount: this.physics.activeColliderCount, bvhBuildCount: this.physics.bvhBuildCount, triangleCount: this.physics.triangleCount,
       altitudeAuthority: this.physics.altitudeAuthority, footNdc: ndc,
-      cameraEcef: threeLocalToEcef(this.view.camera.position.toArray(), this.player.frame), geometryId: this.geometry.uuid };
+      cameraEcef: threeLocalToEcef(this.view.camera.position.toArray(), this.player.frame), geometryId: this.geometry.uuid,
+      ...(this.gameCharacter?{character:{loaded:Boolean(this.gameCharacter.model),
+        visible:this.root.visible,motion:this.gameCharacter.motion}}:{}) };
     const now = performance.now();
     if (now - (this.lastReportTime || 0) < 200 || document.getElementById('diagnostics')?.open === false) return;
     this.lastReportTime = now;
@@ -331,7 +458,7 @@ export class PlayerSession {
   dispose() {
     if (this.disposed) return;
     this.pause(); this.disposed = true; this.events.abort(); this.view.onFrame = null;
-    this.driving?.reset(); this.physics?.dispose(); this.gameCharacter?.dispose(); this.root.removeFromParent(); this.geometry.dispose(); this.material.dispose();
+    this.driving?.dispose(); this.physics?.dispose(); this.gameCharacter?.dispose(); this.root.removeFromParent(); this.geometry.dispose(); this.material.dispose();
     this.panel.remove(); window.__ZERANA_PLAYER_DEBUG__ = { disposed: true };
   }
 }

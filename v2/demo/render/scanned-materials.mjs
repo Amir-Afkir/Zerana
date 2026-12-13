@@ -25,7 +25,7 @@ export function createScannedMaterials(anisotropy) {
     for(const {reject} of requests.values())reject(new Error('STREET_ATLAS_WORKER'));
     requests.clear();
   };
-  async function decode(url,columns) {
+  async function decode(url,columns,grassLayer) {
     if(typeof Worker==='function'&&typeof OffscreenCanvas==='function')try {
       if(!worker){
         worker=new Worker(new URL('./scan-atlas.worker.mjs',import.meta.url),{type:'module'});
@@ -43,7 +43,7 @@ export function createScannedMaterials(anisotropy) {
       const rows=await new Promise((resolve,reject)=>{
         const id=++serial;
         requests.set(id,{resolve,reject});
-        try{worker.postMessage({id,url:url.href,columns});}
+        try{worker.postMessage({id,url:url.href,columns,grassLayer});}
         catch(error){requests.delete(id);reject(error);}
       });
       workerDecodes++;
@@ -53,11 +53,11 @@ export function createScannedMaterials(anisotropy) {
     image.decoding='async';
     image.src=url.href;
     await image.decode();
-    return disposed?null:extractScanRows(image,columns,document.createElement('canvas'));
+    return disposed?null:extractScanRows(image,columns,document.createElement('canvas'),grassLayer);
   }
   function load() {
     if (loading || disposed) return loading;
-    loading=decode(SCAN_URL,LAYERS).then(rows=>{
+    loading=decode(SCAN_URL,LAYERS,SCAN.grass).then(rows=>{
       if(disposed||!rows)return;
       for(const [row,target] of [uniforms.streetColor,uniforms.streetNormalRough].entries()){
         const data=new Uint8Array(layerBytes*total);
@@ -127,15 +127,21 @@ export const scanNormal = /* glsl */`
   }
 `;
 
-function sampleSurface({ground=false}={}) {
+function sampleSurface({ground=false,grass=false}={}) {
   return /* glsl */`
   vec2 scanDx=${ground?'dFdx(projected)/scanPeriod':'dFdx(scanUv)'}, scanDy=${ground?'dFdy(projected)/scanPeriod':'dFdy(scanUv)'};
   vec3 scanSurface=vec3(.5,.5,.9);
   float scanWeight=streetScansReady * (scanLayer==${SCAN.concrete}. ? .52 : 1.) * float(scanLayer>=0.) * (1.0-smoothstep(40.,115.,length(vViewPosition)));
   ${ground?'scanWeight*=mix(coverInfluence,1.,coverBlend.z)*(bareBank ? .65*coverMoisture : 1.);':''}
+  ${grass?'float turfFibre=0.;':''}
   if(scanWeight>0.){
     vec3 coord=vec3(scanUv,scanLayer);
-    vec3 albedo=textureGrad(streetColor,coord,scanDx,scanDy).rgb;
+    vec4 colour=textureGrad(streetColor,coord,scanDx,scanDy);
+    vec3 albedo=colour.rgb;
+    ${grass?`if(scanLayer==${SCAN.grass}.){
+      turfFibre=(colour.a-.435)*scanWeight*(1.-smoothstep(3.,13.,distanceMeters));
+      albedo*=vec3(.82,1.15,1.04)*(1.+.87*turfFibre);
+    }`:''}
     scanSurface=textureGrad(streetNormalRough,coord,scanDx,scanDy).rgb;
     ${ground?/* glsl */`
       float adjacentWeight=coverBlend.y*coverBlend.z;
@@ -154,4 +160,5 @@ function sampleSurface({ground=false}={}) {
 `;
 }
 export const sampleScan = sampleSurface();
-export const sampleGroundScan = sampleSurface({ground:true});
+export const sampleGroundScan = sampleSurface({ground:true,grass:true});
+export const sampleDistrictScan = sampleSurface({grass:true});

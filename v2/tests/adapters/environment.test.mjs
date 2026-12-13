@@ -6,7 +6,7 @@ import {decodeVectorSnapshot,environmentPaths} from '../../demo/environment/vect
 import {RoadSource} from '../../demo/roads/road-source.mjs';
 import {buildRoadGraph} from '../../src/generation/roads/kernel.ts';
 import {LAND_COVER_TEXEL,LAND_SURFACE_IDS as S} from '../../src/generation/environment/land-cover.ts';
-import {COVER_EDGE_BIT,COVER_ID_MASK,groundCoverTexture,stitchGroundCover} from '../../demo/render/ground-cover.mjs';
+import {COVER_EDGE_BIT,COVER_ID_MASK,groundCover,groundCoverTexture,stitchGroundCover,stitchGroundSide} from '../../demo/render/ground-cover.mjs';
 const id={z:16,x:32768,y:32768},meta={providerId:'fixture',version:'1',digest:'0'.repeat(64)};
 const cell={scheme:'web-mercator',level:19,x:262147,y:262147};
 const ring=[[100,100],[3900,100],[3900,3900],[100,3900]],hole=[[1000,1000],[1000,2000],[2000,2000],[2000,1000]];
@@ -229,4 +229,74 @@ test('a water texel shares the underlying sand and moisture with the dry cell be
  assert.equal(sample(east,1,2),wetSand|COVER_EDGE_BIT);
  assert.equal(east.source.materialIds[0],S.WATER);
  for(const {texture} of [west,east])texture.dispose();
+});
+
+test('one neighbour entering or leaving only affects its halo and dependent edge flags',()=>{
+ const size=6, stride=size+2, mask=LAND_COVER_TEXEL.sampleMask;
+ const source=seed=>{
+  const rgba=new Uint8Array(size*size*4), materialIds=new Uint8Array(size*size);
+  for(let i=0;i<materialIds.length;i++){
+   const x=i%size,y=Math.floor(i/size);
+   materialIds[i]=x===1&&y>2?S.GRAVEL:S.GRASS;
+   rgba.set([seed,x,y,seed===0?255:S.GRASS|(2<<LAND_COVER_TEXEL.moistureShift)],i*4);
+  }
+  return {size,rgba,materialIds};
+ };
+ const home=source(0), tile=groundCoverTexture(home), before=tile.texture.image.data.slice();
+ const neighbours=new Map(), directions=[[-1,0],[1,1],[0,1],[1,0],[-1,-1],[0,-1],[-1,1],[1,-1]];
+ // Reference each texel against the raw source and a full 3x3 neighbourhood.
+ const pixel=(x,y)=>{
+  const dx=x===0?-1:x===stride-1?1:0, dy=y===0?-1:y===stride-1?1:0;
+  const other=neighbours.get(dx+dy*3);
+  const index=n=>other?(n-1+size)%size:Math.min(size-1,Math.max(0,n-1));
+  const i=index(x)+size*index(y), src=other??home;
+  const rgba=Array.from(src.rgba.subarray(i*4,i*4+4));
+  if(rgba[3]===255)rgba[3]=src.materialIds[i];
+  return rgba;
+ };
+ const check=()=>{
+  const data=tile.texture.image.data;
+  for(let y=0;y<stride;y++)for(let x=0;x<stride;x++){
+   const expected=pixel(x,y);
+   for(let v=Math.max(y-1,0);v<=Math.min(y+1,stride-1);v++)
+    for(let u=Math.max(x-1,0);u<=Math.min(x+1,stride-1);u++)
+     if(pixel(u,v)[3] !== (expected[3]&mask))expected[3]|=COVER_EDGE_BIT;
+   const at=(y*stride+x)*4;
+   assert.deepEqual(Array.from(data.subarray(at,at+4)),expected,`at ${x},${y}`);
+  }
+ };
+ check();
+ for(const pass of [1,2,0])for(const [dx,dy] of directions){
+  const key=dx+dy*3, other=pass?source(pass*10+key):undefined;
+  neighbours.set(key,other);
+  const version=tile.texture.version;
+  stitchGroundSide(tile,dx,dy,other);
+  assert.equal(tile.texture.version,version+1);
+  check();
+  stitchGroundSide(tile,dx,dy,other);
+  assert.equal(tile.texture.version,version+1,'unchanged neighbour avoids a GPU upload');
+ }
+ assert.deepEqual(tile.texture.image.data,before);
+ tile.texture.dispose();
+});
+
+test('a streamed cell updates both sides of the world seam and restores the surviving edge on eviction',()=>{
+ const view=Object.assign(Object.create(TerrainView.prototype),{cellIndex:new Map(),cellViews:[],resources:new Set()});
+ const insert=(x,id)=>{
+  const key={...cell,x}, tile=groundCoverTexture({size:4,rgba:new Uint8Array(64).fill(255),materialIds:new Uint8Array(16).fill(id)});
+  const entry={root:new THREE.Group(),groundMaterial:{[groundCover]:tile},resources:new Set([tile.texture])};
+  view.cellViews.push(entry);
+  view.cellIndex.set(`web-mercator/${key.level}/${x}/${key.y}`,entry);
+  view.resources.add(tile.texture);
+  view.stitchGround(key);
+  return tile.texture.image.data;
+ };
+ const west=insert(2**cell.level-1,S.GRASS), initial=west.slice();
+ const east=insert(0,S.GRAVEL);
+ assert.equal(west[4*(2*6+5)+3],S.GRAVEL|COVER_EDGE_BIT);
+ assert.equal(east[4*(2*6)+3],S.GRASS|COVER_EDGE_BIT);
+ view.removeCell({...cell,x:0});
+ assert.deepEqual(west,initial);
+ view.removeCell({...cell,x:2**cell.level-1});
+ assert.equal(view.resources.size,0);
 });

@@ -109,6 +109,12 @@ test('environment: winding and budgets reject malformed geometry before renderin
 test('environment: exact ring predicate distinguishes borders from interiors',()=>{
  const r=canonical(tile([ring(0,0,4096,4096)])).features[0].paths[0];
  assert.equal(pointInRing(point(0,10),r),'boundary');assert.equal(pointInRing(point(10,10),r),'inside');assert.equal(pointInRing(point(-1,10),r),'outside');
+ for(const path of [r,[...r].reverse()]){
+  assert.equal(pointInRing(point(2048,0),path),'boundary');
+  assert.equal(pointInRing(point(4096,4096),path),'boundary');
+  assert.equal(pointInRing(point(-1,0),path),'outside');
+  assert.equal(pointInRing(point(2048,-1),path),'outside');
+ }
 });
 test('environment: antimeridian fragments remain in their owning cells without globe-spanning edges',()=>{
  const a=canonical(tile([ring(-8,100,4112,3700)],{x:65535})),b=canonical(tile([ring(-8,100,4112,3700)],{x:0}));

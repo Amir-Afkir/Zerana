@@ -1,16 +1,39 @@
+import { persistentKey } from './persistent-key.mjs';
+import { parkingRamp } from './parking-ramp.mjs';
+import { hillsideCellar } from './hillside-cellar.mjs';
 import earcut from 'earcut';
 import { FINISHED_FLOOR_OFFSET, MIN_CEILING_HEIGHT, PUBLIC_USES, SLAB_DEPTH } from '../../src/generation/buildings/storeys.ts';
 import { buildStairs, chooseStairs } from './interior-stairs.mjs';
-import { shelterLayout } from './shelter-layout.mjs';
+import { PROP, shelterLayout } from './shelter-layout.mjs';
 import { splitStoreyStep } from '../../src/generation/buildings/storey-step.ts';
 export { facadeLevels } from '../../src/generation/buildings/storeys.ts';
 
 export const MAX_SAVED_DOORS = 1024;
 export const doorKey = (building, garage = false, secondary) =>
-  `${building.sourceKey}/${building.id}${garage ? '/garage' : secondary ? `/access/${secondary}` : ''}`;
+  persistentKey(`${building.sourceKey}/${building.id}${garage ? '/garage' : secondary ? `/access/${secondary}` : ''}`);
 export const matchesBuildingDoor = (building, key) =>
-  key===doorKey(building)||building.savedDoorAliases?.includes(key);
+  persistentKey(key)===doorKey(building)||building.savedDoorAliases?.some(alias=>persistentKey(alias)===persistentKey(key));
 export const validDoorKey = id => typeof id === 'string' && id.length > 0 && id.length <= 384 && !/[\u0000-\u001f\u007f]/.test(id);
+export const MAX_BROKEN_PANES=1024;
+export const savedPanes=entries=>Array.isArray(entries)?[...new Set(entries.slice(-MAX_BROKEN_PANES)
+  .map(persistentKey).filter(id=>validDoorKey(id)&&/\/pane\/\d+\/\d+$/.test(id)))]:[];
+export const MAX_DOOR_IMPACTS = 8;
+export const REINFORCEMENT_IMPACTS = 4;
+
+export function normalizeDoorDamage(entries) {
+  const damage = new Map();
+  if (!Array.isArray(entries)) return [];
+  for (const entry of entries.slice(-MAX_SAVED_DOORS)) {
+    if (!Array.isArray(entry) || !validDoorKey(entry[0]) || !Number.isInteger(entry[1])) continue;
+    const [, hits, reinforced] = entry;
+    const id=persistentKey(entry[0]);
+    if (hits < (reinforced === true ? 0 : 1)) continue;
+    const bounded = Math.min(MAX_DOOR_IMPACTS + (reinforced === true ? REINFORCEMENT_IMPACTS : 0), hits);
+    if (bounded < (damage.get(id)?.[1] ?? 0)) continue;
+    damage.set(id, reinforced === true ? [id, bounded, true] : [id, bounded]);
+  }
+  return [...damage.values()];
+}
 
 const LEAF_FLOOR_GAP = .006;
 const LEAF_HEAD_GAP = .012;
@@ -77,6 +100,14 @@ export function insideBuildingLevel(x,y,z,building) {
   return insideBuilding(x,z,building);
 }
 
+// The basement occupies only the dry downhill subset of a foundation.
+export function insideRoom(plan,x,y,z,margin=.2){
+  if(plan.interiorTop===undefined||y>=plan.interiorTop)return false;
+  if(y>=plan.floor-margin)return insideBuildingLevel(x,y,z,plan.building);
+  const lower=plan.cellarAccess;
+  return !!lower&&y>=lower.height-margin&&inRing(x,z,lower.ring);
+}
+
 function quad(target, a, b, c, d) { target.push(a,b,c, a,c,d); }
 
 function upward(a, b, c) {
@@ -101,14 +132,46 @@ function triangulateFloor(rings, floor) {
   return surface;
 }
 
-export function planInterior(building, {at, width, floor, ceiling, use, levels, stairBudget = 0, furnish = true, shelter = false}) {
+// Only cut estimated low decks. A surveyed roof, a split volume or a
+// partially generated stair stack must never acquire a guessed opening.
+function terraceStairs(b,at,width,levels,elevations,shelter,budget,cost){
+  if(!shelter?.camp||!levels||levels.rows!==elevations.length||levels.rows>2||
+     !['flat','terrace'].includes(b.roofStyle)||b.roofAuthority!=='estimated'||
+     b.roofFitted||b.roofTower||b.roofWings||b.roofProfile||b.storeyStep||b.holes.length||
+     b.minHeightMeters!==undefined||b.outer.length>16||b.height>=7||
+     budget<cost*levels.rows+2*b.outer.length+32)return;
+  const height=b.baseY+b.height+(b.roofStyle==='terrace'?0:b.roofHeight);
+  const rise=height-elevations.at(-1);
+  if(rise<2.32||rise>4.6)return;
+  const square=([x,y,z],r)=>[[x-r,y,z-r],[x+r,y,z-r],[x+r,y,z+r],[x-r,y,z+r]];
+  const keep=[square(shelter.camp,1.52)];
+  for(const item of shelter.items){
+    const [w,,d]=PROP[item.kind].size;
+    keep.push(square(item.position,Math.hypot(w,d)*.5+.09));
+  }
+  const extended=chooseStairs(b,at,width,[...elevations,height],[b.outer],keep);
+  if(extended?.elevations.length===elevations.length+1)return extended;
+}
+
+export function planInterior(building, {at, width, floor, ceiling, use, levels, terrain, loading=false, stairBudget = 0, furnish = true, shelter = false}) {
   const rings = [building.outer, ...building.holes];
   const upperRings=building.storeyStep ? [splitStoreyStep(building.outer,building.storeyStep).upper.ring] : rings;
   const perStorey=2*(upperRings.reduce((sum,ring)=>sum+ring.length,0)+2*building.holes.length+9)+40;
   const count=Math.max(0,Math.min((levels?.rows??1)-1,Math.floor(stairBudget/perStorey)));
   const elevations=[floor,...Array.from({length:count},(_,i)=>floor+levels.first+i*levels.upper)];
-  const stair=chooseStairs(building,at,width,elevations,upperRings);
-  const shelterPlan=shelter ? shelterLayout(building,{at,width,floor,stair,inside:insideBuilding}) : null;
+  const ramp=loading&&shelter?parkingRamp(building,at,width,levels,elevations,stairBudget-perStorey*count):undefined;
+  let stair=ramp?.stair??chooseStairs(building,at,width,elevations,upperRings);
+  const shelterPlan=shelter ? shelterLayout(building,{at,width,floor,stair,inside:insideBuilding,lane:ramp?.layout.lane}) : null;
+  const terrace=terraceStairs(building,at,width,levels,elevations,shelterPlan,stairBudget,perStorey);
+  if(terrace){
+    stair=terrace;
+    shelterPlan.stairClearance=stair.clearance;
+  }
+  const cellar=!stair&&levels?.rows===1?hillsideCellar(building,at,width,floor,shelterPlan,terrain,stairBudget):undefined;
+  if(cellar){
+    stair=cellar.stair;
+    shelterPlan.stairClearance=stair.clearance;
+  }
   // The split between the two mouths is useful for the guardrail, but it is
   // collinear and adds no corner to the rectangular cutout in the slab.
   const cutout=stair?.kind==='u' ? stair.opening.filter((_,i)=>i!==1) : stair?.opening;
@@ -116,9 +179,10 @@ export function planInterior(building, {at, width, floor, ceiling, use, levels, 
   const opened=opening ? [...rings,opening] : rings;
   const upperOpened=rings===upperRings ? opened : opening ? [...upperRings,opening] : upperRings;
   const floors = [], solids = [], furniture = [];
-  floors.push(...triangulateFloor(rings,floor));
+  floors.push(...triangulateFloor(cellar?opened:rings,floor));
   const ceilingAt = (outline,height) => triangulateFloor(outline,height).reverse();
-  solids.push(...ceilingAt(opened,ceiling));
+  const garageOpened=ramp?[...opened,ramp.opening]:opened;
+  solids.push(...ceilingAt(cellar?rings:garageOpened,ceiling));
   const ceilingFaces = solids.length;
   const floorFaces = floors.length;
 
@@ -146,19 +210,58 @@ export function planInterior(building, {at, width, floor, ceiling, use, levels, 
     }
   }
   const upperFloors=[], upperCeilings=[], rims=[];
-  let stairCollisionTriangles=0, stairs, interiorTop=ceiling;
-  if (stair) {
+  let stairCollisionTriangles=0, stairs, roofAccess, interiorTop=ceiling;
+  let cellarAccess;
+  if(cellar){
+    const {ring,height}=cellar;
+    cellarAccess={ring,height};
     stairs=buildStairs(stair);
+    const underside=floor-SLAB_DEPTH;
+    upperFloors.push(...triangulateFloor([ring],height));
+    upperCeilings.push(...ceilingAt([ring,opening],underside));
+    for(const [i,a] of ring.entries()){
+      const b=ring[(i+1)%ring.length];
+      quad(rims,a,b,[b[0],underside,b[2]],[a[0],underside,a[2]]);
+    }
+    for(const [i,a] of opening.entries()){
+      const b=opening[(i+1)%opening.length];
+      quad(rims,[a[0],underside,a[2]],[a[0],floor,a[2]],[b[0],floor,b[2]],[b[0],underside,b[2]]);
+    }
+    solids.push(...upperCeilings,...stairs.barriers,...rims);
+    stairCollisionTriangles=(upperFloors.length+upperCeilings.length+stairs.ramps.length+stairs.barriers.length+rims.length)/3+12;
+  }else if (stair) {
+    stairs=buildStairs(stair);
+    if(ramp){
+      floors.push(...ramp.geometry.road);
+      solids.push(...ramp.geometry.walls);
+    }
     const last=stair.elevations.length-1;
     for (let level=1;level<=last;level++) {
       const height=stair.elevations[level];
       const underside=level===1 ? ceiling : height-SLAB_DEPTH;
       // The stair meets the finished floor exactly at the clear opening.
-      upperFloors.push(...triangulateFloor(upperOpened,height));
+      if(terrace&&level===last){
+        const deck=triangulateFloor(upperOpened,height);
+        roofAccess={height,deck,opening,level};
+        // The exterior mesh owns the deck, including when the rest of the
+        // interior is deferred. Its triangles also support the character.
+        floors.push(...deck);
+        interiorTop=height+2.6;
+        for(const [i,[x,,z]] of building.outer.entries()){
+          const [u,,v]=building.outer[(i+1)%building.outer.length];
+          quad(stairs.barriers,[x,height,z],[u,height,v],[u,height+1.54,v],[x,height+1.54,z]);
+        }
+      }else upperFloors.push(...triangulateFloor(ramp&&level===1?garageOpened:upperOpened,height));
+      if(ramp&&level===1)for(const [i,[x,,z]] of ramp.opening.entries()){
+        const [u,,v]=ramp.opening[(i+1)%ramp.opening.length];
+        if(i===1||i===3)continue;
+        quad(rims,[x,underside,z],[u,underside,v],[u,height,v],[x,height,z]);
+      }
       for (const [i,a] of stair.opening.entries()) {
         const b=stair.opening[(i+1)%stair.opening.length];
         quad(rims,stair.point(a,underside),stair.point(b,underside),stair.point(b,height),stair.point(a,height));
       }
+      if(roofAccess)break;
       const next=level===last
         ? level+1===levels.rows ? building.baseY+building.height-.08 : floor+levels.first+level*levels.upper-SLAB_DEPTH
         : stair.elevations[level+1]-SLAB_DEPTH;
@@ -166,8 +269,10 @@ export function planInterior(building, {at, width, floor, ceiling, use, levels, 
       interiorTop=next;
     }
     solids.push(...upperCeilings,...stairs.barriers);
-    stairCollisionTriangles=(upperFloors.length+upperCeilings.length+stairs.ramps.length+stairs.barriers.length)/3+stair.opening.length+2;
+    stairCollisionTriangles=(floors.length-floorFaces+upperFloors.length+upperCeilings.length+stairs.ramps.length+stairs.barriers.length)/3+stair.opening.length+2+(ramp?14:0);
   }
   return { floors, solids, ceilingFaces, floorFaces, furniture, upperFloors, upperCeilings, rims, stairs,
-    stairCollisionTriangles, interiorTop, shelter:shelterPlan, storeys:stair?.elevations.length??1 };
+    ramp:ramp?.geometry,parkingRamp:ramp?.layout,
+    stairCollisionTriangles, interiorTop, roofAccess, cellarAccess, shelter:shelterPlan,
+    storeys:cellar?1:roofAccess?.level??stair?.elevations.length??1 };
 }

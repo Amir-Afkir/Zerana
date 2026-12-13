@@ -4,13 +4,13 @@ import type { RoadAttributes, RoadCategory } from './model.js';
 export const ROAD_STYLE_VERSION = 'road-surface-style-v12';
 export const ROAD_MATERIAL_MODE = { earth: 9, paving: 10, curb: 11, steppingStones: 12, stoneWall: 13,
   compactedTrail: 14, wetQuay: 15, earthJoin: 16, compactedTrailJoin: 17, ballast: 18, steelRail: 19,
-  stoneSetts: 20, settFrontage: 21 } as const;
+  stoneSetts: 20, settFrontage: 21, boulevard: 22 } as const;
 /** Distant masonry packs metres above water beside the legacy 1–2 range. */
 export const QUAY_WATERLINE_OFFSET=64;
 export type SurfaceMaterial = 'asphalt' | 'paved-path' | 'earth';
 export interface RoadSurfaceStyle {
   readonly widthMeters: number;
-  readonly widthProvenance: 'estimated';
+  readonly widthProvenance: 'estimated' | 'surveyed';
   readonly material: SurfaceMaterial;
   readonly materialProvenance: 'source-classification' | 'estimated';
   readonly priority: number;
@@ -18,7 +18,7 @@ export interface RoadSurfaceStyle {
   readonly paintMode: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | typeof ROAD_MATERIAL_MODE.curb |
     typeof ROAD_MATERIAL_MODE.steppingStones | typeof ROAD_MATERIAL_MODE.compactedTrail |
     typeof ROAD_MATERIAL_MODE.ballast | typeof ROAD_MATERIAL_MODE.steelRail | typeof ROAD_MATERIAL_MODE.stoneSetts |
-    typeof ROAD_MATERIAL_MODE.settFrontage;
+    typeof ROAD_MATERIAL_MODE.settFrontage | typeof ROAD_MATERIAL_MODE.boulevard;
   /** Linear RGB, consumed by a vertex-color material. */
   readonly color: readonly [number, number, number];
 }

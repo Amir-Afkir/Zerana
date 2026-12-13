@@ -1,3 +1,4 @@
+import type { CurbBay } from '../generation/dressing/curb-bays.js';
 import { buildingSeed } from '../generation/buildings/model.js';
 import type { BuildingPacket } from '../generation/buildings/model.js';
 import { PARKING_PAINT } from '../generation/environment/parking-layout.js';
@@ -19,10 +20,17 @@ export const TYRE_RADIUS = .305;
 export const PARKED_VEHICLES = Object.freeze({ maxPerCell: 6, trianglesPerVehicle: 32 });
 
 export const VEHICLE_BODY = {
+  cab: { width: 1.83, length: 4.65, roof: 1.53, wheelbase: 2.82, rearGlass: -1.62 },
+  wreck: { width: 1.76, length: 4.12, roof: 1.47, wheelbase: 2.53, rearGlass: -1.53 },
+  delivery: { width: 2.16, length: 6.25, roof: 3.04, wheelbase: 3.84, rearGlass: -3.08 },
+  ambulance: { width: 2.18, length: 6.08, roof: 2.84, wheelbase: 3.68, rearGlass: -3.01 },
+  bus: { width: 2.51, length: 10.3, roof: 3.24, wheelbase: 6.03, rearGlass: -5.08 },
   hatchback: { width: 1.76, length: 4.12, roof: 1.47, wheelbase: 2.53, rearGlass: -1.53 },
   estate: { width: 1.82, length: 4.46, roof: 1.55, wheelbase: 2.72, rearGlass: -1.89 },
 } as const;
 export type VehicleBody = keyof typeof VEHICLE_BODY;
+export const passengerVehicle = (body:VehicleBody):boolean =>
+  body==='estate'||body==='hatchback'||body==='cab';
 
 type Coord = readonly [number, number];
 type Entrance = { readonly hinge: Vec3; readonly dx: number; readonly dz: number; readonly width: number };
@@ -35,6 +43,7 @@ type Options = {
 export interface ParkedVehicle {
   readonly seed: number;
   readonly body: VehicleBody;
+  readonly suspension?: readonly number[];
   readonly position: Vec3;
   readonly right: Vec3;
   readonly up: Vec3;
@@ -137,7 +146,7 @@ export function vehiclePoint(vehicle:ParkedVehicle,[x,y,z]:Vec3):Vec3 {
   return add(vehicle.position,add(scale(vehicle.right,x),add(scale(vehicle.up,y),scale(vehicle.forward,z))));
 }
 
-function vehicleContains(vehicle:ParkedVehicle, point:Vec3, clearance:number):boolean {
+export function vehicleContains(vehicle:ParkedVehicle, point:Vec3, clearance:number):boolean {
   const local=sub(point,vehicle.position), {width,length,roof}=VEHICLE_BODY[vehicle.body];
   const height=dot(local,vehicle.up);
   return height>-.75 && height<roof+.12 && Math.abs(dot(local,vehicle.right))<width*.5+clearance &&
@@ -215,14 +224,70 @@ export function vehicleSolids(vehicles:readonly ParkedVehicle[]):Vec3[] {
   };
   for(const vehicle of vehicles) {
     const {width,length,roof,rearGlass}=VEHICLE_BODY[vehicle.body], w=width*.5, l=length*.5;
+    const {body}=vehicle;
+    if(body==='bus'||body==='delivery'||body==='ambulance'){
+      const corners=(height:number)=>([[-w,height,l],[w,height,l],[w,height,-l],[-w,height,-l]] satisfies Vec3[])
+        .map(p=>vehiclePoint(vehicle,p));
+      shell(corners(.16),corners(roof));
+      continue;
+    }
     const ring:Coord[]=[[-w+.23,l],[w-.23,l],[w,l-.27],[w,-l+.27],
       [w-.23,-l],[-w+.23,-l],[-w,-l+.27],[-w,l-.27]];
+    // A squared-off corner under the wreck's folded hood frees three
+    // triangles for the swinging door, within the same collision budget.
+    if(body==='wreck')ring.splice(1,2,[w,l]);
     const low=ring.map(([x,z])=>vehiclePoint(vehicle,[x,TYRE_RADIUS*.54,z]));
     const top=ring.map(([x,z])=>vehiclePoint(vehicle,[x*.87,.81,z*.95]));
+    if(body==='wreck'){
+      const door=(x:number,y:number,z:number)=>vehiclePoint(vehicle,[x,y,z]);
+      const a=door(w*.97,.31,.81),b=door(w*.97+.56,.31,-.02);
+      const c=door(w*.97+.56,1.37,-.02),d=door(w*.97,1.37,.81);
+      solids.push(a,b,c,a,c,d);
+    }
     shell(low,top);
     const corners=(x:number,y:number,front:number,rear:number)=>
       ([[-x,y,front],[x,y,front],[x,y,rear],[-x,y,rear]] satisfies Vec3[]).map(p=>vehiclePoint(vehicle,p));
-    shell(corners(w*.79,.79,1.10,rearGlass),corners(w*.62,roof-.045,.52,rearGlass+.30));
+    const cabin=corners(w*.79,.79,1.10,rearGlass);
+    shell(cabin,corners(w*.62,roof-.045,.52,rearGlass+.30));
   }
   return solids;
+}
+
+/** One complete footprint per owner cell. All four wheels follow the committed
+ * terrain, including the cut mesh at shorelines. Overlap checks include bays
+ * already populated by explicit parking markings. */
+export function addCurbVehicles(vehicles:ParkedVehicle[],bays:readonly CurbBay[],
+  terrain:TerrainCellPacket,options:Options):void {
+  const {id}=terrain,n=2**id.level;
+  const [mx,my]=metricAt([(id.x+.5)/n,(id.y+.5)/n]);
+  for(const {body,seed,u,v,heading} of bays){
+    if(vehicles.length>=PARKED_VEHICLES.maxPerCell)break;
+    const {length,width,wheelbase}=VEHICLE_BODY[body];
+    const tx=Math.sin(heading),ty=-Math.cos(heading);
+    const uv=(x:number,z:number):Coord=>[u+(ty*x+tx*z)*n/mx,1-v-(-tx*x+ty*z)*n/my];
+    const corners=[-1,1].flatMap(a=>[-1,1].map(b=>uv(a*(width*.5+(body==='wreck'?.63:.32)),b*(length*.5+.44))));
+    if(corners.some(([s,t])=>s<=0||s>=1||t<=0||t>=1))continue;
+    const wheels=[-1,1].flatMap(axle=>[-1,1].map(side=>surfacePoint(terrain,
+      uv(side*(width*.5-.14),axle*wheelbase*.5),options.ground)));
+    if(!wheels.every((point):point is Vec3=>point!==undefined))continue;
+    const frame=groundFrame(wheels,body);
+    if(!frame)continue;
+    const car={...frame,seed,body};
+    if(vehicles.some(other=>{
+      const delta=sub(other.position,car.position),size=VEHICLE_BODY[other.body];
+      const extent=(p:ParkedVehicle,d:Vec3,w:number,l:number)=>
+        (Math.abs(dot(p.right,d))*w+Math.abs(dot(p.forward,d))*l)*.5;
+      return other.seed===seed||[car.right,car.forward,other.right,other.forward].every(d=>
+        Math.abs(dot(delta,d))<extent(car,d,width,length)+extent(other,d,size.width,size.length)+.7);
+    }))continue;
+    if(options.obstacles?.some(p=>vehicleContains(car,p,.45)))continue;
+    const samples=[car.position,...[-1,0,1].flatMap(a=>[-1,1].map(b=>vehiclePoint(car,[a*width*.5,0,b*length*.5])))];
+    if(body==='wreck')samples.push(vehiclePoint(car,[width*.5+.56,0,0]));
+    if(options.buildings?.some(b=>b.minHeightMeters===undefined&&samples.some(p=>buildingOccupies(p,.35,b))))continue;
+    if(options.entrances?.some(({hinge,dx,dz,width:w})=>samples.some(p=>{
+      const x=p[0]-hinge[0],z=p[2]-hinge[2],d=x*dz-z*dx,t=x*dx+z*dz;
+      return Math.abs(p[1]-hinge[1])<2&&d>-.3&&d<3.6&&t>-.65&&t<w+.65;
+    })))continue;
+    vehicles.push(car);
+  }
 }

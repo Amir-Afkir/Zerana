@@ -4,6 +4,7 @@ import { geodeticRadians } from '../../geo/geodetic.js';
 import { unprojectMercator } from '../../geo/mercator.js';
 import { ecefToThreeLocal } from '../../geo/three-frame.js';
 import { meters } from '../../geo/units.js';
+import { inManhattan } from '../dressing/manhattan.js';
 import { fraction, pointKey, value } from '../roads/exact.js';
 import { metricAt } from '../roads/footprint.js';
 import type { RoadCategory, RoadGraph } from '../roads/model.js';
@@ -746,7 +747,8 @@ function chooseEntry(outer: readonly BuildingPoint[], roads: readonly RoadLine[]
           const point=sample(f,depth);
           return inRing(point,outer)&&!footprint.holes.some(hole=>inRing(point,hole));
         })&&![.27,.8,1.5].some(depth=>blocked(sample(f,depth)))&&
-          (!house||Math.abs(house.floor-house.ground(sample(f,.45)))<=.095);
+          (!house||!!entryFlight({floor:house.floor,grade:depth=>house.ground(sample(f,depth)),
+            setback:Math.min(1.5,meters),character:'service',garage:true}));
       });
       if(!usable&&!observed){blockedGarage=true;return;}
       garageCandidates.push({edge:i,fraction,length,cost,...(meters===undefined?{}:{meters}),observed,usable});
@@ -1301,7 +1303,10 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   // BD TOPO measures its eave height from the lowest foot of a sloped building.
   const localHeight=footprint.heightReference==='eave'&&footprint.heightMeters!==null&&!footprint.roofProfile
     ? Math.max(1.8,height-(high-low)):height;
-  const originalRoof=roof(footprint,local,shortSpan,profile,seed,localHeight);
+  const manhattan=inManhattan(...owner);
+  const denseBlock=manhattan&&lift===0&&footprint.typology!=='house'&&
+    footprint.typology!=='place-of-worship'&&footprint.typology!=='farm-building';
+  const originalRoof=roof(footprint,local,shortSpan,denseBlock?'modern':profile,seed,localHeight);
   // Keep the ground floor usable where a measured pitch leaves room under the ridge.
   const roofLift=originalRoof.roofAuthority==='surveyed'&&originalRoof.height+originalRoof.roofHeight>=MIN_OCCUPIED_EAVE_METERS+.12
     ? Math.max(0,MIN_OCCUPIED_EAVE_METERS-originalRoof.height) : 0;
@@ -1336,8 +1341,9 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     else if(wallStructure==='concrete')regionalFinish=use==='residential'?'plaster':'concrete';
     else regionalFinish=wallStructure;
   }
-  const contextualFinish=californiaShopMasonry?'brick':neighborhood==='industrial'&&(use==='unknown'||use==='industrial')
-    ? (seed%4===0?'concrete':'metal') : neighborhood==='residential'&&profile==='masonry'&&traditional ? 'plaster' : undefined;
+  const cityMasonry = denseBlock&&profile!=='modern' ? (floors<=9 ? 'brick' : 'stone') : undefined;
+  const contextualFinish=cityMasonry??(californiaShopMasonry?'brick':neighborhood==='industrial'&&(use==='unknown'||use==='industrial')
+    ? (seed%4===0?'concrete':'metal') : neighborhood==='residential'&&profile==='masonry'&&traditional ? 'plaster' : undefined);
   const wallMaterial=footprint.wallMaterial??regionalFinish??contextualFinish??(windowlessShaft?'metal':church||profile==='masonry'&&!limewash?'stone':
     profile==='modern'?'concrete':profile==='alpine'&&seed%2===0?'wood':'plaster');
   const workRoof=neighborhood==='industrial'&&contextualFinish==='metal'&&['flat','shed','gable'].includes(buildingRoof.roofStyle);
@@ -1345,7 +1351,8 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     church&&profile==='loire'||buildingRoof.roofStyle==='mansard'||profile==='loire'&&seed%3!==0||
     districtShape!==baselineRoof&&(seed>>>11)%5===0?'slate':
       profile==='japanese'&&seed%3===0?'metal':'tile');
-  const wallColors=californiaShopMasonry?californiaShopBrick:
+  const wallColors=wallMaterial==='brick'&&manhattan?[0xa1705a,0x985e48,0xb48468,0x8e6556,0xb0977e]:
+    californiaShopMasonry?californiaShopBrick:
     footprint.wallMaterial||regionalFinish||contextualFinish||windowlessShaft||church ? wallsByMaterial[wallMaterial]??colors.walls :
     limewash ? palette.loire.walls : colors.walls;
   const roofColors=footprint.roofMaterial || workRoof || buildingRoof!==baselineRoof || buildingRoof.roofStyle==='mansard'
@@ -1353,7 +1360,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
   const wallColor=wallColors[seed%wallColors.length]!;
   const storefront=lift===0&&groundFloorUse==='retail';
   const country=footprint.countryCode??footprint.regionCode?.split('-')[0]??'';
-  const storefrontLocale=storefrontLanguage[footprint.regionCode??'']??storefrontLanguage[country]??'symbol';
+  const storefrontLocale=storefrontLanguage[footprint.regionCode??'']??storefrontLanguage[country]??(manhattan?'en':'symbol');
   return {
     ...buildingRoof, floors:fittedStep?2:floors,...(windowlessShaft?{windowlessShaft:true as const}:{}),
     kind:footprint.kind, use, typology, groundFloorUse, roofMaterial, wallMaterial, profile, heightAuthority,
@@ -1366,7 +1373,7 @@ export function buildingVisualStyle(footprint: BuildingFootprint, owner: Buildin
     ...(roofSection?{roofSection}:{}),
     ...(buildingRoof.roofStyle==='barrel'&&buildingRoof.roofAuthority==='surveyed'&&footprint.roofProfile
       ? {roofProfile:footprint.roofProfile}:{}),
-    wallColor:neighborhood&&!footprint.wallMaterial&&!wallStructure ? blockColor(owner,neighborhood,seed,wallColor) : wallColor,
+    wallColor:neighborhood&&!manhattan&&!footprint.wallMaterial&&!wallStructure ? blockColor(owner,neighborhood,seed,wallColor) : wallColor,
     roofColor:roofColors[(seed>>>8)%roofColors.length]!, trimColor:colors.trim,
     ...(footprint.venue ? {venue:footprint.venue} : {}),
     ...(storefront ? {storefrontLocale,...(footprint.storefrontCategory ? {storefrontCategory:footprint.storefrontCategory} : {})} : {}),

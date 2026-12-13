@@ -8,7 +8,7 @@ self.onmessage=({data})=>{
   try {
     const {terrain,packet,omissions,entries,gardenSolids,soffits,traffic,frontage}=job;
     const buffers=buildBuildingWallBuffers(terrain,packet,omissions,entries,gardenSolids,soffits,traffic);
-    const walls=buffers&&{...buffers,index:new TriangleIndex(buffers.positions,buffers.indices).snapshot()};
+    const walls=buffers&&{...buffers,index:TriangleIndex.prepare(buffers.positions,buffers.indices)};
     const pixels=frontage&&districtApproachPixels(terrain,frontage.approaches,packet.buildings,frontage.gardens,frontage.trees);
     const transfer=[
       ...(walls?[walls.positions.buffer,walls.indices.buffer,...colliderArrays(walls.index).map(a=>a.buffer)]:[]),

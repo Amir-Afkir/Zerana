@@ -6,6 +6,7 @@ import { createGeoAnchor } from '../dist/geo/enu.js';
 import { ecefToGeodetic } from '../dist/geo/ecef.js';
 import { ecefToThreeLocal, threeLocalToEcef } from '../dist/geo/three-frame.js';
 import { frameTransform, transformPoint } from '../dist/geo/floating-origin.js';
+import { rotate } from '../dist/geo/linear.js';
 import { closestPoint, rayTriangle, segmentTriangle, TriangleIndex } from '../dist/physics/geometry.js';
 import { TerrainPhysics, COLLISION } from '../dist/physics/terrain-physics.js';
 import { MetricPlayer, PLAYER } from '../dist/runtime/metric-player.js';
@@ -91,6 +92,36 @@ test('collider copies remain valid after visual buffers are mutated',()=>{
   p.positions.fill(999);p.indices.fill(0);
   assert.equal(world.raycast([0,1,0],[0,-1,0],2).distance,1);
 });
+test('foot probes prefer rendered stair treads while capsule queries keep the ramp',()=>{
+  const terrain=plane(),world=new TerrainPhysics([terrain],anchor);
+  const ramp=new TriangleIndex(Float32Array.of(0,.16,-1,1,.4,-1,0,.16,1,1,.4,1),Uint16Array.of(0,2,1,1,2,3));
+  const treads=new TriangleIndex(Float32Array.of(0,.2,-1,.5,.2,-1,0,.2,1,.5,.2,1,
+    .5,.4,-1,1,.4,-1,.5,.4,1,1,.4,1),Uint16Array.of(0,2,1,1,2,3,4,6,5,5,6,7));
+  const support={ treads, ramps:ramp };
+  assert.equal(world.setBuildingPortals(terrain,ramp,null,support),true);
+  for (const [x,height] of [[.25,.2],[.75,.4]]) {
+    const origin=[x,.65,0], up=[0,1,0];
+    const boot=world.raycastFootSupport(origin,up,.7);
+    const ground=world.raycast(origin,[0,-1,0],.7);
+    assert.ok(Math.abs((origin[1]-boot.distance)-height)<1e-6);
+    assert.deepEqual(boot.normal,up);
+    assert.ok(Math.abs((origin[1]-ground.distance)-(.16+.24*x))<1e-6);
+  }
+  const overlapping=Float32Array.of(0,.30,-1,.5,.30,-1,0,.30,1,.5,.30,1,
+    .1,.2,-.5,.1,.2,.5,.4,.8,-.5);
+  const faces=Uint16Array.of(0,2,1,1,2,3,4,5,6);
+  const floor=new TriangleIndex(overlapping,faces);
+  const adoption=TriangleIndex.adopt(floor.snapshot(),overlapping,faces);
+  let adopted=adoption.next();while(!adopted.done)adopted=adoption.next();
+  for (const index of [floor,adopted.value]) {
+    world.setBuildingPortals(terrain,index,null,support);
+    const boot=world.raycastFootSupport([.25,.65,-.25],[0,1,0],.7);
+    assert.ok(Math.abs((.65-boot.distance)-.30)<1e-6,'find the flat floor under the steep face');
+  }
+  assert.throws(()=>world.raycastFootSupport([0,1,0],[0,1,0],Infinity));
+  world.setBuildingPortals(terrain,null,null);
+  assert.ok(Math.abs(world.raycastFootSupport([.75,.65,0],[0,1,0],.7).distance-.65)<1e-6);
+});
 test('datum authority rejects unknown and preview without explicit opt-in',()=>{
   const p={...plane(),altitudeAuthority:'preview-only',verticalReference:'UNRESOLVED_DATUM_PREVIEW'};
   assert.throws(()=>new TerrainPhysics([p],anchor),/OPT_IN/);
@@ -141,6 +172,12 @@ test('walking up a 30-degree ramp maintains capsule clearance',()=>{
   for(let i=0;i<180;i++)player.step(1/60,{...idle,right:1});
   const p=ecefToThreeLocal(player.state.ecefPosition,anchor);
   assert(p[0]>5);assert(p[1]>=Math.tan(Math.PI/6)*p[0]);assert(player.state.grounded);
+  const support=player.groundNormalEcef;
+  assert(distance(rotate(anchor.ecefToEnu,support),[-.5,0,Math.cos(Math.PI/6)])<1e-5);
+  player.rebase(createGeoAnchor(ecefToGeodetic(player.state.ecefPosition)));
+  assert.deepEqual(player.groundNormalEcef,support);
+  player.step(1/60,{...idle,jump:true});
+  assert.equal(player.groundNormalEcef,undefined);
 });
 test('a prepared street curb is walkable in both directions and taller walls still block',()=>{
   const ground=plane();
@@ -163,6 +200,23 @@ test('a prepared street curb is walkable in both directions and taller walls sti
   const blocked=new MetricPlayer(threeLocalToEcef([-1,0,0],anchor),anchor,wallWorld);
   for(let i=0;i<45;i++)blocked.step(1/60,{...idle,right:1});
   assert(ecefToThreeLocal(blocked.state.ecefPosition,anchor)[0]<0);
+});
+test('sprinting diagonally up a kerb preserves tangential travel and rejects a high riser',()=>{
+  const ground=plane();
+  for(const height of [.12,.18,.22,.23,.5]){
+    const curb=packet([0,0,-12,0,height,-12,0,0,12,0,height,12,14,height,-12,14,height,12],
+      [0,2,1,1,2,3,1,3,4,4,3,5]);
+    const world=new TerrainPhysics([ground],anchor,{walkable:new Map([[ground,new TriangleIndex(curb.positions,curb.indices)]])});
+    for(const right of [.1,.5,1]){
+      const player=new MetricPlayer(threeLocalToEcef([-.32,0,3],anchor),anchor,world);
+      for(let i=0;i<80;i++)player.step(1/60,{...idle,right,forward:1,sprint:true});
+      const [x,y,z]=ecefToThreeLocal(player.state.ecefPosition,anchor);
+      const note=JSON.stringify({height,right,x,y,z});
+      if(height<=PLAYER.stepMeters){
+        assert.ok(x>.25&&z<-3&&Math.abs(y-height-COLLISION.skinMeters)<.002,note);
+      }else assert.ok(x<0&&y<.045,note);
+    }
+  }
 });
 test('footprint probes use a prepared deck beyond the owning terrain bounds',()=>{
   const ground=plane(2),deck=packet([5,2,-2,9,2,-2,5,2,2,9,2,2]);
@@ -281,4 +335,33 @@ test('walking past two Semoy cell boundaries and back preserves the ground conta
   }
   assert.ok(visited.size>=3);
   assert.ok(distance(xyz(frame.ecef),xyz(player.state.ecefPosition))<.15);
+});
+
+test('forward jump checks a low barrier, overhead clearance and supported landing',()=>{
+  const wall=h=>packet([-4,0,-.52,4,0,-.52,-4,h,-.52,4,h,-.52]);
+  for(const [surfaces,allowed] of [[[plane(),wall(1.18)],true],[[plane(),wall(3)],false],
+    [[plane(),wall(1.18),packet([-3,2.4,-3,3,2.4,-3,-3,2.4,3,3,2.4,3])],false]]){
+    const {player}=setup(surfaces);
+    const input={...idle,forward:.34,jump:true};
+    player.step(1/60,input);
+    assert.equal(player.vaulting,allowed);
+    for(let i=0;i<100;i++)player.step(1/60,input);
+    assert.equal(player.vaulting,false);
+    assert.equal(player.state.grounded,true);
+    if(allowed)assert.ok(ecefToThreeLocal(player.state.ecefPosition,anchor)[2]<-1);
+  }
+});
+
+test('a short window mantle stays in ECEF across rebases, then returns control on the far side',()=>{
+  const {player}=setup([plane()],[0,.01,-1]);
+  assert.equal(player.beginPassage([[0,1,-.38],[0,1,.38],[0,0,9]]),false);
+  assert.equal(player.beginPassage([[0,.7,-.38],[0,.7,.38],[0,.006,.93]]),true);
+  for(let i=0;i<45;i++){
+    if(i===20)player.rebase(createGeoAnchor(geo(.00001)));
+    player.step(1/60,{...idle,jump:true});
+    assert.equal(player.state.grounded,i===44);
+  }
+  assert.ok(distance(ecefToThreeLocal(player.state.ecefPosition,anchor),[0,.006,.93])<.001);
+  assert.equal(player.mantling,false);
+  assert.equal(player.crouch,0);
 });

@@ -6,6 +6,19 @@ import { streamCellKey } from '../../src/streaming/selection.ts';
 import { TriangleIndex } from '../../src/physics/geometry.ts';
 import { assertReadSetsCompatible } from '../../src/generation/roads/snapshot-readset.ts';
 const frame=()=>new Promise(requestAnimationFrame);
+// Only transient failures with a settled HTTP ledger can spend the single
+// startup retry. Keep completed neighbours and the worker's in-memory caches.
+const transient=new Set(['ROAD_TEMPORARILY_UNAVAILABLE','ROAD_NETWORK_OR_CORS',
+  // Raster HTTP responses already exhausted their own Retry-After policy.
+  'PROVIDER_NETWORK_OR_CORS_ERROR','PROVIDER_TIMEOUT']);
+function retryDelay(signal){
+  signal.throwIfAborted();
+  return new Promise((resolve,reject)=>{
+    const cancel=()=>{clearTimeout(timer);reject(signal.reason);};
+    const timer=setTimeout(()=>{signal.removeEventListener('abort',cancel);resolve();},500);
+    signal.addEventListener('abort',cancel,{once:true});
+  });
+}
 const check=signal=>{if(signal.aborted)throw new DOMException('Cancelled','AbortError');};
 async function adoptCollider(snapshot,positions,indices,signal){
   const iterator=TriangleIndex.adopt(snapshot,positions,indices);let step;
@@ -45,12 +58,23 @@ export async function prepareRealPatch(ids,position,config,signal,onProgress,onR
   const centre=streamCellKey(new MercatorCellScheme().getCellAt(position,config.level));
   ids=[...ids].sort((a,b)=>Number(streamCellKey(b)===centre)-Number(streamCellKey(a)===centre));
   const pool=new StreamWorkerPool(1);
-  let used=httpUsed,serial=0;
+  let used=httpUsed,serial=0,recoveries=0;
   async function prepare(settings){
     const bundles=[],prepared=new Map(),walkable=new Map();
     const controller=new AbortController(),passSignal=AbortSignal.any([signal,controller.signal]);
     let sourceCacheBytes=0,probeHeight=null;
     async function fetchCell(i){
+      try{return await attempt(i);}
+      catch(error){
+        check(passSignal);
+        if(recoveries||used>=httpLimit||!transient.has(error.message)||
+           !Number.isSafeInteger(error.attempts)||error.attempts<1||error.attempts>128)throw error;
+        recoveries++;
+        await retryDelay(passSignal);
+        return attempt(i);
+      }
+    }
+    async function attempt(i){
       check(passSignal);const grant=Math.min(128,httpLimit-used);
       const job={...settings,id:ids[i],persistent:false,layer:'terrain',httpGrant:grant,
         probe:position,earlyRelief:i===0&&!!onRelief};
@@ -59,7 +83,14 @@ export async function prepareRealPatch(ids,position,config,signal,onProgress,onR
       if(i!==0)delete job.probe;
       const result=await pool.run({key:streamCellKey(ids[i]),revision:--serial},job,passSignal,onRelief).catch(error=>{
         const {attempts}=error;
-        used+=Number.isSafeInteger(attempts)&&attempts>=0&&attempts<=grant?attempts:grant;
+        if(!Number.isSafeInteger(attempts)||attempts<0||attempts>grant){
+          used+=grant;
+          // A terminated worker has no ledger. Charge the reservation in full
+          // and keep its failure reason without trusting a provider payload.
+          if(attempts===null&&['STREAM_WORKER_TIMEOUT','STREAM_WORKER_ERROR','STREAM_WORKER_MESSAGE_ERROR'].includes(error.message))throw error;
+          throw new Error('ROAD_ENGINEERING_HTTP_ACCOUNT');
+        }
+        used+=attempts;
         throw error;
       });
       if(!Number.isSafeInteger(result.attempts)||result.attempts<0||result.attempts>grant)throw new Error('ROAD_ENGINEERING_HTTP_ACCOUNT');
@@ -94,7 +125,7 @@ export async function prepareRealPatch(ids,position,config,signal,onProgress,onR
       await pending?.catch(()=>{});
       throw error;
     }
-    check(signal);return {pool,bundles,prepared,walkable,probeHeight,httpActual:used,httpLimit,sourceCacheBytes,config:settings};
+    check(signal);return {pool,bundles,prepared,walkable,probeHeight,httpActual:used,httpLimit,recoveries,sourceCacheBytes,config:settings};
   }
   try{
     try{return await prepare(config);}

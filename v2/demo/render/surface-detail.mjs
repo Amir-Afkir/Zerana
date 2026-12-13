@@ -1,8 +1,11 @@
-import { SCAN, scanUniforms, sampleGroundScan, sampleScan, scanNormal } from './scanned-materials.mjs';
+import { SCAN, scanUniforms, sampleGroundScan, sampleDistrictScan, sampleScan, scanNormal } from './scanned-materials.mjs';
 import * as THREE from 'three';
+import { createGeoAnchor } from '../../src/geo/enu.ts';
+import { frameTransform } from '../../src/geo/floating-origin.ts';
 import { LAND_COVER_TEXEL, LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts';
 import { skySampling } from './day-sky.mjs';
+import { groundLighting,groundLightingFunctions } from './street-lighting.mjs';
 import { roadRepair,roadWear,roadWetness } from './road-weathering.mjs';
 import { sportPaint, sportPaintFunctions } from './sport-paint.mjs';
 import { parkingPaint, parkingPaintFunctions } from './parking-paint.mjs';
@@ -121,20 +124,45 @@ const COVER_FUNCTIONS = /* glsl */`
     return sw.rgb*weights.x+se.rgb*weights.y+nw.rgb*weights.z+ne.rgb*weights.w;
   }
 
-  float zeranaJoint(vec2 p, vec2 repeat, vec2 aa, float stagger, float width) {
-    vec2 course = p * repeat;
-    course.x += mod(floor(course.y), 2.0) * stagger;
-    vec2 edge = abs(fract(course + .5) - .5);
-    vec2 pixel = clamp(aa * repeat, vec2(.002), vec2(.23));
-    vec2 gap = 1.0 - smoothstep(vec2(width), vec2(width) + pixel, edge);
-    vec2 visible = 1.0 - smoothstep(vec2(.13), vec2(.46), aa * repeat);
-    return max(gap.x * visible.x, gap.y * visible.y);
-  }
+`;
 
-  float zeranaPavedJoints(vec3 position, vec3 aa, vec3 weights, vec2 repeat, float stagger, float width) {
-    return zeranaJoint(position.yz, repeat, aa.yz, stagger, width) * weights.x
-      + zeranaJoint(position.xz, repeat, aa.xz, stagger, width) * weights.y
-      + zeranaJoint(position.xy, repeat, aa.xy, stagger, width) * weights.z;
+// Running bond in metres. Compute the pixel footprint before staggering the
+// rows so the row change itself never widens the joints. Both dimensions
+// contain an even number of courses per 128 m, including the tint hash.
+const PAVING = /* glsl */`
+  vec3 zeranaSlabs(vec2 metres, vec2 pixel, vec2 density, vec2 grain, out vec2 slope) {
+    vec2 course = metres*density;
+    course.x += .5*mod(floor(course.y),2.);
+    vec2 key = mod(floor(course),128.*density);
+    vec3 hash = fract(key.xyx*vec3(.1031,.1030,.0973));
+    hash += dot(hash,hash.yzx+33.33);
+    float tone = fract((hash.x+hash.y)*hash.z)-.5;
+    vec2 f = fract(course);
+    vec2 d = min(f,1.-f)/density;
+    float width = .0045+.0026*grain.x+.0018*grain.y;
+    vec2 aa = max(pixel*.55,vec2(.0006));
+    vec2 mortar = clamp((width+aa-d)/(2.*aa),0.,1.)-clamp((aa-width-d)/(2.*aa),0.,1.);
+    vec2 lip = (1.-smoothstep(width+.001-aa,width+.008+aa,d))*(1.-mortar);
+    vec2 bevel = lip*sign(.5-f)*(1.-smoothstep(.007,.03,pixel));
+    float seam = max(mortar.x,mortar.y);
+    float fade = 1.-smoothstep(.10,.55,max(pixel.x*density.x,pixel.y*density.y));
+    // A minority of slabs carry a chipped corner, a thin fractured joint
+    // or a ground-in stain. Use the same metric key on both sides of a cell.
+    float scatter=fract((hash.x+hash.z)*hash.y);
+    float footprint=max(pixel.x,pixel.y);
+    float scar=0.;
+    if(scatter<.28 && footprint<.065){
+      vec2 m=(f-vec2(.5+tone*.63,.27+.4*fract(tone*93.)))/density;
+      float radius=length(m*vec2(.78,1.))+.019*(grain.x-.5);
+      float stain=1.-smoothstep(.017-footprint,.024+footprint,radius);
+      float line=abs(m.y-m.x*(tone+.42)+.043*(grain.y-.5)+.011*sin(52.*m.x));
+      float crack=(1.-smoothstep(.001,.004+footprint,line))*min(1.,.004/max(.001,footprint));
+      float chip=1.-smoothstep(.004,.028+footprint,length(d)+.022*(grain.x-.5));
+      scar=(.36*stain+.47*chip+.62*crack*step(.14,scatter))*(1.-smoothstep(.015,.065,footprint));
+    }
+    // Let the sun light the bevel. Leave only the recess baked into albedo.
+    slope=.32*bevel*fade;
+    return vec3(1.)+fade*(tone*vec3(.29,.25,.19)-seam*(.56-.24*grain.x)-scar);
   }
 `;
 const COVER_SCAN = /* glsl */`
@@ -149,7 +177,8 @@ const COVER_SCAN = /* glsl */`
     if(mapped==${id('BEACH')})return vec2(biomeScansReady>0.?${SCAN.beach}.:${SCAN.sand}.,2.);
     if(mapped==${id('SAND')}||mapped==${id('WET_SAND')}||mapped==${id('DUNE')})return vec2(${SCAN.sand}.,2.);
     if(mapped==${id('GRAVEL')})return vec2(${SCAN.gravel}.,2.);
-    if(mapped==${id('WOOD')}||mapped==${id('DIRT')})return vec2(${SCAN.forestFloor}.,2.);
+    if(mapped==${id('WOOD')}||mapped==${id('DIRT')}||mapped==${id('CROPS')}||mapped==${id('VINEYARD')})return vec2(${SCAN.forestFloor}.,2.);
+    if(mapped==${id('ORCHARD')})return vec2(${SCAN.grass}.,2.);
     if(mapped==${id('GRASS')}||mapped==${id('SCRUB')}||mapped==${id('WETLAND')}||mapped==${id('FOOTBALL')})return vec2(${SCAN.grass}.,2.);
     return vec2(-1.,2.);
   }
@@ -158,14 +187,11 @@ const COVER_GROUND = /* glsl */`
   float closeDetail = 1.0 - smoothstep(17.0, 66.0, distanceMeters);
   float macroGrain = zeranaDetail.r - .5;
   float microGrain = zeranaDetail.g - .5;
-  vec3 phaseWidth = fwidth(surfacePosition);
-  // Take derivatives of the continuous grain, never of the categorical mask.
-  vec2 grainDerivative = vec2(dFdx(microGrain), dFdy(microGrain));
   vec3 tint = vec3(1.0 + .25 * macroGrain + .19 * microGrain);
   float coverRoughness = .95;
-  float relief = .012;
+  relief = .012;
   if (coverId == ${id('WOOD')}) {
-    vec2 forestFloor=texture2D(zeranaDetailMap,surfacePosition.xz*.78+vec2(.31,.17)).rg;
+    vec2 forestFloor=texture2D(zeranaDetailMap,surfacePosition.xz*.75+vec2(.31,.17)).rg;
     float moss=smoothstep(.43,.64,.65*forestFloor.r+.35*zeranaDetail.r+.09*microGrain);
     float litter=smoothstep(.39,.66,zeranaDetail.r+.21*macroGrain);
     vec3 leaves=mix(vec3(.82,.74,.66),vec3(1.25,1.02,.76),litter);
@@ -174,6 +200,7 @@ const COVER_GROUND = /* glsl */`
     relief=mix(.025,.037,litter);
   } else if (coverId == ${id('GRASS')} || coverId == ${id('SCRUB')}) {
     tint += macroGrain * vec3(.34, .49, .15) + microGrain * vec3(.10, .15, .08);
+    tint *= mix(vec3(.68,.92,.83),vec3(1.05,1.06,1.),smoothstep(.25,.72,zeranaDetail.b+.22*pores.r));
     relief = .021;
   } else if (coverId == ${id('CROPS')} || coverId == ${id('ORCHARD')} || coverId == ${id('VINEYARD')}) {
     float furrow = dot(vZeranaPosition,vec3(1.,2.,1.))*.5;
@@ -195,14 +222,10 @@ const COVER_GROUND = /* glsl */`
     relief = .012;
   } else if (coverId == ${id('CONCRETE')} || coverId == ${id('PAVERS')}) {
     bool pavers = coverId == ${id('PAVERS')};
-    // Repeat counts divide the ECEF origin wrap. Even counts keep the running
-    // bond identical on both sides of a cell boundary and after rebasing.
-    vec2 repeat = pavers ? vec2(32.0,64.0) : vec2(8.0);
-    vec3 pavingWeights = weights * weights;
-    pavingWeights /= pavingWeights.x + pavingWeights.y + pavingWeights.z;
-    float joint = zeranaPavedJoints(surfacePosition, phaseWidth, pavingWeights,
-      repeat, pavers ? .5 : 0.0, pavers ? .025 : .011);
-    tint = vec3(1.0 + .17 * macroGrain + .12 * microGrain - (pavers ? .42 : .33) * joint);
+    // The stone scan already contains its own mortar.
+    tint = vec3(1.0 + .14 * macroGrain + .12 * microGrain);
+    if (!pavers) tint *= zeranaSlabs(projected,metricPixel,vec2(1.25,2.),pores.rg,slabSlope);
+    slabSlope*=closeDetail*coverInfluence;
     coverRoughness = pavers ? .90 : .78;
     relief = pavers ? .011 : .006;
   } else if (coverId == ${id('GRAVEL')}) {
@@ -246,12 +269,12 @@ const COVER_GROUND = /* glsl */`
   coverRoughness=mix(.95,coverRoughness,coverInfluence);
   relief=mix(.012,relief,coverInfluence)*(1.0-smoothstep(11.0,34.0,distanceMeters));
 `;
-const COVER_NORMAL = /* glsl */`
+const GRAIN_NORMAL = /* glsl */`
   vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
   vec3 rx = cross(dy, normal), ry = cross(normal, dx);
   float zeranaDet = dot(dx, rx);
   if (abs(zeranaDet) > 1e-12) {
-    vec3 slope = (grainDerivative.x * rx + grainDerivative.y * ry) * relief;
+    vec3 slope = grainDerivative.x * rx + grainDerivative.y * ry;
     normal = normalize(normal - clamp(slope / zeranaDet, vec3(-.35), vec3(.35)));
   }
 `;
@@ -333,14 +356,13 @@ const ROAD = district => /* glsl */`
       *smoothstep(.000001,.00002,alongAA)*(1.-smoothstep(15.,56.,distanceMeters));
     float bevelShade=mix(.76,1.,smoothstep(.5,.96,vZeranaRoadUp));
     diffuseColor.rgb*=bevelShade*(.89+.19*zeranaDetail.r-.36*seam);
-  } else if (mode == 8.) {
-    vec2 slab = vZeranaRoad.xy / vec2(.67, .42);
-    vec2 distanceToJoint = abs(fract(slab + .5) - .5);
-    vec2 slabAA = clamp(fwidth(slab), vec2(.002), vec2(.18));
-    vec2 limits = smoothstep(vec2(.013), vec2(.013) + slabAA, distanceToJoint);
-    float nearby = 1.0 - smoothstep(20.0, 45.0, distanceMeters);
-    float stoneTint=.89+.20*fract(sin(dot(floor(slab+.5),vec2(23.37,7.37)))*1291.317);
-    diffuseColor.rgb *= mix(1.0, (.72 + .28 * min(limits.x, limits.y))*stoneTint, nearby);
+  } else if (mode == 8. || mode == ${ROAD_MATERIAL_MODE.paving}.) {
+    // Mapped sidewalks follow the road. Junction infills have no station.
+    bool aligned = mode==8. && alongAA>.000001;
+    vec2 metres = aligned ? vZeranaRoad.xy : projected;
+    vec2 footprint = aligned ? vec2(alongAA,antialias) : metricPixel;
+    diffuseColor.rgb *= zeranaSlabs(metres,footprint,vec2(1.5,2.5),pores.rg,slabSlope);
+    if(aligned)slabJacobian=roadJacobian;
   } else if (mode > 4.5 && mode < 7.5) {
     float laneEdge = 1.0 - smoothstep(.017, .017 + antialias, abs(across - .58));
     float markedSide = step(6.5, mode) + (mode < 5.5 ? 1.0 - step(0.0, vZeranaRoad.y) : step(0.0, vZeranaRoad.y));
@@ -366,6 +388,17 @@ const ROAD = district => /* glsl */`
     vec3 paving = mix(vec3(.115, .107, .094), vec3(.32, .298, .264), bevel);
     paving *= .78 + .22 * joint + .22 * zeranaDetail.g;
     diffuseColor.rgb = mix(diffuseColor.rgb, paving, verge);
+  } else if (mode == ${ROAD_MATERIAL_MODE.boulevard}.) {
+    // Relative guides only on straight, wide roadbeds. The intersection
+    // polygon uses unpainted asphalt. Crossing paint has its own projection.
+    float station=vZeranaRoad.x;
+    float dash=1.-smoothstep(.15,.15+clamp(alongAA/8.,.001,.18),abs(fract(station/8.)-.5));
+    float divider=1.-smoothstep(.007,.007+antialias,abs(across-.26));
+    float edge=1.-smoothstep(.009,.009+antialias,abs(across-.78));
+    float gutter=smoothstep(.88,.995,across);
+    float wear=.48+.50*smoothstep(.18,.79,zeranaDetail.r*.55+pores.g*.45);
+    diffuseColor.rgb*=1.-.24*gutter;
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.62,.60,.54),max(dash*divider,edge)*paintRange*wear);
   } else if (mode > .5 && mode < 2.5) {
     float shoulder = 1.0 - smoothstep(.012, .012 + antialias, abs(across - .89));
     float dashDistance = abs(fract(vZeranaRoad.x / 8.0) - .5);
@@ -415,49 +448,57 @@ const DISTRICT_GROUND = paths => /* glsl */`
   float soil = smoothstep(.10,.8,frontage.a)*(.63+.27*zeranaDetail.r);
   diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.118,.087,.049)*(.8+.34*zeranaDetail.g),soil);
 
-  // Square slabs on the sidewalk, a lighter border at the asphalt seam.
-  vec2 slabs = grid * axisMetric * 1.75;
-  vec2 mortarDistance = abs(fract(slabs + .5) - .5);
-  vec2 mortarAA = clamp(fwidth(slabs), vec2(.005), vec2(.23));
-  vec2 joint = smoothstep(vec2(.017), vec2(.017) + mortarAA, mortarDistance);
+  // The concrete scan supplies the aggregate, the joints follow the ground.
   float curb = 1.0 - smoothstep(.13 - edgeAA, .20 + edgeAA, abs(edge));
   vec3 slab = vec3(.37, .36, .327) * (.85 + .30 * zeranaDetail.r + .13 * zeranaDetail.g);
-  slab *= mix(.72, 1.0, min(joint.x, joint.y));
+  slab *= zeranaSlabs(projected,metricPixel,vec2(1.5,2.5),pores.rg,slabSlope);
+  slabSlope*=max(pavement,frontage.r)*(1.-frontage.g);
   slab = mix(slab, vec3(.52, .49, .42), curb * .72);
   diffuseColor.rgb = mix(diffuseColor.rgb, slab, max(pavement, frontage.r));
   vec3 driveway = vec3(.245,.224,.194) * (.81 + .26 * zeranaDetail.r + .18 * zeranaDetail.g);
   diffuseColor.rgb = mix(diffuseColor.rgb, driveway, frontage.g);
 `;
 
-/** Project in ECEF for stable depth and phase at boundaries and floating-origin
- * rebases. The anchor translation is reduced modulo the texture repeat before
- * conversion to Float32. No Earth-size position enters the shader. */
-export function addSurfaceDetail(material, detail, anchor, kind, district = null, cover = null, scans = null, courts = null, sky = null, parking = null) {
+// A shared tangent plane keeps slabs square even far from the equator. Pick
+// it once per patch, never per cell or rebase. Quantize the initial location
+// so starting a second walk in the same neighbourhood keeps the same joints.
+export function surfaceFrame({geodetic}) {
+  const step = Math.PI / 720;
+  const snap = angle => Math.round(angle/step)*step;
+  return createGeoAnchor({longitudeRad:snap(geodetic.longitudeRad),
+    latitudeRad:snap(geodetic.latitudeRad),ellipsoidHeightMeters:0});
+}
+
+export function addSurfaceDetail(material, detail, anchor, kind,
+  {frame=anchor,district,cover,scans,courts,sky,parking,trees}={}) {
   const sport = cover && courts;
   const road = kind === 'road' || kind === 'district-road';
   const earthBank = kind === 'shore-earth';
   const retaining = kind === 'retaining-wall';
   const shore = kind === 'shore-wall' || earthBank;
+  const street = (road || kind==='ground' || district) && sky?.uniforms?.zeranaFieldFrame;
   const wetRoad = road && sky;
+  const hardSurface = road ? 'asphalt ? 1. : concrete ? .52 : 0.' :
+    district ? '.52*max(pavement,frontage.r)' :
+    cover ? `(coverId==${id('ASPHALT')} || coverId==${id('HARDSCAPE')}) ? .92 :
+      (coverId==${id('CONCRETE')} || coverId==${id('PAVERS')}) ? .50 : 0.` : '0.';
   const scanned = scans && (road || cover || district || shore || retaining);
-  const scanSample = cover ? sampleGroundScan :
+  const scanSample = cover ? sampleGroundScan : district ? sampleDistrictScan :
     shore ? sampleScan.replace('if(scanWeight>0.)','scanWeight*=.42; if(scanWeight>0.)') : sampleScan;
   const scanColor = scanned ? /* glsl */`
-    // ECEF phase is shared across cells. Sample the dominant plane at metre scale.
-    vec2 projected = weights.x > max(weights.y,weights.z) ? vZeranaPosition.yz :
-      weights.y > weights.z ? vZeranaPosition.xz : vZeranaPosition.xy;
-    float scanLayer=${SCAN.asphalt}., scanPeriod=${road ? '2.7' : '4.'};
+    // Whole numbers of repeats per origin wrap, even for roads and gravel.
+    float scanLayer=${SCAN.asphalt}., scanPeriod=${road ? '128./48.' : '4.'};
     ${road ? `
       if(concrete){scanLayer=${SCAN.concrete}.; scanPeriod=2.;}
-      if(stoneSetts||settFrontage){scanLayer=${SCAN.pavers}.; scanPeriod=1.48;}
-      if(earth||ballast){scanLayer=${SCAN.gravel}.; scanPeriod=3.;}
+      if(stoneSetts||settFrontage){scanLayer=${SCAN.pavers}.; scanPeriod=128./86.;}
+      if(earth||ballast){scanLayer=${SCAN.gravel}.; scanPeriod=128./43.;}
       if(stoneWall){scanLayer=${SCAN.stone}.; scanPeriod=4.;}
     ` : shore || retaining ? `
       scanLayer=${retaining?SCAN.concrete:earthBank?SCAN.forestFloor:SCAN.stone}.; scanPeriod=${earthBank||retaining?'2.':'4.'};
     ` : district ? `
       scanLayer=${SCAN.grass}.; scanPeriod=2.;
       if(soil>.40) scanLayer=${SCAN.forestFloor}.;
-      if(max(pavement,frontage.r)>.54) scanLayer=${SCAN.pavers}.;
+      if(max(pavement,frontage.r)>.54) scanLayer=${SCAN.concrete}.;
       if(frontage.g>.55) scanLayer=${SCAN.concrete}.;
     ` : `
       bool bareBank=coverId==${id('UNKNOWN')}&&coverMoisture>0.;
@@ -474,22 +515,22 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
   const tileUv = district || cover || shore;
   const appearance = road ? ROAD(kind === 'district-road') : kind === 'imagery' ? IMAGERY :
     retaining ? RETAINING_WALL : earthBank ? EARTH_BANK : shore ? SHORE_WALL : district ? DISTRICT_GROUND(paths) : cover ? COVER_GROUND : GROUND;
-  const { ecefToEnu: r, ecef } = anchor;
-  const basis = new THREE.Matrix3().set(r[0], r[6], -r[3], r[1], r[7], -r[4], r[2], r[8], -r[5]);
-  const offset = new THREE.Vector3(
-    wrap(ecef.xMeters, PERIOD_METERS), wrap(ecef.yMeters, PERIOD_METERS), wrap(ecef.zMeters, PERIOD_METERS));
-  const roadOffset=road ? new THREE.Vector3(
-    wrap(ecef.xMeters,128)-offset.x,wrap(ecef.yMeters,128)-offset.y,wrap(ecef.zMeters,128)-offset.z) : null;
+  const {rotation,translationMeters} = frameTransform(anchor,frame);
+  const basis = new THREE.Matrix3().set(...rotation);
+  const offset = new THREE.Vector3(...translationMeters.map(value=>wrap(value,128)));
 
-  material.customProgramCacheKey = () => `zerana-surface-detail-v20/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}/${!!parking}`;
+  material.customProgramCacheKey = () => `zerana-surface-detail-v23/${!!scanned}/${kind}/${paths ? 'paths' : ''}/${cover ? 'cover' : ''}/${!!sport}/${!!wetRoad}/${!!parking}/${!!trees}/${!!street}`;
   material.onBeforeCompile = shader => {
     if(scanned)Object.assign(shader.uniforms,scans.uniforms);
-    if(wetRoad)Object.assign(shader.uniforms,sky.uniforms);
-    if(road)shader.uniforms.zeranaRoadOffset={value:roadOffset};
+    if(wetRoad||street)Object.assign(shader.uniforms,sky.uniforms);
     shader.uniforms.zeranaDetailMap = { value: detail };
     shader.uniforms.zeranaBasis = { value: basis };
     shader.uniforms.zeranaOffset = { value: offset };
     if (cover) shader.uniforms.zeranaCover = { value: cover };
+    if (trees) {
+      shader.uniforms.zeranaTrunks = trees.trunks;
+      shader.uniforms.zeranaHasTrunks = trees.hasTrunks;
+    }
     if (sport) Object.assign(shader.uniforms, sport);
     if (parking) Object.assign(shader.uniforms, parking);
     if (district) {
@@ -526,15 +567,18 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     `);
     shader.fragmentShader = /* glsl */`
       ${scanned ? scanUniforms : ''}
-      ${wetRoad ? skySampling : ''}
+      ${wetRoad||street ? skySampling : ''}
+      ${street ? groundLightingFunctions(wetRoad) : ''}
       ${road||shore ? bankWeathering : ''}
       uniform sampler2D zeranaDetailMap;
       varying vec3 vZeranaPosition;
       varying vec3 vZeranaNormal;
       ${cover ? 'varying float vZeranaSlope;' : ''}
-      ${road ? 'varying vec3 vZeranaRoad; varying float vZeranaRoadUp; uniform vec3 zeranaRoadOffset;' : ''}
+      ${road ? 'varying vec3 vZeranaRoad; varying float vZeranaRoadUp;' : ''}
       ${tileUv ? 'varying vec2 vZeranaTileUv;' : ''}
+      ${cover||district||road ? PAVING : ''}
       ${cover ? COVER_FUNCTIONS : ''}
+      ${trees ? 'uniform bool zeranaHasTrunks; uniform sampler2D zeranaTrunks;' : ''}
       ${cover && scanned ? COVER_SCAN : ''}
       ${sport ? sportPaintFunctions : ''}
       ${parking ? parkingPaintFunctions : ''}
@@ -547,12 +591,25 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
     `.replace('#include <map_fragment>',cover?'':'#include <map_fragment>').replace('#include <color_fragment>', /* glsl */`
       #include <color_fragment>
       vec3 surfacePosition = vZeranaPosition * ${1 / PERIOD_METERS};
-      vec3 weights = pow(abs(normalize(vZeranaNormal)), vec3(4.0));
-      weights /= weights.x + weights.y + weights.z;
-      ${road?'vec4':'vec3'} zeranaDetail = texture2D(zeranaDetailMap, surfacePosition.yz)${road?'':'.rgb'} * weights.x;
-      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xz)${road?'':'.rgb'} * weights.y;
-      zeranaDetail += texture2D(zeranaDetailMap, surfacePosition.xy)${road?'':'.rgb'} * weights.z;
+      vec3 plane = abs(vZeranaNormal);
+      vec2 projected = plane.y>=max(plane.x,plane.z) ? vZeranaPosition.xz :
+        plane.x>plane.z ? vZeranaPosition.yz : vZeranaPosition.xy;
+      vec2 metricPixel = fwidth(projected);
+      vec2 slabSlope=vec2(0.);
+      mat2 slabJacobian=mat2(dFdx(projected),dFdy(projected));
+      ${road?'mat2 roadJacobian=mat2(dFdx(vZeranaRoad.xy),dFdy(vZeranaRoad.xy));':''}
       float distanceMeters = length(vViewPosition);
+      vec4 zeranaDetail = texture2D(zeranaDetailMap,projected*${1/PERIOD_METERS});
+      // One shared mip chain, two scales. Rotate the fine pass to separate
+      // aggregate from stains. Its coefficients also tile every 128 m.
+      vec2 fineUv = mat2(.625,.375,-.375,.625)*projected;
+      vec3 pores = texture2D(zeranaDetailMap,fineUv).rgb-.5;
+      float fineFade = 1.-smoothstep(4.,22.,distanceMeters);
+      float fineGrain = pores.g+.38*pores.r;
+      float relief = 0.;
+      // Only differentiate continuous fields, never a material ID or a decal.
+      vec2 fineSlope = vec2(dFdx(fineGrain),dFdy(fineGrain));
+      vec2 broadSlope = vec2(dFdx(zeranaDetail.g),dFdy(zeranaDetail.g));
       ${cover ? `float coverId,coverInfluence,coverMoisture;
         vec3 coverBlend;
         diffuseColor.rgb*=zeranaGroundCover(vZeranaTileUv,zeranaDetail.rg,1.-smoothstep(17.,66.,distanceMeters),coverId,coverInfluence,coverMoisture,coverBlend);` : ''}
@@ -560,50 +617,62 @@ export function addSurfaceDetail(material, detail, anchor, kind, district = null
       ${district ? '' : scanColor}
       ${appearance}
       ${district ? scanColor : ''}
+      ${trees ? `if(zeranaHasTrunks && distanceMeters<42. && !zeranaHardEdge(coverId)) {
+        float contact=textureLod(zeranaTrunks,vZeranaTileUv,0.).r;
+        float range=1.-smoothstep(24.,42.,distanceMeters);
+        float pit=smoothstep(.32,.43,contact+.12*pores.r+.08*(zeranaDetail.g-.5));
+        float rim=smoothstep(.23,.32,contact)-smoothstep(.34,.44,contact);
+        bool paved=coverId==${id('CONCRETE')} || coverId==${id('PAVERS')} || coverId==${id('HARDSCAPE')};
+        vec3 mulch=vec3(.113,.066,.032)*(.46+.83*zeranaDetail.g+.32*zeranaDetail.r+.7*pores.g);
+        if(paved) diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.18,.16,.13),rim*range);
+        diffuseColor.rgb=mix(diffuseColor.rgb,mulch,pit*range*(paved ? 1. : .55));
+        diffuseColor.rgb*=1.-.73*smoothstep(.28,.92,contact)*range;
+      }` : ''}
+      float grit = (${road ? 'steelRail ? .08 : earth||ballast ? .72 : asphalt ? .57 : .32'
+        : cover ? `coverId==${id('WATER')} ? 0. : clamp(relief*22.+.19,.25,.78)`
+        : district ? 'mix(.62,.32,max(pavement,frontage.r))' : '.37'}) * fineFade;
+      vec2 grainDerivative = broadSlope*relief+fineSlope*(.0038*grit)+slabSlope*slabJacobian;
+      ${scanned&&(cover||district) ? 'grainDerivative+=.004*vec2(dFdx(turfFibre),dFdy(turfFibre));' : ''}
+      diffuseColor.rgb *= 1.+fineGrain*grit;
       ${sport ? sportPaint : ''}
       ${parking ? parkingPaint : ''}
       ${road ? roadWear : ''}
       ${wetRoad ? roadWetness : ''}
+      ${street&&!road ? `
+        if(plane.y>.65){
+          float wet=districtWeather.x*(.52+.25*zeranaDetail.r);
+          diffuseColor.rgb*=1.-wet*.37;
+          if(districtWeather.y>.001){
+            float dust=smoothstep(.15,.64,zeranaDetail.b+.21*districtWeather.y+.24*(zeranaDetail.r-.5));
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.65,.71,.76),dust*districtWeather.y*.86);
+          }
+        }` : ''}
     `);
-    if (cover) shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', /* glsl */`
+    shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', /* glsl */`
       #include <roughnessmap_fragment>
-      roughnessFactor *= coverRoughness;
+      ${cover ? 'roughnessFactor *= coverRoughness;' : ''}
+      ${scanned ? 'roughnessFactor=mix(roughnessFactor,max(.45,scanSurface.b),scanWeight*.8);' : ''}
+      roughnessFactor = clamp(roughnessFactor + grit*(.27*pores.g-.18*pores.b),.08,1.);
     `).replace('#include <normal_fragment_maps>', /* glsl */`
       #include <normal_fragment_maps>
-      ${COVER_NORMAL}
+      ${GRAIN_NORMAL}
+      ${scanned ? scanNormal : ''}
+      ${wetRoad ? 'normal = normalize(mix(normal,nonPerturbedNormal,pooling*.67));' : ''}
     `);
-    if(scanned){
-      // Append after the existing cover roughness and normal adjustments.
-      const rough = cover ? 'roughnessFactor *= coverRoughness;' : '#include <roughnessmap_fragment>';
-      const normals = cover ? COVER_NORMAL : '#include <normal_fragment_maps>';
-      shader.fragmentShader=shader.fragmentShader.replace(rough,rough+'\nroughnessFactor=mix(roughnessFactor,max(.45,scanSurface.b),scanWeight*.8);')
-        .replace(normals,normals+'\n'+scanNormal);
-    }
     if(shore||road)shader.fragmentShader=shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
       #include <metalnessmap_fragment>
       roughnessFactor=mix(roughnessFactor,.53,${shore?'weathering.x':'quayFilm'}*.68);
       ${road?'if(steelRail) roughnessFactor=.43;':''}
     `);
     if(wetRoad){
-      const currentNormals=scanned ? scanNormal : '#include <normal_fragment_maps>';
-      shader.fragmentShader=shader.fragmentShader.replace(currentNormals,`${currentNormals}
-        normal = normalize(mix(normal,nonPerturbedNormal,pooling*.67));
-      `).replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
+      shader.fragmentShader=shader.fragmentShader.replace('#include <metalnessmap_fragment>',`#include <metalnessmap_fragment>
         roughnessFactor = mix(roughnessFactor,.23,pooling*.88+damp*.10);
-      `).replace('#include <opaque_fragment>',`
-        if (pooling>.03 || damp>.15){
-          vec3 eye=normalize(vViewPosition);
-          vec3 waterNormal=normalize(mix(nonPerturbedNormal,normal,.25));
-          vec3 ray=inverseTransformDirection(reflect(-eye,waterNormal),viewMatrix);
-          vec3 reflected=sampleStreetSky(ray);
-          float grazing=pow(1.-clamp(dot(waterNormal,eye),0.,1.),5.);
-          float exposure=1.-.52*districtSkyNight;
-          float sheen=pooling*(.048+.34*grazing)+damp*(.015+.043*grazing);
-          outgoingLight=mix(outgoingLight,reflected,exposure*sheen);
-        }
-        #include <opaque_fragment>
       `);
     }
+    if(street)shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      ${groundLighting(wetRoad,hardSurface)}
+      #include <opaque_fragment>
+    `);
   };
   return material;
 }

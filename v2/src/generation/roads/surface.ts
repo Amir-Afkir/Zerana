@@ -11,12 +11,11 @@ import { roadFootprints, collectRoadCrossings, footprintFrame, FOOTPRINT_LIMITS,
 import type { RoadFootprint } from './footprint.js';
 import { railFootprints } from './rail-footprint.js';
 import type { RoadSurfaceStyle } from './surface-style.js';
-import { signedArea, partitionConvex, intersectConvex } from './convex.js';
+import { cross2, signedArea, partitionConvex, intersectConvex } from './convex.js';
 import type { Point2, ConvexPolygon } from './convex.js';
 import type { StreetCrossingMarking, StreetDetailsOptions } from './street-layout.js';
 import { approachContactFootprint } from './approach-contact.js';
 import type { HeightTriangle, RoadApproachTriangle } from './approach-contact.js';
-import { buildStreetGuide, validStreetGuide } from './street-guide.js';
 
 export const ROAD_SURFACE_LIMITS = Object.freeze({ maxVertices: 24000, maxTriangles: 24000, maxTrianglePieces: 192,
   maxOperations: 150000, maxBytes: 2 * 1024 * 1024, residentBytes: 8 * 1024 * 1024 });
@@ -32,7 +31,7 @@ export interface RoadSurfacePacket {
   readonly cellKey: string;
   readonly terrainSourceId: string;
   readonly surfaceAuthority: 'visual-on-terrain';
-  readonly widthAuthority: 'estimated-horizontal-meters';
+  readonly widthAuthority: 'estimated-horizontal-meters' | 'survey-with-fallback';
   readonly positions: Float32Array; readonly normals: Float32Array;
   readonly colors: Float32Array; readonly uvs: Float32Array;
   /** Path axes (linear or radial at an unpaved join), plus material detail mode. */
@@ -40,7 +39,6 @@ export interface RoadSurfacePacket {
   readonly indices: Uint16Array;
   /** Raised pavement/ramp triangles, in the same frame and vertex buffer. */
   readonly walkableIndices: Uint16Array;
-  readonly streetGuide?: Float64Array;
   readonly bridges?: { readonly keys: readonly string[]; readonly triangleCount: number;
     readonly structures?: readonly RoadSurfaceBridge[] };
   readonly buildingShellTriangles?: number;
@@ -51,7 +49,6 @@ export interface RoadSurfacePacket {
 export function roadSurfaceBytes(p: RoadSurfacePacket): number {
   return p.positions.byteLength + p.normals.byteLength + p.colors.byteLength + p.uvs.byteLength +
     p.paintCoordinates.byteLength + p.indices.byteLength + p.walkableIndices.byteLength +
-    (p.streetGuide?.byteLength??0) +
     p.sourceTiles.reduce((n, s) => n + 48 + s.length * 2, 0) +
     (p.bridges?.keys.reduce((n,key)=>n+40+key.length*2,64)??0) +
     (p.bridges?.structures?.reduce((n, bridge) => n + 80 + 2 * (bridge.key.length + bridge.kind.length + bridge.use.length), 0) ?? 0) + 1024;
@@ -70,6 +67,7 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
   const gridY = (v: number) => v * scale - t.id.y * n;
   const gridPoint = (p: Point2): Point2 => [gridX(p[0]), gridY(p[1])];
   const crossings = street ? street.crossings ?? collectRoadCrossings(graph, t.id, street.crossingPoints) : [];
+  const surveyed=street?.surveyed??[];
   const roads = roadFootprints(graph, t.id, street && {...street, crossings});
   const {near, overlaps} = footprintFrame(t.id, false);
   const rails = railFootprints(graph, near, overlaps, metricAt);
@@ -86,7 +84,7 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
     frontages.push({key:`sett-frontage/${index}`,polygon:area>0?polygon:polygon.reverse(),style:SETT_FRONTAGE_STYLE});
   }
   // Frontages occupy the remaining terrain between the carriageway and the wall.
-  const primitives = [...roads, ...rails.filter(f => f.style.paintMode === ROAD_MATERIAL_MODE.ballast), ...frontages].map(toGridFootprint);
+  const primitives = [...surveyed, ...roads, ...rails.filter(f => f.style.paintMode === ROAD_MATERIAL_MODE.ballast), ...frontages].map(toGridFootprint);
   const steel = rails.filter(f => f.style.paintMode === ROAD_MATERIAL_MODE.steelRail).map(toGridFootprint);
   const primitiveCount = primitives.length + steel.length;
   if (primitiveCount > FOOTPRINT_LIMITS.maxPrimitives) throw new Error('ROAD_SURFACE_PRIMITIVE_BUDGET');
@@ -131,6 +129,7 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
   }
   const positions: number[] = [], normals: number[] = [], colors: number[] = [], uvs: number[] = [], paint: number[] = [];
   const indices: number[] = [], walkableIndices: number[] = [], vertices = new Map<string, number>();
+  const budget=street?.roadAndColliderBudgetBytes??Infinity;
   const tuple = new Float32Array(14);
   const tupleBits = new Uint32Array(tuple.buffer);
   const mercatorPoint = ([x, y]: Point2): Point2 => [(x + t.id.x * n) / scale, (y + t.id.y * n) / scale];
@@ -147,11 +146,20 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
     const a = y * (n + 1) + x, b = a + 1, c = a + n + 1, d = c + 1;
     return half === 0 ? [a, c, b] : [b, c, d];
   };
+  // Most of a surveyed sidewalk or avenue consists of uncut grid faces.
+  // Cache only integer vertices with the exact same material projection.
+  const gridVertices=new Map<RoadSurfaceStyle,Map<number,number>>();
   const emit = (polygon: ConvexPolygon, x: number, y: number, half: number, style: RoadSurfaceStyle,
     projection: RoadFootprint['paintProjection'], heightAt: RoadFootprint['heightAt'], visualLift = 0): void => {
     if (signedArea(polygon) <= 1e-18) return;
     const ids = terrainVertices(x, y, half);
-    const vertex = (p: Point2): void => {
+    const vertex = (p: Point2): number => {
+      const gridKey=style.widthProvenance==='surveyed'&&style.paintMode!==4&&
+        Number.isInteger(p[0])&&Number.isInteger(p[1]) ? p[1]*(n+1)+p[0] : -1;
+      if(gridKey>=0){
+        const cached=gridVertices.get(style)?.get(gridKey);
+        if(cached!==undefined)return cached;
+      }
       const weights = terrainWeights(x, y, half, p);
       if (weights.some(w => w < -1e-8 || w > 1 + 1e-8)) throw new Error('ROAD_SURFACE_OUTSIDE_TRIANGLE');
       const pos = [0, 0, 0], normal = [0, 0, 0];
@@ -202,13 +210,27 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
         uvs.push(tuple[9]!, tuple[10]!);
         paint.push(tuple[11]!, tuple[12]!, tuple[13]!);
       }
-      if (indices.length >= ROAD_SURFACE_LIMITS.maxTriangles * 3) throw new Error('ROAD_SURFACE_TRIANGLE_BUDGET');
-      indices.push(index);
+      if(gridKey>=0){
+        let byPoint=gridVertices.get(style);
+        if(!byPoint)gridVertices.set(style,byPoint=new Map());
+        byPoint.set(gridKey,index);
+      }
+      return index;
     };
+    // Consecutive triangles in a clipped polygon share the pivot and
+    // previous rim vertex, including all of their projected attributes.
+    let pivot: number | undefined, previous: number | undefined;
     for (let i = 1; i + 1 < polygon.length; i++) {
       // CCW east/south parameter space -> reverse for +Up Three normals.
-      if (Math.abs(signedArea([polygon[0]!, polygon[i]!, polygon[i + 1]!])) <= 1e-18) continue;
-      vertex(polygon[0]!); vertex(polygon[i + 1]!); vertex(polygon[i]!);
+      if (Math.abs(signedArea([polygon[0]!, polygon[i]!, polygon[i + 1]!])) <= 1e-18) {
+        previous = undefined;
+        continue;
+      }
+      if (indices.length >= ROAD_SURFACE_LIMITS.maxTriangles * 3) throw new Error('ROAD_SURFACE_TRIANGLE_BUDGET');
+      pivot ??= vertex(polygon[0]!);
+      const next = vertex(polygon[i + 1]!);
+      indices.push(pivot, next, previous ?? vertex(polygon[i]!));
+      previous = next;
       if (heightAt) {
         const [a,b,c]=indices.slice(-3).map(id=>id*3);
         const ab=[positions[b!]!-positions[a!]!,positions[b!+1]!-positions[a!+1]!,positions[b!+2]!-positions[a!+2]!];
@@ -271,7 +293,15 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
       }
       for (const index of candidates) {
         const primitive = primitives[index]!;
-        const clip = intersectConvex(primitive.polygon, triangle);
+        let interior=index<surveyed.length, outside=false;
+        if(interior)for(let k=0;k<primitive.polygon.length;k++){
+          const a=primitive.polygon[k]!,b=primitive.polygon[(k+1)%primitive.polygon.length]!;
+          const v0=cross2(a,b,triangle[0]),v1=cross2(a,b,triangle[1]),v2=cross2(a,b,triangle[2]);
+          if(v0<=0&&v1<=0&&v2<=0){outside=true;break;}
+          if(v0<0||v1<0||v2<0)interior=false;
+        }
+        if(outside)continue;
+        const clip = interior ? triangle : intersectConvex(primitive.polygon, triangle);
         if (!clip.length) continue;
         const draw = (polygon: ConvexPolygon): void => {
           const {style, paintProjection, heightAt} = primitive;
@@ -305,21 +335,30 @@ export function buildRoadSurface(graph: RoadGraph, t: TerrainCellPacket,
               paint(visible);
           }
         };
+        if(interior){
+          for(const piece of uncovered)draw(piece);
+          break;
+        }
         uncovered = reserve(uncovered, clip, draw);
         if (!uncovered.length) break;
       }
+      // Surveyed curbs use a packed median BVH. Each non-root leaf has
+      // >=4 faces, so allow 40*2/4+4 bytes per face plus the index buffer.
+      // The fixed reserve covers the single-leaf case. Keep legacy margins.
+      const walkableBytesPerIndex=surveyed.length ? 10 : 22;
+      if(56*vertices.size+2*indices.length+walkableBytesPerIndex*walkableIndices.length+1024>=budget)
+        throw new Error('ROAD_SURFACE_BYTES_BUDGET');
     }
   }
   const packet: RoadSurfacePacket = { schema: 'zerana-road-surface-v2', styleVersion: ROAD_STYLE_VERSION,
     cellKey: roadCellKey(t.id), terrainSourceId: t.sourceId, surfaceAuthority: 'visual-on-terrain',
-    widthAuthority: 'estimated-horizontal-meters', positions: new Float32Array(positions),
+    widthAuthority: surveyed.length ? 'survey-with-fallback' : 'estimated-horizontal-meters', positions: new Float32Array(positions),
     normals: new Float32Array(normals), colors: new Float32Array(colors), uvs: new Float32Array(uvs),
     paintCoordinates: new Float32Array(paint),
     indices: new Uint16Array(indices), walkableIndices: new Uint16Array(walkableIndices),
-    ...(street?.streetDetails ? {streetGuide:buildStreetGuide(graph,t.id)} : {}),
     triangleCount: indices.length / 3, primitiveCount,
     junctionCount: primitives.filter(p => p.key.startsWith('node/')).length,
-    estimatedWidthCount: primitiveCount, sourceTiles: [...graph.sourceTiles] };
+    estimatedWidthCount: primitiveCount-surveyed.length, sourceTiles: [...graph.sourceTiles] };
   validateRoadSurface(packet, t);
   return packet;
 }
@@ -342,7 +381,7 @@ function validBridgeStructures(bridges: NonNullable<RoadSurfacePacket['bridges']
 export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket): void {
   if (!p || p.schema !== 'zerana-road-surface-v2' || p.styleVersion !== ROAD_STYLE_VERSION ||
       p.cellKey !== roadCellKey(t.id) || p.terrainSourceId !== t.sourceId ||
-      p.surfaceAuthority !== 'visual-on-terrain' || p.widthAuthority !== 'estimated-horizontal-meters' ||
+      p.surfaceAuthority !== 'visual-on-terrain' || !['estimated-horizontal-meters','survey-with-fallback'].includes(p.widthAuthority) ||
       ![p.positions, p.normals, p.colors, p.uvs, p.paintCoordinates].every(a => a instanceof Float32Array) ||
       p.positions.length % 3 !== 0 || p.positions.length / 3 > ROAD_SURFACE_LIMITS.maxVertices ||
       p.normals.length !== p.positions.length || p.colors.length !== p.positions.length ||
@@ -352,7 +391,6 @@ export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket):
       p.indices.some(i => i >= p.positions.length / 3) || p.triangleCount !== p.indices.length / 3 ||
       !(p.walkableIndices instanceof Uint16Array) || p.walkableIndices.length % 3 !== 0 ||
       p.walkableIndices.length > p.indices.length || p.walkableIndices.some(i => i >= p.positions.length / 3) ||
-      (p.streetGuide!==undefined&&!validStreetGuide(p.streetGuide,t.id))||
       (p.buildingShellTriangles!==undefined&&(!Number.isSafeInteger(p.buildingShellTriangles)||
         p.buildingShellTriangles<1||p.buildingShellTriangles*3>p.walkableIndices.length))||
       (p.bridges!==undefined&&(!p.bridges||!Array.isArray(p.bridges.keys)||!p.bridges.keys.length||p.bridges.keys.length>64||
@@ -361,11 +399,11 @@ export function validateRoadSurface(p: RoadSurfacePacket, t: TerrainCellPacket):
         p.bridges.triangleCount<1||p.bridges.triangleCount>p.triangleCount||!validBridgeStructures(p.bridges)))||
       ![p.primitiveCount,p.junctionCount,p.estimatedWidthCount].every(n => Number.isSafeInteger(n) && n >= 0) ||
       p.primitiveCount > FOOTPRINT_LIMITS.maxPrimitives || p.junctionCount > p.primitiveCount ||
-      p.estimatedWidthCount !== p.primitiveCount ||
+      (p.widthAuthority==='survey-with-fallback' ? p.estimatedWidthCount>=p.primitiveCount : p.estimatedWidthCount!==p.primitiveCount) ||
       p.colors.some(v => v < 0 || v > 1) ||
       !Array.isArray(p.sourceTiles) || p.sourceTiles.length > 16 || p.sourceTiles.some(s => typeof s !== 'string' || s.length > 128) ||
       ![p.positions, p.normals, p.colors, p.uvs, p.paintCoordinates].every(a => a.every(Number.isFinite)) ||
-      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > ROAD_MATERIAL_MODE.settFrontage)) ||
+      p.paintCoordinates.some((v, i) => i % 3 === 2 && (!Number.isInteger(v) || v < 0 || v > (p.widthAuthority==='survey-with-fallback' ? ROAD_MATERIAL_MODE.boulevard : ROAD_MATERIAL_MODE.settFrontage))) ||
       p.uvs.some(v => v < -1e-7 || v > 1 + 1e-7) || roadSurfaceBytes(p) > ROAD_SURFACE_LIMITS.maxBytes)
     throw new Error('ROAD_SURFACE_PACKET_CONTRACT');
   // The collider is a subsequence of the visible triangles, never a second mesh.

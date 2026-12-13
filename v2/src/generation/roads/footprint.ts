@@ -47,12 +47,12 @@ function side(p: Point2, delta: Point2, radius: number): Point2 {
   if (length < 1e-9) throw new Error('ROAD_SURFACE_ZERO_SEGMENT');
   return [-y / length * radius, x / length * radius];
 }
-export function footprintFrame(cell: WorldCellId, details: boolean) {
+export function footprintFrame(cell: WorldCellId, details: boolean, reach = 0) {
   const n = 2 ** cell.level, center: Point2 = [(cell.x + .5) / n, (cell.y + .5) / n];
   const m = metricAt([center[0], center[1] > .5 ? (cell.y + 1) / n : cell.y / n]);
   // Keep source context for curb relief, crossing ramps, and corner joins.
-  const marginX = (MAX_ROAD_WIDTH_METERS / 2 + (details ? 5 : 1)) / m[0];
-  const marginY = (MAX_ROAD_WIDTH_METERS / 2 + (details ? 5 : 1)) / m[1];
+  const marginX = Math.max(reach, MAX_ROAD_WIDTH_METERS / 2 + (details ? 5 : 1)) / m[0];
+  const marginY = Math.max(reach, MAX_ROAD_WIDTH_METERS / 2 + (details ? 5 : 1)) / m[1];
   const xmin = cell.x / n - marginX, xmax = (cell.x + 1) / n + marginX;
   const ymin = cell.y / n - marginY, ymax = (cell.y + 1) / n + marginY;
   const near = (p: Point2): Point2 => [p[0] + Math.round(center[0] - p[0]), p[1]];
@@ -65,8 +65,8 @@ export function footprintFrame(cell: WorldCellId, details: boolean) {
 /** Pick crossing directions from the full graph, including link roads
  * later assigned to bridge approach meshes. */
 export function collectRoadCrossings(graph: RoadGraph, cell: WorldCellId,
-  points: readonly StreetCrossingPoint[] = [], observed?: readonly StreetCrossingTrace[]): readonly StreetCrossingMarking[] {
-  const {near, overlaps} = footprintFrame(cell, true);
+  points: readonly StreetCrossingPoint[] = [], observed?: readonly StreetCrossingTrace[], reach = 0): readonly StreetCrossingMarking[] {
+  const {near, overlaps} = footprintFrame(cell, true, reach);
   const segments: StreetSegment[] = [];
   for (const edge of graph.edges) {
     const style = resolveRoadSurfaceStyle(edge.attributes);

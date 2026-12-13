@@ -1,6 +1,10 @@
+import { COLLISION } from '../../src/physics/terrain-physics.ts';
+import { cachedStreetSurvey, loadStreetSurvey, STREET_SURVEY_CREDIT, STREET_SURVEY_VERSION, streetSurveyBytes } from '../regional/streets/survey.mjs';
+import { streetLayout } from '../regional/streets/layout.mjs';
 import { geodeticToEcef } from '../../src/geo/ecef.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 import { RoadSource, planRoadTiles } from '../roads/road-source.mjs';
+import { playableVolumes } from '../buildings/scenery-envelopes.mjs';
 import { stitchBuildingTiles } from '../buildings/building-seams.mjs';
 import { loadMapboxPatch, warmMapboxElevation } from '../providers/mapbox-raster.mjs';
 import { WeightedLru } from '../../src/streaming/weighted-lru.ts';
@@ -14,7 +18,10 @@ import { canonicalReadSet } from '../../src/generation/roads/snapshot-readset.ts
 import { buildEnvironmentPacket } from '../../src/generation/environment/debug-packet.ts';
 import { clipEnvironmentCell } from '../../src/generation/environment/kernel.ts';
 import { buildLandCover, LAND_COVER_VERSION } from '../../src/generation/environment/land-cover.ts';
+import { inManhattan, MANHATTAN_STREET_REVISION } from '../../src/generation/dressing/manhattan.ts';
 import { inferUrbanGround } from '../../src/generation/environment/urban-ground.ts';
+import { streetStairs, subwayCredit } from '../regional/streets/subway.mjs';
+import { curbBays } from '../../src/generation/dressing/curb-bays.ts';
 import { realStreetDressing } from '../../src/generation/dressing/street-greenery.ts';
 import { buildTerrainCell } from '../../src/generation/terrain/terrain-builder.ts';
 import { cutTerrainForRoads } from '../../src/generation/terrain/road-contact.ts';
@@ -333,7 +340,7 @@ export class HydroSource {
     const withWalls=bridgeEstimate+(retainingWalls.length?wallBytes:0);
     const keepAccess=withWalls+accessBytes+(footprintTile?.buildingBytes??0)<=WATER_LIMITS.regionBytes;
     const estimate=withWalls+(keepAccess?accessBytes:0);
-    const buildingFootprints=estimate+(footprintTile?.buildingBytes||0)<=WATER_LIMITS.regionBytes?footprintTile?.buildings||[]:[];
+    const buildingFootprints=estimate+(footprintTile?.buildingBytes||0)<=WATER_LIMITS.regionBytes?playableVolumes(footprintTile):[];
     const buildingsBytes=buildingFootprints.length?(footprintTile?.buildingBytes||0):0;
     const scale=2**z;
     const localBasins=profile.footprints.filter(f=>f.kind==='COMPACT_STANDING_WATER'&&f.core[0]*scale===x&&f.core[1]*scale===y);
@@ -408,7 +415,7 @@ export class HydroSource {
   }
   /** Borrow the snapshots already resident in the worker. A missed cache entry
    * leaves the sector's relief visible until another terrain job reads it. */
-  sceneryContext(job) {
+  sceneryContext(job,{buildingsOnly=false}={}) {
     const {id,cacheKey}=regionAddress(job.id,job.visuals===true,job.engineering===true);
     const region=this.regions.get(cacheKey), cache=this.roads.cache;
     if(!region||!cache)return null;
@@ -435,7 +442,7 @@ export class HydroSource {
         const available=tiles.map(tile=>readRawTile(sourceTileKey(tile))).filter(Boolean);
         const joined=stitchBuildingTiles(available);
         stitched=new Map(joined.map(tile=>[sourceTileKey(tile),tile.buildings??[]]));
-        if(joined.some(tile=>tile.buildings?.length))facadeContext={
+        if(!buildingsOnly&&joined.some(tile=>tile.buildings?.length))facadeContext={
           roadGraph:buildRoadGraph(available),accessBarriers:facadeBarriers(available),
           footprints:joined.flatMap(tile=>tile.buildings??[])};
       }
@@ -459,7 +466,8 @@ export class HydroSource {
       const waterSurvey=[waterTile?.surveyedWaterBounds&&COMBLEUX_WATER_REVISION,waterTile?.bionneStreamRevision]
         .filter(Boolean).map(revision=>`/${revision}`).join('');
       const streetSurvey=job.visuals&&royaleAvignonStreet({level:tile.z,x:tile.x,y:tile.y})?`/${ROYALE_AVIGNON_REVISION}`:'';
-      const revision=`${HYDRO_VERSION}/${LAND_COVER_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}${visualRevisions}${waterSurvey}${streetSurvey}`;
+      const outlines=cachedStreetSurvey({level:tile.z,x:tile.x,y:tile.y});
+      const revision=`${HYDRO_VERSION}/${LAND_COVER_VERSION}/${vector}/${elevation.sha256}${surveyRevision}${elevationSurvey}${visualRevisions}${waterSurvey}${streetSurvey}${outlines?"/"+STREET_SURVEY_VERSION:""}`;
       return [{key,revision,elevation,tile:()=>readTile(key)}];
     });
     return {source:region.quaySource,attributions:region.attributions,profile:region.profile,landscape:region.landscape,
@@ -493,6 +501,7 @@ export class HydroSource {
     if(job.source!=='mapbox'||job.allowPreview!==true||job.hydro!==true)throw new Error('HYDRO_PREVIEW_CONTRACT');
     if(![19,21].includes(job.id.level)||job.subdivisions!==32)throw new Error('HYDRO_RESOLUTION_REQUIRED');
     this.useToken(job.token);
+    const surveyTask=loadStreetSurvey(job.id);
     const start=performance.now(),r=await this.region(job.id,job.token,signal,consume,job.visuals===true,job.engineering===true,onRelief,job.earlyRelief===true);
     onRegionReady?.(performance.now()-start);
     let maxDeltaMeters=0,engineeredSamples=0;
@@ -512,7 +521,15 @@ export class HydroSource {
     const orleansArc=job.visuals ? r.orleansArc : undefined;
     const arcDatum=orleansArc?.placeArcDatum(r.raw,job.id);
     const arcCell=arcDatum===undefined?undefined:orleansArc.placeArcCell(job.id,arcDatum);
-    const sampler=new TerrainSampler(source,undefined,{allowUnresolvedDatumPreview:true});
+    // Keep the original survey grid when hydrology left every sample
+    // untouched. Include the halo so a neighbouring shore cannot be missed.
+    let unchanged=!r.field&&!r.roadCut;
+    const gridSource=unchanged ? {...source,heightAt:position=>{
+      const sample=r.source.sample(position);
+      if(!Object.is(sample.heightMeters,sample.rawHeightMeters))unchanged=false;
+      return sample.heightMeters;
+    }} : source;
+    const sampler=new TerrainSampler(gridSource,undefined,{allowUnresolvedDatumPreview:true});
     let packet;try{packet=buildTerrainCell(job.id,sampler,32);}finally{sampler.clear();}
     abort(signal);
     const openWaterTriangles=r.region.geometry.basins.length?[]:null;
@@ -522,7 +539,6 @@ export class HydroSource {
     const cellScale=2**job.id.level;
     const islandBed=r.source.islandBedSupport(job.id.x/cellScale,job.id.y/cellScale,
       (job.id.x+1)/cellScale,(job.id.y+1)/cellScale);
-    const rawPositions=new Float32Array(packet.positions.length),rawHeightsMeters=new Float64Array(packet.heightsMeters.length);
     const quayShoulder=surveyedQuayShoulder(job.id,packet.subdivisions,r.retainingWalls);
     const stoneGrade=r.elevationSurveys.some(survey=>survey.id.startsWith('combleux-lidar/'))?surveyedStoneBankGrade(job.id):null;
     const naturalGrade=r.elevationSurveys.some(survey=>survey.touches===ivoirieReliefTouches)?surveyedIvoirieBankGrade(job.id):null;
@@ -530,7 +546,11 @@ export class HydroSource {
     const restoreShoulder=shoulders.length?(u,v,base,observed)=>
       shoulders.reduce((height,grade)=>Math.max(height,grade(u,v,base,observed)),base):null;
     const restoreBanks=roads.length>0||compactBasins||restoreShoulder!==null;
-    const dryPositions=restoreBanks||islandBed?packet.positions.slice():null;
+    const reuseGrid=unchanged&&!islandBed&&!restoreShoulder;
+    // Heights are transferred separately, positions stay private to the proofs.
+    const rawHeightsMeters=reuseGrid?packet.heightsMeters.slice():new Float64Array(packet.heightsMeters.length);
+    const rawPositions=reuseGrid?packet.positions:new Float32Array(packet.positions.length);
+    const dryPositions=!reuseGrid&&(restoreBanks||islandBed)?packet.positions.slice():null;
     const islandRim=islandBed?{
       vertices:new Set(),dryPositions:r.roadCut?new Float32Array(packet.positions.length):rawPositions,
     }:null;
@@ -547,7 +567,7 @@ export class HydroSource {
       const target=cutHeight<rawHeight||compact&&r.field ? base+(cutHeight-sample.heightMeters) : rawHeight;
       return {influence,target};
     };
-    for(let y=0;y<=32;y++)for(let x=0;x<=32;x++){
+    if(!reuseGrid)for(let y=0;y<=32;y++)for(let x=0;x<=32;x++){
       const u=(job.id.x*32+x)/scale,v=(job.id.y*32+y)/scale,g=unprojectMercator({u,v}),i=y*33+x;
       const position=geodeticRadians(g.longitudeRad,g.latitudeRad,meters(0));
       rawHeightsMeters[i]=r.raw.heightAt(position);
@@ -638,7 +658,10 @@ export class HydroSource {
     const bridgeProfiles=job.bridgeOpen===true?r.bridgeProfiles.map(profile=>['lift','bascule'].includes(profile.structuralStyle)
       ? {...profile,openFraction:1} : profile):r.bridgeProfiles;
     const royaleStreet=job.visuals?royaleAvignonStreet(job.id):undefined;
-    const crossings=job.streetDetails||job.visuals ? collectRoadCrossings(r.graph,job.id,r.crossingPoints,royaleStreet?.crossings) : [];
+    const pack=await surveyTask;
+    abort(signal);
+    // Keep both ends and the ramp of an offset crossing across cell seams.
+    const crossings=job.streetDetails||job.visuals ? collectRoadCrossings(r.graph,job.id,r.crossingPoints,royaleStreet?.crossings,pack?26:0) : [];
     const placeArc=arcCell&&orleansArc.preparePlaceArc(roadTerrain,r.raw,arcDatum,arcCell);
     const arcRoads=arcCell?.roads;
     const bridges=prepareBridgeMeshes(roadTerrain,arcRoads?[...bridgeProfiles,...arcRoads.profiles]:bridgeProfiles,
@@ -649,23 +672,42 @@ export class HydroSource {
       ...ground,indices:ground.indices.subarray(0,ground.wallStart),
     },water,undefined,shore?.contacts??[]):null;
     if(groundProof&&!groundProof.passed)throw Error('HYDRO_ROAD_CONTACT_CONFLICT');
+    const layout=streetLayout(pack,job.id,crossings,job.streetDetails);
+    const manhattan=inManhattan((job.id.x+.5)/cellScale,(job.id.y+.5)/cellScale);
     const buildRoads=street=>{
       const roads=buildRoadSurface(r.drapedGraph,roadTerrain,shore?.dryPanels,street,bridges.contacts);
       const walls=arcRoads?[...r.retainingWalls,...arcRoads.walls]:r.retainingWalls;
       const structured=appendRetainingWalls(bridges.appendTo(roads),roadTerrain,walls);
-      return placeArc ? placeArc.appendTo(structured) : appendLargeBuildingShells(structured,roadTerrain,r.largeBuildings);
+      const result=placeArc ? placeArc.appendTo(structured) : appendLargeBuildingShells(structured,roadTerrain,r.largeBuildings);
+      if(street?.surveyed&&result.walkableIndices.length>COLLISION.maxWalkableTrianglesPerCell*3)
+        throw Error('ROAD_STREET_COLLISION_BUDGET');
+      return result;
     };
     const settFrontages=r.streetGround.filter(area=>area.stoneSetts).map(area=>area.rings[0]);
+    const roadAndColliderBudgetBytes=layout?760000:550000;
     let roadSurface;
-    if(job.streetDetails)try{
+    if(layout)try{
+      roadSurface=buildRoads({streetDetails:true,paintOnly:true,crossings:layout.marks,
+        surveyed:layout.primitives,roadAndColliderBudgetBytes});
+    }catch(error){if(!/^(ROAD|BRIDGE)_[A-Z_]+_BUDGET$/.test(error.message))throw error;}
+    if(!roadSurface&&job.streetDetails&&!layout)try{
       const frontageAreas=r.streetGround.filter(area=>area.streetFrontage).map(area=>area.rings[0]);
-      const detailed=buildRoads({streetDetails:true,crossings,frontageAreas,settFrontages,levelRoadAreas:royaleStreet?.levelRoadAreas});
+      const detailed=buildRoads({streetDetails:true,crossings,frontageAreas,settFrontages,denseSidewalks:manhattan,
+        levelRoadAreas:royaleStreet?.levelRoadAreas,
+        roadAndColliderBudgetBytes:manhattan ? roadAndColliderBudgetBytes : undefined});
       // Keep enough headroom for the paired collider and the hydro cohort.
       // The surveyed corridor keeps connected sidewalks when its complete packet fits.
-      if(royaleStreet||roadSurfaceBytes(detailed)+detailed.walkableIndices.length*20<550000)roadSurface=detailed;
+      if(royaleStreet||roadSurfaceBytes(detailed)+detailed.walkableIndices.length*20<roadAndColliderBudgetBytes)roadSurface=detailed;
     }catch(error){if(!/^(ROAD|BRIDGE)_[A-Z_]+_BUDGET$/.test(error.message))throw error;}
-    const buildPaintedRoads=()=>buildRoads(job.streetDetails||crossings.length?{streetDetails:true,paintOnly:true,crossings}:undefined);
-    if(!roadSurface&&settFrontages.length)try{
+    const buildPaintedRoads=()=>{
+      if(layout)try{
+        const flat=streetLayout(pack,job.id,crossings,false);
+        return buildRoads({streetDetails:true,paintOnly:true,crossings:flat.marks,surveyed:flat.primitives,
+          roadAndColliderBudgetBytes});
+      }catch(error){if(!/^(ROAD|BRIDGE)_[A-Z_]+_BUDGET$/.test(error.message))throw error;}
+      return buildRoads(crossings.length?{streetDetails:true,paintOnly:true,crossings}:undefined);
+    };
+    if(!roadSurface&&!layout&&settFrontages.length)try{
       roadSurface=buildRoads({streetDetails:true,paintOnly:true,crossings,settFrontages});
     }catch(error){if(!/^(ROAD|BRIDGE)_[A-Z_]+_BUDGET$/.test(error.message))throw error;}
     roadSurface??=buildPaintedRoads();
@@ -713,8 +755,10 @@ export class HydroSource {
         ...(arcDatum!==undefined?{stationFloorMeters:orleansArc.PLACE_ARC_HALL_FLOOR+arcDatum}:{}),
       }),packet.anchor);
     }catch{/* A missing visual layer leaves the certified ground and water intact. */}
-    const snapshotId=await digest([HYDRO_VERSION,LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
+    const snapshotId=await digest([HYDRO_VERSION,'occupied-envelope-v1',LAND_COVER_VERSION,ROAD_STYLE_VERSION,BRIDGE_VERSION,SHORE_RECONSTRUCTION_VERSION,r.revision,job.id,job.subdivisions,bridgeState,
       landscape?.revisionAt(job.id)??null,...(royaleStreet?[ROYALE_AVIGNON_REVISION]:[]),
+      ...(manhattan?[MANHATTAN_STREET_REVISION]:[]),
+      ...(layout?[STREET_SURVEY_VERSION,roadSurface.widthAuthority]:[]),
       ...(owner.roofSurveyRevision?[owner.roofSurveyRevision]:[]),...(r.cadastre?.revisions??[]),
       ...(placeArc||arcRoads?[orleansArc.PLACE_ARC_REVISION]:[]),
       ...(r.largeBuildings.length?[LARGE_BUILDING_REVISION]:[]),
@@ -722,8 +766,9 @@ export class HydroSource {
       ...(buildings?.buildings.some(building=>semoyShopPart(building.id)&&building.storeyStep)?[SEMOY_SHOP_REVISION]:[])]);abort(signal);
     const coverAreas=[...catalog.coverAreas,...(regional?.coverAreas||[]),...(arcCell?.cover??[]),...(royaleStreet?.coverAreas??[])];
     const landCover=buildLandCover(environmentCell,job.id,coverAreas,r.inferredGround,r.profile.footprints,
-      r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'),landscape?.surfaces,r.streetGround,r.parkingRows);
+      r.region.geometry.primitives.filter(primitive=>primitive.kind==='area'),landscape?.surfaces,r.streetGround,r.parkingRows,manhattan);
     const landscapeFeatures=landscape?.featuresAt(job.id)??[];
+    const stairs=manhattan&&layout?streetStairs(job.id):[];
     const buildDressing=roads=>{
       if(job.visuals)try{
         return realStreetDressing(ground,buildings,{environment:environmentCell,landCover,coverAreas,
@@ -731,6 +776,11 @@ export class HydroSource {
         vegetationObserved:landscape?.vegetationObserved,parcels:localParcels,parcelFootprints:footprints,
         fenceNeighbours:r.fenceNeighbours,
         parcelRoadGraph:r.accessRoadGraph,observedSurfaceAt:landscape?.surfaces,
+        curbBays:roads.widthAuthority==='survey-with-fallback'&&layout ?
+          curbBays(job.id,layout.curbs,r.graph,layout.marks,manhattan):undefined,
+        streetStairs:stairs.length&&layout?{heads:stairs,curbs:layout.curbs.edges}:undefined,
+        sidewalkAt:roads.widthAuthority==='survey-with-fallback'?layout?.curbs.sidewalk:undefined,
+        surveyEdge:roads.widthAuthority==='survey-with-fallback'?layout?.edgeDistance:undefined,
         exclusions:[roads,water],traffic:r.traffic,trafficRoads:roads});
       }catch{/* An optional dressing budget must not replace valid ground. */}
       return null;
@@ -740,6 +790,8 @@ export class HydroSource {
     const terrainPacket=waterPhotograph||shoreMaterial?{...ground,waterPhotograph,shoreMaterial}:ground;
     const bundle={packet:terrainPacket,roadSurface,water,environment,buildings,dressing:buildDressing(roadSurface),landCover,rawHeightsMeters,texture:null,snapshotId,probeHeight,
       evidence:r.reads,attributions:[...new Set([...r.attributions,...catalog.attributions,...(regional?.attributions||[]),
+        ...(roadSurface.widthAuthority==='survey-with-fallback'?[STREET_SURVEY_CREDIT]:[]),
+        ...(stairs.length?[subwayCredit]:[]),
         ...(royaleStreet?[ROYALE_AVIGNON_CREDIT]:[])])],
       ...(r.field?{engineering:{version:REAL_ENGINEERING_VERSION,
         readSet:canonicalReadSet(r.reads.map(row=>({...row,layer:row.layer==='vector'?'road':row.layer}))),
@@ -760,6 +812,6 @@ export class HydroSource {
     }:undefined;
     return fitBundle(bundle,simplify);
   }
-  get accountedBytes(){return this.regions.bytes+this.sceneryBridges.bytes+(this.roads.accountedBytes??this.roads.cache?.bytes??0)+
+  get accountedBytes(){return streetSurveyBytes()+this.regions.bytes+this.sceneryBridges.bytes+(this.roads.accountedBytes??this.roads.cache?.bytes??0)+
     this.bytes.bytes+this.elevations.bytes+this.regional.accountedBytes;}
 }

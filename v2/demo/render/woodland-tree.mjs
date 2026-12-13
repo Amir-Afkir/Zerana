@@ -1,170 +1,151 @@
-import { BufferGeometry, Color, Float32BufferAttribute, Vector3 } from 'three';
+import { BufferGeometry, Float32BufferAttribute, Vector3 } from 'three';
 
 const TURN = Math.PI * (3 - Math.sqrt(5));
-const HEIGHT_PER_RADIUS = 2.8;
-const SHAPES = [
-  { spread: 1, height: .52, lift: .34, lean: .09, skew: .89, bark: 0x766454, leaves: [0xa7ac87, 0xe9eccd] },
-  { spread: .77, height: .59, lift: .29, lean: -.07, skew: .94, bark: 0x898375, leaves: [0xa0ae9b, 0xe4efda] },
-  { spread: .91, height: .48, lift: .36, lean: .17, skew: .75, bark: 0x756653, leaves: [0xadb28b, 0xf3edc5] },
+const HEIGHT = 2.8;
+
+// Six main forks measured on the local oak scan, in fractions of trunk
+// height (Y) and crown radius (XZ). The same outline appears in its atlas.
+// Each row gives the attachment height, elbow, tip and upper leader.
+const FORKS = [
+  [.255, [.21,.35,.27], [.32,.45,.52], [.37,.60,.44]],
+  [.288, [.28,.41,.06], [.52,.55,-.01], [.39,.69,-.10]],
+  [.320, [.09,.48,-.14], [.06,.65,-.32], [.22,.77,-.38]],
+  [.345, [-.20,.49,-.06], [-.36,.68,-.17], [-.28,.855,-.06]],
+  [.368, [-.06,.45,.30], [-.10,.57,.46], [-.07,.72,.41]],
+  [.386, [.05,.50,.17], [.07,.63,.24], [.12,.80,.20]],
 ];
-const SPRAY_OUTLINE=[[-.86,-.52],[-.50,-.92],[.38,-.88],[.89,-.48],[.94,.39],
-  [.44,.89],[-.44,.91],[-.91,.37],[0,0]];
 
-function randomSequence(seed) {
-  return () => {
-    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-}
+const point = (x,y,z) => new Vector3(x,y*HEIGHT,z);
+const trunkAt = y => point(.092*y+.012*Math.sin(16*y),y,.205*y+.014*Math.sin(17*y));
 
-/** A fixed, instanced mesh. X/Z use the crown radius, Y uses the tree height. */
-export function woodlandTreeGeometry(form, street=false) {
-  const shape = SHAPES[form];
-  const random = randomSequence(149 + form * 71);
-  const positions = [], colors = [], indices = [];
-  const barkUvs = [], woody = [], seams = [];
-  const bark = new Color(shape.bark);
-  const shadowLeaf = new Color(shape.leaves[0]), sunLeaf = new Color(shape.leaves[1]);
-  const tint = new Color();
-  const jitter = amount => (random() * 2 - 1) * amount;
-  const vertex = (point, color, light, barkU = 0, barkV = 0, isWood = 0) => {
-    positions.push(point.x, point.y, point.z);
-    colors.push(color.r * light, color.g * light, color.b * light);
-    barkUvs.push(barkU, barkV);
-    woody.push(isWood);
-  };
-  const trunkAt = height => new Vector3(
-    shape.lean * height + .035 * Math.sin(height * 7 + form) * height,
-    height, .065 * Math.sin(height * 6 - form * .8) * height,
-  );
+/** Built once per oak asset. Retain the two material slots of the local
+ * scan, replacing its clipped leaf triangles and straight, open branches.
+ * Build round sections in metric space before normalising for instancing. */
+export function woodlandTreeGeometry() {
+  let seed = 193;
+  const random = () => (seed = (Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
+  const jitter = amount => (random()*2-1)*amount;
+  const positions=[], normals=[], uvs=[], indices=[];
+  function vertex(p,n,u,v) {
+    positions.push(p.x,p.y/HEIGHT,p.z);
+    normals.push(n.x,n.y*HEIGHT,n.z);
+    uvs.push(u,v);
+  }
 
-  // Connected cross-sections let limbs bend and taper, with grooves following their axes.
-  function limb(points, radii, sides) {
-    const first = positions.length / 3;
-    const direction = points[1].clone().sub(points[0]).normalize();
-    const reference = Math.abs(direction.y) > .8 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
-    const ridges = Array.from({ length: sides }, () => .61 + random() * .63);
-    const stride = sides + 1;
-    let distance = 0;
-    for (const [ring, centre] of points.entries()) {
-      if (ring) {
-        const previous = points[ring - 1];
-        distance += Math.hypot((centre.x - previous.x) / HEIGHT_PER_RADIUS, centre.y - previous.y,
-          (centre.z - previous.z) / HEIGHT_PER_RADIUS);
+  // Parallel transport keeps a single seam down the back of a curved limb.
+  function limb(path,radii,sides) {
+    const stride=sides+1;
+    const axis=new Vector3(), tangent=new Vector3(1,0,0), other=new Vector3();
+    const normal=new Vector3(), offset=new Vector3();
+    const ridges=Array.from({length:sides},()=>1+jitter(.096));
+    let distance=0;
+    for(const [i,p] of path.entries()) {
+      if(i)distance+=p.distanceTo(path[i-1]);
+      axis.subVectors(path[Math.min(i+1,path.length-1)],path[Math.max(0,i-1)]).normalize();
+      if(Math.abs(tangent.dot(axis))>.96)tangent.set(0,1,0);
+      tangent.addScaledVector(axis,-axis.dot(tangent)).normalize();
+      other.crossVectors(axis,tangent);
+      const start=positions.length/3;
+      for(let j=0;j<=sides;j++) {
+        const angle=(j%sides)*Math.PI*2/sides;
+        normal.copy(tangent).multiplyScalar(Math.cos(angle)).addScaledVector(other,Math.sin(angle));
+        offset.copy(p).addScaledVector(normal,radii[i]*ridges[j%sides]);
+        vertex(offset,normal,j/sides*Math.max(1,Math.round(radii[0]*22)),distance*2.35);
+        if(!i||j===sides)continue;
+        const k=start+j;
+        indices.push(k-stride,k+1-stride,k,k+1-stride,k+1,k);
       }
-      const axis = points[Math.min(ring + 1, points.length - 1)].clone().sub(points[Math.max(ring - 1, 0)]).normalize();
-      const tangent = reference.clone().addScaledVector(axis, -reference.dot(axis)).normalize();
-      const bitangent = new Vector3().crossVectors(axis, tangent);
-      const start = first + ring * stride;
-      for (let side = 0; side < sides; side++) {
-        const angle = side * Math.PI * 2 / sides;
-        const radius = radii[ring] * (.76 + ridges[side] * .25 + jitter(.065));
-        const point = centre.clone().addScaledVector(tangent, Math.cos(angle) * radius)
-          .addScaledVector(bitangent, Math.sin(angle) * radius);
-        point.y = Math.max(0, point.y);
-        vertex(point, bark, ridges[side] * (.78 + .22 * Math.min(1, centre.y * 8)) + jitter(.055), side / sides, distance, 1);
-        if (ring === points.length - 1) continue;
-        const a = start + side, b = a + 1;
-        indices.push(a, b, a + stride, b, b + stride, a + stride);
-      }
-      const offset = start * 3;
-      positions.push(positions[offset], positions[offset + 1], positions[offset + 2]);
-      colors.push(colors[offset], colors[offset + 1], colors[offset + 2]);
-      barkUvs.push(1, distance);
-      woody.push(1);
-      seams.push([start, start + sides]);
+    }
+    if(path.at(-1).y<0)return;
+    // Close the exposed end, including when a player looks up from below.
+    const first=positions.length/3;
+    for(let j=0;j<sides;j++){
+      const angle=j*Math.PI*2/sides;
+      const radius=radii.at(-1)*ridges[j];
+      offset.copy(path.at(-1)).addScaledVector(tangent,radius*Math.cos(angle))
+        .addScaledVector(other,radius*Math.sin(angle));
+      vertex(offset,axis,.5+.16*Math.cos(angle),.5+.16*Math.sin(angle));
+      if(j>=2)indices.push(first,first+j-1,first+j);
     }
   }
 
-  // Curved, intersecting sprays carry scanned leaves at distinct depths. Each
-  // spray follows its branch instead of turning to face the camera.
-  function foliage(centre, width, count) {
-    const phase = random() * Math.PI * 2;
-    for (let spray = 0; spray < count; spray++) {
-      const azimuth = phase + spray * TURN + jitter(.24);
-      const up = 2 * (spray + .5) / count - 1;
-      const radius = Math.sqrt(1 - up * up) * (.32 + .55 * Math.cbrt(random()));
-      const root = centre.clone().add(new Vector3(
-        Math.cos(azimuth) * radius * width, up * width * .39, Math.sin(azimuth) * radius * width,
-      ));
-      const yaw = azimuth+jitter(.95), pitch = jitter(.73), roll = jitter(1.1);
-      const along = new Vector3(Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), Math.sin(yaw) * Math.cos(pitch));
-      const across = new Vector3(-Math.sin(yaw), 0, Math.cos(yaw)).applyAxisAngle(along, roll);
-      const normal = new Vector3().crossVectors(along, across);
-      const length = width*(.55+random()*.32);
-      const halfWidth = length*(.50+random()*.4);
-      const mirror = spray%2 ? -1 : 1;
-      tint.copy(shadowLeaf).lerp(sunLeaf, Math.min(1, .22 + random() * .55 + (root.y - .5) * .5));
-      const start = positions.length / 3;
-      for (const [u,w] of SPRAY_OUTLINE) {
-        const offset=along.clone().multiplyScalar(u*length).addScaledVector(across,w*halfWidth)
-          .addScaledVector(normal,(.30-.36*w*w-.18*u*u)*halfWidth);
-        offset.y*=.44;
-        // The bottom-right tile is the trunk-free top view of the scanned crown.
-        vertex(offset.add(root),tint,.94+.08*u,(2.5+.495*mirror*w)/3,(.5+.495*u)/3,0);
+  // Root tips run under the ground instead of ending in visible spikes.
+  limb([-.016,.005,.027,.063,.135,.215,.255,.288,.32,.345,.368,.386,.399].map(trunkAt),
+    [.116,.107,.081,.069,.061,.059,.060,.055,.048,.045,.039,.034,.014],14);
+  for(let i=0;i<6;i++) {
+    const a=TURN*i+jitter(.22), reach=.164+random()*.066;
+    const root=(t,y,angle)=>point(reach*t*Math.cos(angle),y,reach*t*Math.sin(angle));
+    limb([root(.18,.034,a),root(.43,.014,a+.13),root(.71,.004,a),root(1,-.012,a-.15)],
+      [.045,.036,.021,.011],6);
+  }
+
+  const shoots=[];
+  for(const [i,[y,bend,tip,leader]] of FORKS.entries()){
+    const origin=trunkAt(y), elbow=point(...bend), end=point(...tip);
+    const bearing=Math.atan2(end.z-origin.z,end.x-origin.x);
+    const side=new Vector3(-Math.sin(bearing),0,Math.cos(bearing));
+    const joint=origin.clone().lerp(elbow,.44).addScaledVector(side,jitter(.034));
+    joint.y+=jitter(.025);
+    const knuckle=elbow.clone().lerp(end,.58).addScaledVector(side,jitter(.046));
+    const width=i===5 ? .033 : .039;
+    limb([origin,joint,elbow,knuckle,end],[width,width*.89,.024,.016,.009],8);
+    for(const sign of [-1,0,1]) {
+      const start=sign===-1?elbow:sign===1?knuckle:end;
+      const direction=bearing+sign*(.87+jitter(.23));
+      const reach=.22+jitter(.045);
+      const bud=sign ? start.clone().add(point(reach*Math.cos(direction),.104+jitter(.04),reach*Math.sin(direction)))
+        : point(...leader);
+      const mid=start.clone().lerp(bud,.52).addScaledVector(side,jitter(.042));
+      mid.y-=.036;
+      limb([start,mid,bud],[.016,.009,.004],5);
+      shoots.push([bud,direction],[mid.clone().lerp(bud,.35),direction+sign*1.35]);
+    }
+    shoots.push([end,bearing],[knuckle,bearing-.91]);
+  }
+
+  const woodCount=indices.length;
+  // Each spray begins exactly at its twig. Two folded halves and a curved
+  // midrib replace the cut triangles of the simplified scan. The oak's UV
+  // origin lies at the top of the image, its stem at (0.5, 1).
+  for(const [origin,bearing] of shoots) {
+    for(let i=0;i<8;i++){
+      const yaw=bearing+TURN*i+jitter(.35), pitch=.36+jitter(.98);
+      const along=new Vector3(Math.cos(yaw)*Math.cos(pitch),Math.sin(pitch),Math.sin(yaw)*Math.cos(pitch));
+      const across=new Vector3(-Math.sin(yaw),0,Math.cos(yaw)).applyAxisAngle(along,jitter(1.37));
+      const fold=new Vector3().crossVectors(across,along);
+      const span=.196+random()*.154;
+      const first=positions.length/3;
+      for(let row=0;row<3;row++){
+        const t=row*.5;
+        for(let col=-1;col<=1;col++){
+          const p=origin.clone().addScaledVector(along,t*span)
+            .addScaledVector(across,col*span*.44).addScaledVector(fold,span*((row===1 ? .12 : 0)-.14*col*col));
+          const n=new Vector3(p.x,.43+Math.max(0,p.y/HEIGHT-.55),p.z)
+            .addScaledVector(along,.38).addScaledVector(across,.27*col).normalize();
+          vertex(p,n,.5+col*.5,1-t);
+          if(row===0||col===-1)continue;
+          const k=first+row*3+col+1;
+          indices.push(k-4,k-3,k-1,k-3,k,k-1);
+        }
       }
-      for (let edge=0;edge<8;edge++)indices.push(start+edge,start+(edge+1)%8,start+8);
     }
   }
-
-  limb([0, .04, .14, .28, .45, .62, .74, .86].map(trunkAt), [.113, .084, .066, .057, .046, .032, .02, .004], 10);
-  for (let root = 0; root < 5; root++) {
-    const angle = root * TURN + form + jitter(.36);
-    const distance = .18 + random() * .13;
-    const direction = new Vector3(Math.cos(angle), 0, Math.sin(angle));
-    limb([new Vector3(0, .055, 0), direction.clone().multiplyScalar(distance * .49).setY(.021),
-      direction.multiplyScalar(distance).setY(.003)], [.061, .028, .005], 5);
+  let height=0,radius=1;
+  for(let i=0;i<positions.length;i+=3){
+    height=Math.max(height,positions[i+1]);
+    radius=Math.max(radius,Math.hypot(positions[i],positions[i+2]));
   }
-
-  for (let index = 0; index < 7; index++) {
-    const rank = index / 6;
-    const angle = index * TURN + form * .77 + jitter(.37);
-    const direction = new Vector3(Math.cos(angle), 0, Math.sin(angle) * shape.skew);
-    const length = shape.spread * (street ? .92 : 1) * (.49 + jitter(.105)) * (1 - .57 * rank ** 1.5);
-    const start = trunkAt((street ? .35 : .25) + rank * (street ? .37 : .47) + jitter(.025));
-    const tip = start.clone().addScaledVector(direction, length).setY(shape.height + (street ? .05 : 0) + rank * shape.lift + jitter(.028));
-    const elbow = start.clone().lerp(tip, .54).setY(start.y + (tip.y - start.y) * .31);
-    const thickness = .046 * (1 - .62 * rank);
-    limb([start, elbow, tip], [thickness, thickness * .60, .004], 6);
-    foliage(tip, .23 + .06 * (1 - rank), 8);
-
-    for (const side of [-1, 1]) {
-      const forkAngle = angle + side * (.68 + jitter(.21));
-      const fork = elbow.clone().add(new Vector3(Math.cos(forkAngle) * (.15 + length * .35),
-        .11 + jitter(.045), Math.sin(forkAngle) * (.19 + length * .28)));
-      limb([elbow, fork], [thickness * .42, .004], 5);
-      foliage(fork, .20 + jitter(.034), 7);
-    }
-  }
-  foliage(trunkAt(.88), .27, 10);
-
-  // Keep all variants inside predictable per-instance bounds without changing their silhouette ratios.
-  let height = 0, radius = 0;
-  for (let i = 0; i < positions.length; i += 3) {
-    height = Math.max(height, positions[i + 1]);
-    radius = Math.max(radius, Math.hypot(positions[i], positions[i + 2]));
-  }
-  const spread = Math.max(1, radius);
-  for (let i = 0; i < positions.length; i += 3) {
-    positions[i] /= spread;
-    positions[i + 1] /= height;
-    positions[i + 2] /= spread;
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
-  geometry.setAttribute('woodlandPlantUv', new Float32BufferAttribute(barkUvs, 2));
-  geometry.setAttribute('woodlandBark', new Float32BufferAttribute(woody, 1));
+  const geometry=new BufferGeometry();
+  geometry.setAttribute('position',new Float32BufferAttribute(positions,3));
+  geometry.setAttribute('normal',new Float32BufferAttribute(normals,3));
+  geometry.setAttribute('uv',new Float32BufferAttribute(uvs,2));
   geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  // Equalize the normals across the duplicate UV seam to keep the bark shading smooth.
-  const normals = geometry.attributes.normal;
-  const smooth = new Vector3(), other = new Vector3();
-  for (const [a, b] of seams) {
-    smooth.fromBufferAttribute(normals, a).add(other.fromBufferAttribute(normals, b)).normalize();
-    normals.setXYZ(a, smooth.x, smooth.y, smooth.z);
-    normals.setXYZ(b, smooth.x, smooth.y, smooth.z);
-  }
+  // BufferGeometry.scale uses the inverse transpose and normalises all
+  // normals, including the volume normals shared by both sides of a leaf.
+  geometry.scale(1/radius,1/height,1/radius);
+  geometry.addGroup(0,woodCount,0);
+  geometry.addGroup(woodCount,indices.length-woodCount,1);
+  geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;
 }

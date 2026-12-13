@@ -27,7 +27,7 @@ export interface BuildingEntry {
 type WallPacket = Pick<BuildingPacket,'schema'|'terrainSourceId'|'buildings'>;
 type WallEntries = ReadonlyMap<string, BuildingEntry | readonly BuildingEntry[]>;
 
-function ringContact([x, , z]: Vec3, ring: readonly BuildingVertex[]): { inside: boolean; near: boolean } {
+function ringContact([x, , z]: Vec3, ring: readonly BuildingVertex[], clearance: number): { inside: boolean; near: boolean } {
   let inside = false, near = false;
   for (let i = 0; i < ring.length; i++) {
     const [ax, , az] = ring[i]!;
@@ -35,10 +35,17 @@ function ringContact([x, , z]: Vec3, ring: readonly BuildingVertex[]): { inside:
     const dx = bx-ax, dz = bz-az, edgeLengthSquared = dx*dx+dz*dz;
     if (edgeLengthSquared === 0) continue;
     const t = Math.max(0, Math.min(1, ((x-ax)*dx+(z-az)*dz)/edgeLengthSquared));
-    if (Math.hypot(x-ax-t*dx, z-az-t*dz) < CAPSULE_CLEARANCE_METERS) near = true;
+    if (Math.hypot(x-ax-t*dx, z-az-t*dz) < clearance) near = true;
     if ((az>z)!==(bz>z) && x<ax+dx*(z-az)/dz) inside = !inside;
   }
   return {inside, near};
+}
+
+export function overlapsFootprint(building: GeneratedBuilding, foot: Vec3, clearance: number): boolean {
+  const outside = ringContact(foot, building.outer, clearance);
+  if (outside.near) return true;
+  const courtyards = building.holes.map(ring => ringContact(foot, ring, clearance));
+  return courtyards.some(contact => contact.near) || (outside.inside && !courtyards.some(contact => contact.inside));
 }
 
 function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
@@ -46,10 +53,7 @@ function wouldEncloseCapsule(building: GeneratedBuilding, foot: Vec3): boolean {
     Math.min(building.baseY, ...building.outer.map(v => v[1]),
       ...(building.foundationFloors ?? []).flatMap(ring => ring.filter(y => y !== null)));
   if (foot[1] >= building.baseY+building.height || foot[1]+CAPSULE_HEIGHT_METERS <= bottom) return false;
-  const outside = ringContact(foot, building.outer);
-  if (outside.near) return true;
-  const courtyards = building.holes.map(ring => ringContact(foot, ring));
-  return courtyards.some(contact => contact.near) || (outside.inside && !courtyards.some(contact => contact.inside));
+  return overlapsFootprint(building,foot,CAPSULE_CLEARANCE_METERS);
 }
 
 export function buildingWallOmissions(buildings: BuildingPacket['buildings'], entries?: WallEntries,

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildReliefPreview } from '../../demo/hydro/relief-preview.mjs';
-import { buildDistrictScenery, buildSceneryPreview, sceneryTransfer } from '../../demo/hydro/scenery-preview.mjs';
+import { buildDistrictScenery, buildSceneryPreview, buildSkyline, sceneryTransfer } from '../../demo/hydro/scenery-preview.mjs';
 import { paintSceneryBalconies } from '../../demo/hydro/scenery-balconies.mjs';
-import { projectMercator } from '../../src/geo/mercator.ts';
+import { playableVolumes, sceneryVolumes } from '../../demo/buildings/scenery-envelopes.mjs';
+import { projectMercator, unprojectMercator } from '../../src/geo/mercator.ts';
 import { MercatorCellScheme,cellId } from '../../src/geo/mercator-cell-scheme.ts';
 import { geodeticDegrees } from '../../src/geo/geodetic.ts';
 import { ecefToThreeLocal, threeLocalToEcef } from '../../src/geo/three-frame.ts';
@@ -486,4 +487,53 @@ test('a skyline tower retains its rows on every open side without increasing the
   assert.ok(walls.some(i=>(layer.facades[i+1]-ROW_ORIGIN)/ROW_SCALE===120));
   const full=sceneryWindowGrid(102,-13,4,{rows:480,first:2.4},1024).flat();
   assert.deepEqual(Array.from(Uint16Array.from(full)),full);
+});
+
+test('spawn skyline reuses full-sector building ownership and never projects approximate roads',()=>{
+  const args={tiles:[tile],source,relief,revision:'initial',profile:{footprints:[water]},
+    position:unprojectMercator({u:(x+.45)/scale,v:(y+.45)/scale})};
+  const [early]=buildSkyline(args),[complete]=buildSceneryPreview(args);
+  assert.equal(early.skyline,true);
+  assert.notEqual(early.revision,complete.revision);
+  assert.deepEqual(early.id,complete.id);
+  assert.deepEqual(early.anchor,complete.anchor);
+  assert.deepEqual(early.layers,[complete.layers.find(layer=>layer.kind==='buildings')]);
+  assert.deepEqual(buildSkyline({...args,relief:[]}),[]);
+  assert.deepEqual(buildSkyline({...args,position:unprojectMercator({u:(x+3)/scale,v:y/scale})}),[]);
+});
+
+test('overlapping ground parts supersede generic shells but retain podiums, courtyards and entrances',()=>{
+  const frame={metric:[100,100],toUV:(u,v)=>[u,v]};
+  const shell={id:'shell',heightMeters:24,outer:rectangle(.1,.1,.9,.9),holes:[],use:'unknown',typology:'unknown'};
+  const a={...shell,id:'a',heightMeters:40,parentFeatureId:'block',outer:rectangle(.1,.1,.5,.9)};
+  const b={...a,id:'b',outer:rectangle(.5,.1,.9,.9)};
+  assert.deepEqual(sceneryVolumes([shell,a,b],frame),[a,b]);
+  assert.deepEqual(sceneryVolumes([b,shell,a],frame),[b,a]);
+  for(const rows of [[shell,a],[shell,a,{...b,holes:[rectangle(.65,.2,.86,.54)]}],
+    [shell,a,{...b,minHeightMeters:4}],[shell,a,{...b,heightMeters:12}],
+    [{...shell,mappedEntrances:[{}]},a,b],[{...shell,levels:4},a,b]]){
+    assert.deepEqual(sceneryVolumes(rows,frame),rows);
+  }
+});
+
+test('interactive volumes reject only a fully covered low anonymous envelope before planning doors',()=>{
+  const shell={id:'shell',heightMeters:3.1,outer:rectangle(.3,.4,.45,.52).map(ll),holes:[],use:'unknown',typology:'unknown'};
+  const a={...shell,id:'a',heightMeters:25,outer:rectangle(.3,.4,.35,.52).map(ll)};
+  const b={...shell,id:'b',heightMeters:28,outer:rectangle(.35,.4,.45,.52).map(ll)};
+  const frame={metric:[400,400],toUV:(u,v)=>[u*scale-x,v*scale-y]};
+  const tile=rows=>playableVolumes(roadTile([],rows));
+  for(const rows of [[shell,a,b],[b,shell,a],[a,b,{...shell,heightMeters:null}]]){
+    assert.deepEqual(tile(rows),rows.filter(r=>r.id!=='shell'));
+    assert.deepEqual(sceneryVolumes(rows,frame),tile(rows));
+  }
+  for(const patch of [{mappedEntrances:[{}]},{entryEdge:1},{levels:1},{heightMeters:8},{roofSurveyed:true},
+    {holes:[rectangle(.31,.41,.32,.42).map(ll)]},{groundFloorUse:'retail'},{venue:'school'},{roofHint:'gable'}]){
+    const rows=[{...shell,...patch},a,b];
+    assert.equal(tile(rows),rows);
+  }
+  for(const patch of [{minHeightMeters:4},{heightMeters:1.9},{holes:[rectangle(.38,.41,.42,.49).map(ll)]},
+    {outer:rectangle(.34,.4,.44,.52).map(ll)}]){
+    const rows=[shell,a,{...b,...patch}];
+    assert.equal(tile(rows),rows);
+  }
 });

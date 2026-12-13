@@ -20,8 +20,9 @@ export function shopArchitecture(building, seed) {
 // A shallow display volume behind the pane. Intersect its walls, floor and
 // back so the shelves stay behind the glass as the player walks past.
 export const shopRoomFunctions = /* glsl */`
-  float shopGlassReflection(float fresnel) {
-    return .047+.35*fresnel;
+  // The display stays readable head-on, then reflects the street in passing.
+  vec2 shopGlassReflection() {
+    return vec2(.14,.46);
   }
 
   vec3 shopDisplayRoom(vec2 aperture, vec3 eye, vec3 surfaceNormal, bool timber) {
@@ -38,17 +39,23 @@ export const shopRoomFunctions = /* glsl */`
     bool floorHit=travel.y<min(back,travel.x)&&ray.y<0.;
     vec3 room=rear?vec3(.175,.145,.105):vec3(.109,.095,.075);
     float light=.69+.31*smoothstep(-.25,1.30,p.y);
+    // The top rail shades the recess. The sides of the reveal dim the
+    // display as it turns away, without obscuring it behind the reflection.
+    vec2 inset=min(aperture,1.-aperture);
+    light*=.66+.34*smoothstep(.0,.13,min(inset.x,inset.y*.73));
     if(floorHit)room=vec3(.132,.095,.061)*(1.-.24*smoothstep(.43,.49,abs(fract(p.x*5.)-.5)));
     if(rear){
       vec2 edge=smoothstep(vec2(.04,-.11),vec2(.13,-.01),p);
       float stand=edge.x*edge.y*(1.-smoothstep(.88,.95,p.x))*(1.-smoothstep(timber?.77:.52,timber?.84:.62,p.y));
-      float rail=smoothstep(.34,.48,abs(fract(p.y*(timber?3.5:2.6))-.5));
+      float shelf=fract(p.y*(timber?3.5:2.6));
+      float rail=smoothstep(.34,.48,abs(shelf-.5));
       float objects=(1.-smoothstep(.29,.43,abs(fract(p.x*7.+floor(p.y*3.5)*.24)-.5)))*
         smoothstep(.16,.27,fract(p.y*3.5))*(1.-smoothstep(.57,.74,fract(p.y*3.5)));
-      float shelfShadow=1.-smoothstep(.06,.22,fract(p.y*(timber?3.5:2.6)));
+      float shelfShadow=1.-smoothstep(.06,.22,shelf);
       float productTint=fract(sin(floor(p.x*7.+floor(p.y*3.5)*.24)*53.17)*198.3);
       room=mix(room,vec3(.067,.045,.029),stand*(.77+.16*shelfShadow));
       room+=stand*(rail*vec3(.123,.078,.042)+objects*mix(vec3(.107,.070,.042),vec3(.181,.153,.102),productTint));
+      room*=1.-.48*stand*smoothstep(.54,.89,shelf);
     }
     float displayDistance=.21/ray.z;
     vec2 display=aperture+ray.xy*displayDistance;
@@ -64,7 +71,12 @@ export const shopRoomFunctions = /* glsl */`
       vec3 bottle=mix(vec3(.09,.12,.076),vec3(.27,.128,.052),itemSeed);
       float label=smoothstep(.345,.36,display.y)*(1.-smoothstep(.41,.43,display.y));
       room=mix(room,vec3(.22,.133,.067),counter);
-      room=mix(room,mix(bottle,vec3(.37,.267,.143),label*.72),item*.94);
+      float curve=(itemRow-.5)/(.34-.15*neck);
+      float glint=1.-smoothstep(.04,.26,abs(curve+.53));
+      vec3 product=mix(bottle,vec3(.37,.267,.143),label*.72);
+      product*=1.-.52*min(1.,curve*curve);
+      product+=vec3(.14,.125,.095)*glint*(1.-.74*label);
+      room=mix(room,product,item*.94);
     }
     return room*light*(1.-.21*smoothstep(0.,4.,distance));
   }

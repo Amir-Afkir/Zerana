@@ -1,3 +1,6 @@
+import { engineNote } from './engine-note.mjs';
+import { StreetAudio } from './street-audio.mjs';
+
 const SCENES = Object.freeze({
   black: { cutoff: 125, air: .035, hum: 46, drone: .014 },
   hospital: { cutoff: 220, air: .023, hum: 77, drone: .012 },
@@ -8,29 +11,103 @@ const SCENES = Object.freeze({
   journey: { cutoff: 145, air: .082, hum: 46, drone: .034 },
   radio: { cutoff: 365, air: .023, hum: 55, drone: .004 },
   arrival: { cutoff: 470, air: .018, hum: 48, drone: .002 },
-  outdoors: { cutoff: 580, air: .027, hum: 47, drone: .002 },
-  night: { cutoff: 280, air: .035, hum: 39, drone: .009 },
+  outdoors: { cutoff: 580, air: .032, hum: 47, drone: .002, call: 'birds' },
+  dusk: { cutoff: 440, air: .044, hum: 45, drone: .006, call: 'crickets' },
+  night: { cutoff: 280, air: .039, hum: 39, drone: .009, call: 'howl' },
 });
 
 const CUES = Object.freeze({
+  pulse: { tones:[{duration:.16,frequency:[830,74],gain:.12,type:'triangle'},
+    {duration:.21,frequency:[135,44],gain:.17}],
+    bursts:[{duration:.085,cutoff:3100,gain:.14,type:'bandpass'}] },
+  sweep: { bursts:[{duration:.17,cutoff:960,gain:.15,type:'bandpass'}] },
+  bat: { tones:[{delay:.05,duration:.19,frequency:[164,42],gain:.22,type:'triangle'}],
+    bursts:[{delay:.05,duration:.09,cutoff:1750,gain:.23,type:'bandpass'}] },
   scrape: { bursts: [{ duration:.26, cutoff:490, gain:.16, type:'bandpass' }] },
   punch: { tones:[{duration:.13,frequency:[117,53],gain:.16,type:'triangle'}],
     bursts:[{duration:.105,cutoff:640,gain:.21,type:'bandpass'}] },
-  contract: { tones:[{duration:.21,frequency:[392,389],gain:.07,type:'triangle'},
-    {delay:.08,duration:.27,frequency:[523,520],gain:.075,type:'triangle'},
-    {delay:.18,duration:.35,frequency:[659,658],gain:.07,type:'triangle'}] },
+  search: { bursts: [
+    { duration: .17, cutoff: 1270, gain: .09, type: 'bandpass' },
+    { delay: .09, duration: .21, cutoff: 2350, gain: .075, type: 'bandpass' },
+    { delay: .24, duration: .06, cutoff: 850, gain: .16, attack: .003 },
+  ], tones: [
+    { delay: .24, duration: .13, frequency: [721, 693], gain: .027, attack: .003 },
+  ] },
+  reinforce: { tones: [
+    { delay: .07, duration: .16, frequency: [190, 132], gain: .105, attack: .003, type: 'triangle' },
+    { delay: .30, duration: .22, frequency: [174, 108], gain: .15, attack: .003, type: 'triangle' },
+  ], bursts: [
+    { duration: .15, cutoff: 630, gain: .11, type: 'bandpass' },
+    { delay: .07, duration: .08, cutoff: 2200, gain: .20, attack: .002 },
+    { delay: .30, duration: .12, cutoff: 1700, gain: .23, attack: .002 },
+  ] },
+  dawn: { tones: [
+    { duration: 2.4, frequency: [293, 294], gain: .036, attack: .19 },
+    { delay: .21, duration: 2.2, frequency: [441, 440], gain: .031, attack: .19 },
+    { delay: .53, duration: 1.8, frequency: [589, 587], gain: .026, attack: .16 },
+  ] },
+  birds: { tones: [
+    { duration: .18, frequency: [1680, 2480, 2130], gain: .009, attack: .06 },
+    { delay: .21, duration: .25, frequency: [2210, 1710, 1450], gain: .008, attack: .075 },
+    { delay: .68, duration: .15, frequency: [1460, 2160], gain: .005, attack: .05 },
+  ] },
+  crickets: { tones: [0, .068, .137, .45, .517, .582].map(delay => ({
+    delay, duration: .055, frequency: [3640, 3950], gain: .004, attack: .018,
+  })) },
+  howl: { tones: [
+    { duration: 2.8, frequency: [154, 198, 124], gain: .015, attack: .95 },
+    { delay: .09, duration: 2.5, frequency: [311, 399, 245], gain: .005, attack: 1.06 },
+  ], bursts: [
+    { duration: 2.7, cutoff: 530, gain: .029, attack: .84, type: 'bandpass' },
+  ] },
+  alarm: { tones: [
+    {duration:.48,frequency:[681,954,708],gain:.056,type:'triangle',attack:.026},
+    {duration:.46,frequency:[862,1211,894],gain:.027,attack:.036},
+  ] },
+  // Two rising calls, a breath, then a falling reply. The timbre and
+  // rhythm identify a summons even through a closed door.
+  summons: { tones: [
+    {duration:.39,frequency:[184,383,317],type:'triangle',gain:.095,attack:.047},
+    {delay:.08,duration:.34,frequency:[379,761,611],gain:.033,attack:.063},
+    {delay:.46,duration:.79,frequency:[230,454,103],type:'triangle',gain:.113,attack:.118},
+    {delay:.52,duration:.58,frequency:[504,913,224],gain:.027,attack:.095},
+  ], bursts: [
+    {duration:.36,cutoff:1520,gain:.21,type:'bandpass',attack:.063},
+    {delay:.48,duration:.84,cutoff:953,gain:.32,type:'bandpass',attack:.145},
+  ] },
+  growl: { tones: [
+    { duration:.67, frequency:[73,104,46], type:'triangle', gain:.14, attack:.09 },
+    { duration:.54, frequency:[139,191,91], type:'triangle', gain:.048, attack:.12 },
+  ], bursts: [
+    { duration:.26, cutoff:1370, gain:.25, type:'bandpass', attack:.065 },
+    { delay:.07, duration:.75, cutoff:540, gain:.39, type:'bandpass', attack:.14 },
+  ] },
   night: { tones:[{ duration:.57, frequency:[85,54], gain:.065, type:'triangle' }],
     bursts:[{ delay:.17, duration:.42, cutoff:220, gain:.085 }] },
   wake: { tones: [
     { duration: .11, frequency: [658, 650], gain: .043 },
     { delay: .26, duration: .095, frequency: [656, 650], gain: .033 },
   ], bursts: [{ delay: .14, duration: .05, cutoff: 980, gain: .075, type: 'bandpass' }] },
+  creak: {tones:[
+    {duration:1.04,frequency:[316,503,274],gain:.016,type:'triangle',attack:.25},
+    {duration:.87,frequency:[653,995,566],gain:.007,attack:.21}],
+    bursts:[{delay:.51,duration:.41,cutoff:1270,gain:.047,type:'bandpass'}]},
+  glass: {
+    tones:[1840,2600,3960,3100].map((hz,i)=>({delay:.056*i,duration:.19+i*.04,frequency:[hz,hz*.92],gain:.032})),
+    bursts:[{duration:.24,cutoff:3700,gain:.21,type:'bandpass'},
+      {delay:.19,duration:.48,cutoff:6100,gain:.063,type:'bandpass'}],
+  },
   door: { tones: [
     { delay: .065, duration: .39, frequency: [266, 136], gain: .044, type: 'triangle' },
   ], bursts: [
     { duration: .07, cutoff: 1130, gain: .19, type: 'bandpass' },
     { delay: .078, duration: .41, cutoff: 460, gain: .13 },
   ] },
+  doorThump: { tones:[{ duration:.15, frequency:[105,59], gain:.18, type:'triangle' }],
+    bursts:[{ duration:.12, cutoff:390, gain:.24, type:'bandpass' }] },
+  doorBreak: { tones:[{ duration:.27, frequency:[92,38], gain:.25, type:'triangle' }],
+    bursts:[{ duration:.18, cutoff:1430, gain:.29, type:'bandpass' },
+      { delay:.12, duration:.32, cutoff:510, gain:.22 }] },
   impact: { tones: [
     { duration: .21, frequency: [86, 38], gain: .31 },
   ], bursts: [{ duration: .17, cutoff: 330, gain: .32 }] },
@@ -88,7 +165,9 @@ export class IntroAmbience {
       filter.frequency.value = 120;
       const air = context.createGain();
       air.gain.value = 0;
-      loop.connect(filter).connect(air).connect(master);
+      const wind = context.createStereoPanner?.() ?? master;
+      if (wind !== master) wind.connect(master);
+      loop.connect(filter).connect(air).connect(wind);
 
       const hum = context.createOscillator();
       hum.frequency.value = 52;
@@ -98,7 +177,7 @@ export class IntroAmbience {
       loop.start();
       hum.start();
 
-      Object.assign(this, { context, buffer, master, filter, air, hum, drone, loop });
+      Object.assign(this, { context, buffer, master, filter, air, wind, hum, drone, loop });
       this.scene(this.currentScene);
     } catch {
       this.context = null;
@@ -107,6 +186,9 @@ export class IntroAmbience {
   }
 
   scene(name) {
+    clearTimeout(this.windTimer);
+    const previous = SCENES[this.currentScene];
+    this.street?.quiet();
     this.currentScene = Object.hasOwn(SCENES, name) ? name : null;
     if (!this.context) return;
     try {
@@ -116,29 +198,87 @@ export class IntroAmbience {
         approach(this.master.gain, 0, now, .025);
         return;
       }
-      approach(this.filter.frequency, scene.cutoff, now, .18);
-      approach(this.air.gain, scene.air, now, .22);
-      approach(this.hum.frequency, scene.hum, now, .22);
-      approach(this.drone.gain, scene.drone, now, .22);
+      const fade = previous !== scene && previous?.call && scene.call ? 1.6 : .22;
+      if (this.wind.pan) approach(this.wind.pan, 0, now, fade);
+      approach(this.filter.frequency, scene.cutoff, now, fade);
+      approach(this.air.gain, scene.air, now, fade);
+      approach(this.hum.frequency, scene.hum, now, fade);
+      approach(this.drone.gain, scene.drone, now, fade);
       approach(this.master.gain, this.volume, now, .06);
+      if (scene.call && this.volume > 0) this.scheduleWind(scene);
     } catch { /* The browser may have interrupted this context. */ }
   }
 
-  cue(name) {
-    if (!this.context || !this.currentScene || !Object.hasOwn(CUES, name)) return;
-    try {
-      const { tones, bursts } = CUES[name];
+  // Reuse the filtered air loop. Only the occasional distant call needs new voices.
+  scheduleWind(scene) {
+    this.windTimer = setTimeout(() => {
+      if (this.context.state === 'closed' || SCENES[this.currentScene] !== scene) return;
+      this.scheduleWind(scene);
+      if (this.context.state !== 'running') return;
       const now = this.context.currentTime;
-      for (const voice of tones) this.playVoice(voice, now);
-      for (const voice of bursts) this.playVoice(voice, now);
+      const gust = .7 + Math.random() * .65;
+      approach(this.filter.frequency, scene.cutoff * gust, now, 1.5);
+      approach(this.air.gain, scene.air * gust, now, 1.1);
+      if (this.wind.pan) approach(this.wind.pan, Math.random() - .5, now, 1.8);
+      const event=Math.random();
+      if(this.street&&this.urbanEcho>.04&&event<.26){
+        const pan=Math.random()*1.8-.9;
+        const output=this.street.source(pan,-Math.sqrt(1-pan*pan),true,.42);
+        this.cue(event<.12?'doorThump':'creak',output,.81+Math.random()*.32);
+      }else if(event>.58)this.cue(scene.call,this.wind,.89+Math.random()*.22);
+    }, 5000 + Math.random() * 6500);
+  }
+
+  cue(name, output = this.master, pitch = 1) {
+    if (!this.context || !this.currentScene || !this.volume || !Object.hasOwn(CUES, name)) return;
+    try {
+      const { tones = [], bursts = [] } = CUES[name];
+      const now = this.context.currentTime;
+      for (const voice of tones) this.playVoice(voice, now, output, pitch);
+      for (const voice of bursts) this.playVoice(voice, now, output, pitch);
     } catch { /* The scene can continue in silence. */ }
   }
 
-  drive(speed,throttle,enabled) {
+  environment(dt,weather,inside,driving,speed,grounded,effort,surface,room,stress=0){
+    if(!this.context||!this.currentScene||!this.volume||this.unavailable)return;
+    try{
+      this.street??=new StreetAudio(this.context,this.master,this.loop);
+      this.urbanEcho=inside?0:room;
+      this.street.update(dt,weather,inside,driving,speed,grounded,effort,surface,room,(voice,out)=>this.playVoice(voice,this.context.currentTime,out,1),stress);
+    }catch{this.unavailable=true;}
+  }
+
+  alarm(pan,distance,depth,blocked){
+    if(!this.street||this.unavailable||!this.volume)return;
+    this.cue('alarm',this.street.source(pan,depth,blocked,1/(1+distance*.09)));
+  }
+
+  notice(pan, distance, profile,depth=-1,occluded=false,kind,elevation=0) {
+    const call=kind==='screamer'?'summons':'growl';
+    const pitch=({brute:.63,screamer:1,crawler:.76,stalker:1.08,sleeper:.87,walker:1,runner:1.21})[kind]??[.87,1,1.21][profile]??1;
+    if (!this.context || this.currentScene !== 'night' || !this.volume) return;
+    const gain=kind==='screamer'?Math.max(.09,1-distance/36):Math.max(.18,1-distance/19);
+    if(this.street&&!this.unavailable){
+      const source=this.street.source(pan,depth,occluded,gain,elevation);
+      this.cue(call,source,pitch);
+      return;
+    }
+    const level = this.context.createGain();
+    level.gain.value = gain;
+    const direction = this.context.createStereoPanner?.();
+    if (direction) {
+      direction.pan.value = pan * .88;
+      level.connect(direction).connect(this.master);
+    } else level.connect(this.master);
+    this.cue(call, level, pitch);
+  }
+
+  drive(speed,throttle,enabled,body='hatchback',powered=true,cabin=false) {
     if(!this.context)return;
     const {context,master}=this;
     if(!enabled&&!this.motor)return;
-    if(this.lastDrive?.speed===speed&&this.lastDrive.throttle===throttle&&this.lastDrive.enabled===enabled)return;
+    if(this.lastDrive?.speed===speed&&this.lastDrive.throttle===throttle&&this.lastDrive.enabled===enabled&&
+        this.lastDrive.body===body&&this.lastDrive.powered===powered&&this.lastDrive.cabin===cabin)return;
     try {
       if(!this.motor){
         const low=context.createOscillator(),high=context.createOscillator();
@@ -153,33 +293,33 @@ export class IntroAmbience {
       }
       const {low,high,engine,road}=this.motor;
       const now=context.currentTime;
-      const gear=[0,24,43,69].filter(kmh=>speed>=kmh).at(-1)??0;
-      const rpm=32+(speed-gear)*2.1+Math.abs(throttle)*11;
+      const rpm=engineNote(body,speed,throttle);
       approach(low.frequency,rpm,now,.095);
-      approach(high.frequency,rpm*2.13,now,.1);
-      approach(engine.gain,enabled ? .035+Math.abs(throttle)*.026 : 0,now,.08);
-      approach(road.gain,enabled?Math.min(.045,speed/1500):0,now,.14);
-      this.lastDrive={speed,throttle,enabled};
+      approach(high.frequency,rpm*(body==='estate'?2:body==='cab'?2.08:2.13),now,.1);
+      approach(engine.gain,enabled&&powered ? (cabin?.024:.035)+Math.abs(throttle)*.026 : 0,now,.08);
+      approach(road.gain,enabled?Math.min(.045,speed/(cabin?2120:1500)):0,now,.14);
+      this.lastDrive={speed,throttle,enabled,body,powered,cabin};
     }catch{ /* The browser may have interrupted this context. */ }
   }
 
-  playVoice({ delay = 0, duration, gain, frequency, cutoff, type }, now) {
+  playVoice({ delay = 0, duration, gain, frequency, cutoff, type, attack }, now, output, pitch) {
     const { context } = this;
     const start = now + delay;
     const stop = start + duration;
     const envelope = context.createGain();
     envelope.gain.setValueAtTime(0, start);
-    envelope.gain.linearRampToValueAtTime(gain, start + Math.min(.022, duration / 4));
+    envelope.gain.linearRampToValueAtTime(gain, start + (attack ?? Math.min(.022, duration / 4)));
     envelope.gain.exponentialRampToValueAtTime(.0001, stop);
-    envelope.connect(this.master);
+    envelope.connect(output);
 
     let node;
     let filter;
     if (frequency) {
       node = context.createOscillator();
       node.type = type ?? 'sine';
-      node.frequency.setValueAtTime(frequency[0], start);
-      node.frequency.exponentialRampToValueAtTime(frequency[1], stop);
+      node.frequency.setValueAtTime(frequency[0] * pitch, start);
+      if (frequency.length === 3) node.frequency.exponentialRampToValueAtTime(frequency[1] * pitch, start + duration / 2);
+      node.frequency.exponentialRampToValueAtTime(frequency.at(-1) * pitch, stop);
       node.connect(envelope);
       node.start(start);
     } else {

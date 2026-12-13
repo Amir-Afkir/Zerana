@@ -10,10 +10,67 @@ import { DAYLIGHT } from '../../demo/render/district-atmosphere.mjs';
 import { updateGroundPlants } from '../../demo/render/ground-plants.mjs';
 import { StreetGreeneryView } from '../../demo/render/street-greenery.mjs';
 import { TerrainView } from '../../demo/render/terrain-view.mjs';
+import { addSurfaceDetail, surfaceFrame } from '../../demo/render/surface-detail.mjs';
+import { treeGround } from '../../demo/render/tree-ground.mjs';
+import { unprojectMercator } from '../../src/geo/mercator.ts';
+import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
 
 const anchor = createGeoAnchor(geodeticDegrees(2.34,48.86,42));
 const tile = {level:16,x:33193,y:22520};
 const detailCell = (x,y) => ({level:17,x:tile.x*2+x,y:tile.y*2+y});
+
+test('Semoy road and ground detail keep the same phase on both sides of an origin wrap',()=>{
+  const local=(lon,alt)=>createGeoAnchor(geodeticDegrees(lon,47.93203,alt));
+  const a=local(1.949,120),b=local(1.9508,123),point=local(1.9499,121);
+  const frame=surfaceFrame(a);
+  assert.deepEqual(frame,surfaceFrame(b));
+  function project(anchor,kind){
+    const material=addSurfaceDetail({},null,anchor,kind,{frame});
+    const shader={uniforms:{},vertexShader:'',fragmentShader:''};
+    material.onBeforeCompile(shader);
+    const {zeranaBasis,zeranaOffset}=shader.uniforms;
+    return new Vector3(...ecefToThreeLocal(point.ecef,anchor)).applyMatrix3(zeranaBasis.value).add(zeranaOffset.value);
+  }
+  const delta=project(a,'road').sub(project(b,'ground'));
+  assert.ok(Math.abs(delta.x)>127);
+  for(const d of [delta.x,delta.z]){
+    for(const period of [128,16,4,2,128/48,128/86,128/43,.8,.5]){
+      assert.ok(Math.abs(d/period-Math.round(d/period))<1e-6);
+    }
+  }
+});
+
+test('a tree on an edge shades a late neighbour and leaves neither a stain nor a GPU texture after eviction',()=>{
+  const view=Object.assign(Object.create(TerrainView.prototype),{cellIndex:new Map(),cellViews:[],resources:new Set(),scans:null});
+  const level=19,x=264990,y=182396;
+  const trunk=createGeoAnchor({...unprojectMercator({u:(x+1)/2**level,v:(y+.5)/2**level}),ellipsoidHeightMeters:110});
+  const cover={size:4,rgba:new Uint8Array(64).fill(255),materialIds:new Uint8Array(16).fill(11)};
+  function install(column) {
+    const id={x:column,y,level},packet={id,anchor:trunk};
+    const cell={packet,resources:new Set(),root:new Group()};
+    cell.groundMaterial=view.makeGroundMaterial(packet,cover,r=>{cell.resources.add(r);return view.own(r);});
+    view.cellIndex.set(`web-mercator/${level}/${column}/${y}`,cell);
+    view.cellViews.push(cell);
+    view.stitchGround(id);
+    return cell;
+  }
+  const west=install(x);
+  view.paintDistrictFrontage(west,null,{trees:[{variant:'street',radiusMeters:2,position:[0,0,0]}]});
+  const east=install(x+1);
+  const left=west.groundMaterial[treeGround],right=east.groundMaterial[treeGround];
+  const {data,width}=left.trunks.value.image;
+  const edge=width*width/2;
+  assert.ok(data[edge+width-1]>160);
+  assert.equal(data[edge+width-1],right.trunks.value.image.data[edge]);
+  let releases=0;
+  for(const mask of [left,right])mask.trunks.value.addEventListener('dispose',()=>releases++);
+  view.removeCell(west.packet.id);
+  assert.equal(releases,2);
+  assert.equal(right.hasTrunks.value,false);
+  assert.equal(right.trunks.value,null);
+  view.removeCell(east.packet.id);
+  assert.equal(view.resources.size,0);
+});
 
 test('streamed vegetation uploads real instance buffers in small batches without revealing the cell',()=>{
   const scene=new Scene(), group=new Group(), geometry=new BoxGeometry();
@@ -454,4 +511,23 @@ test('distant water shares lighting and consumes the live geographic ownership m
   horizon.setSceneryLighting(null);
   assert.equal(water.mesh.material.uniforms.nightWater.value,0);
   horizon.clear();
+});
+
+test('skyline survives a failed compile and never displaces a complete sector',async()=>{
+  const horizon=new ReliefHorizon(new Scene());
+  const first={id:tile,revision:'skyline/a',skyline:true,anchor,layers:[triangle('buildings')]};
+  const next={id:tile,revision:'b',anchor,layers:[triangle('buildings'),triangle('road')]};
+  const key='16/33193/22520';
+  horizon.installScenery([first],anchor);
+  assert.deepEqual(horizon.scenerySnapshot().skylineKeys,[key]);
+  assert.deepEqual(horizon.scenerySnapshot().loadedKeys,[]);
+  await horizon.installScenery([next],anchor,undefined,undefined,()=>Promise.reject(new Error('compile')));
+  assert.equal(horizon.scenery.get(key).revision,first.revision);
+  await horizon.installScenery([next],anchor,undefined,undefined,async()=>{});
+  horizon.installScenery([first],anchor);
+  assert.deepEqual(horizon.scenerySnapshot().skylineKeys,[]);
+  assert.deepEqual(horizon.scenerySnapshot().loadedKeys,[key]);
+  assert.equal(horizon.scenery.get(key).revision,next.revision);
+  horizon.clear();
+  assert.equal(horizon.scenerySnapshot().sectors,0);
 });

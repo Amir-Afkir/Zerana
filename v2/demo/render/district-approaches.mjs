@@ -92,7 +92,7 @@ export function paintDistrictApproaches(data,size,packet,approaches,buildings,wa
     if(bed)paintContact(...bed,.76,3);
   }
   for(const {position,radiusMeters,variant} of trees) {
-    if(!['woodland','conifer','orchard'].includes(variant)) continue;
+    if(variant==='scrub') continue;
     paintContact(position,position,radiusMeters*.75,2);
     paintContact(position,position,Math.min(1.7,radiusMeters*.55),3);
   }

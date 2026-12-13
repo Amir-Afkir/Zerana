@@ -1,3 +1,4 @@
+import { flatironLevels } from './flatiron.mjs';
 import polygonClipping from 'polygon-clipping';
 import { BUILDING_LIMITS, buildingSeed } from '../../src/generation/buildings/model.ts';
 import { pointInRing } from '../../src/generation/environment/kernel.ts';
@@ -91,7 +92,7 @@ function containedSiteUse(index,outer,holes,extent,west,north,east,south) {
     if (!match) match=site;
     else {
       if (match.groundFloorUse!=='retail'||site.groundFloorUse!=='retail') return undefined;
-      if (match.storefrontCategory!==site.storefrontCategory) match={groundFloorUse:'retail'};
+      if (match.kiosk!==site.kiosk||match.storefrontCategory!==site.storefrontCategory) match={groundFloorUse:'retail'};
     }
   }
   return match;
@@ -221,6 +222,7 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
     for (const {feature,featureId,parentFeatureId} of features) {
       const props=feature.properties;
       const tagged=normalizeBuildingProperties(props);
+      if(tagged.levels===null)tagged.levels=flatironLevels(id,featureId,parentFeatureId)??null;
       const lift=tagged.minHeightMeters;
       if (lift!==undefined ? tagged.heightMeters===null||tagged.heightMeters-lift<BUILDING_LIMITS.minElevatedThicknessMeters : Number(props.min_height??0)>1.5) continue;
       let d;
@@ -270,6 +272,14 @@ export function decodeBuildingLayer(tile,id,metadata,readPaths) {
         }
         if (site?.use && (attributes.use === 'unknown' || attributes.use === site.use) && genericGround) {
           activity={use:site.use,kind:'civic',...(site.venue && !attributes.venue ? {venue:site.venue} : {})};
+        }
+        // A kiosk tenant in an office tower should never turn the tower
+        // into one shop. Infer one open volume only for a small generic shell.
+        if(site?.kiosk&&activity?.groundFloorUse==='retail'&&attributes.use==='unknown'&&
+           attributes.typology==='unknown'&&attributes.levels===null&&
+           (attributes.heightMeters??3.55)<=5.8&&Math.max(east-west,south-north)*metresPerUnit<=10&&
+           !holes.length&&!parentFeatureId){
+          activity={...activity,kind:'commercial',use:'commercial',typology:'shop',levels:1};
         }
         const building={id:key,sourceKey,outer:exterior,holes:interiors,...attributes,
           ...activity,

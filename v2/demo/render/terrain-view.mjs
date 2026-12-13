@@ -1,6 +1,7 @@
 import { LAND_SURFACE_IDS } from '../../src/generation/environment/land-cover.ts';
 import { createScannedMaterials } from './scanned-materials.mjs';
 import * as THREE from 'three';
+import { streamingRenderer } from './stream-renderer.mjs';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createGeoAnchor } from '../../src/geo/enu.ts';
 import { projectMercator } from '../../src/geo/mercator.ts';
@@ -8,8 +9,10 @@ import { nearMakkah } from '../../src/generation/landmarks/catalog.ts';
 import { ecefToGeodetic } from '../../src/geo/ecef.ts';
 import { frameTransform, transformPoint } from '../../src/geo/floating-origin.ts';
 import { ecefToThreeLocal } from '../../src/geo/three-frame.ts';
-import { addSurfaceDetail, createSurfaceDetailTexture } from './surface-detail.mjs';
-import { groundCover, groundCoverTexture, stitchGroundCover } from './ground-cover.mjs';
+import { addSurfaceDetail, createSurfaceDetailTexture, surfaceFrame } from './surface-detail.mjs';
+import { groundCover, groundCoverTexture, stitchGroundSide } from './ground-cover.mjs';
+import { treeGround, treeContacts, stampContacts, updateTreeMask } from './tree-ground.mjs';
+import { DistrictField } from './district-field.mjs';
 import { WoodlandCanopyAtlases } from './woodland-canopy.mjs';
 import { districtPaving, updateDistrictApproaches } from './district-paving.mjs';
 import { sportPaintUniforms } from './sport-paint.mjs';
@@ -66,7 +69,7 @@ export class TerrainView{
     this.scene=new THREE.Scene();this.scene.matrixAutoUpdate=false;this.scene.background=new THREE.Color('#101820');
     this.camera=new THREE.PerspectiveCamera(50,1,0.05,20000);
     this.groundPlantEye=new THREE.Vector3();
-    this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'});
+    this.renderer=streamingRenderer(new THREE.WebGLRenderer({alpha:true,antialias:true,powerPreference:'high-performance'}));
     this.radiance=new RadianceLighting(this.renderer,radianceQuality);
     this.radiance.setEnabled(radiance);
     this.detailReveal=detailReveal ? new DetailReveal() : null;
@@ -82,8 +85,9 @@ export class TerrainView{
     this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
     const anisotropy=this.renderer.capabilities.getMaxAnisotropy();
     this.scans=createScannedMaterials(anisotropy);
-    this.canopies=new WoodlandCanopyAtlases();
+    this.canopies=new WoodlandCanopyAtlases(this.renderer);
     this.surfaceDetail=createSurfaceDetailTexture(anisotropy);
+    this.districtField=new DistrictField();
     this.waterRipples=createWaterRippleTexture(anisotropy);
     this.waterReflections=new WaterReflections();
     this.reflectionsReady=true;
@@ -101,6 +105,8 @@ export class TerrainView{
     this.resize=()=>{
       const width=Math.max(1,container.clientWidth),height=Math.max(1,container.clientHeight);
       this.camera.aspect=width/height;this.camera.updateProjectionMatrix();this.renderer.setSize(width,height);
+      // Resizing clears the WebGL drawing buffer even under the pause overlay.
+      if(this.idle)this.idleRedraw=true;
     };
     this.observer=new ResizeObserver(this.resize);this.observer.observe(container);this.resize();
     this.contextLost=event=>{event.preventDefault();onError('Contexte WebGL perdu. Recharge la page pour reconstruire la démo.');};
@@ -109,9 +115,19 @@ export class TerrainView{
     this.animate=now=>{
       if(this.disposed)return;
       if(this.suspended){this.previousTime=undefined;this.frame=requestAnimationFrame(this.animate);return;}
+      if(this.idle){
+        this.previousTime=undefined;
+        if(this.idleRedraw){
+          this.idleRedraw=false;
+          this.render();
+        }
+        this.frame=requestAnimationFrame(this.animate);
+        return;
+      }
       const dt=this.previousTime===undefined?0:Math.max(0,(now-this.previousTime)/1000);this.previousTime=now;
       if(this.cellViews.length&&!document.hidden&&dt>0){
         this.frameIntervals[this.frameSamples++%this.frameIntervals.length]=dt*1000;
+        if(this.cabinMirror?.root.visible)this.cabinMirror.trackFrame(dt*1000);
         if(!this.deferRender&&!this.photoReference)this.radiance.observeFrame(dt*1000,now);
         if(this.adaptiveResolution&&!this.deferRender&&!this.photoReference)this.observeResolution(dt*1000,now);
       }
@@ -152,22 +168,27 @@ export class TerrainView{
     this.resources.add(resource);return resource;
   }
   clearPatch(){
+    this.districtField?.reset();
     this.profile?.reset();
     this.waterReflections?.reset();
     this.radiance?.reset();
     this.patchRoot.clear();for(const resource of this.resources)resource.dispose();this.resources.clear();
     this.cellViews=[];this.cellIndex.clear();this.markerRoot=null;this.grid=null;
   }
-  setPatch(packets,world,markerEcef,imagery=new Map()){
+  setPatch(packets,world,markerEcef,imagery=new Map(),bundles=[]){
     this.scans.load();
     this.clearPatch();this.world=world;this.markerEcef=markerEcef;
+    this.surfaceFrame=surfaceFrame(world);
     this.frameSamples=0;
     this.texture=this.own(checkerTexture());
     this.surfaceMaterial=this.own(new THREE.MeshStandardMaterial({map:this.texture,roughness:1,metalness:0}));
     this.normalMaterial=this.own(new THREE.MeshNormalMaterial());
     const wireMaterial=this.wireMaterial=this.own(new THREE.LineBasicMaterial({color:0x86c8b6,transparent:true,opacity:0.23}));
     const borderMaterial=this.borderMaterial=this.own(new THREE.LineBasicMaterial({color:0x90f0cc}));
-    for(const packet of packets)this.addCell(packet,imagery.get(`${packet.id.level}/${packet.id.x}/${packet.id.y}`));
+    // Install prepared ground once, just as for subsequent streaming arrivals.
+    const covers=new Map(bundles.map(({packet,landCover})=>[renderCellKey(packet.id),landCover]));
+    for(const packet of packets)this.addCell(packet,imagery.get(`${packet.id.level}/${packet.id.x}/${packet.id.y}`),
+      {landCover:covers.get(renderCellKey(packet.id))});
     this.markerAnchor=createGeoAnchor(ecefToGeodetic(markerEcef));this.markerRoot=new THREE.Group();
     const capsule=new THREE.Mesh(this.own(new THREE.CapsuleGeometry(0.25,MARKER_HEIGHT_METERS-0.5,4,12)),
       this.own(new THREE.MeshStandardMaterial({color:0xffc768,roughness:0.7})));
@@ -189,7 +210,12 @@ export class TerrainView{
       geometry.setAttribute('position',new THREE.BufferAttribute(packet.positions,3));
       geometry.setAttribute('normal',new THREE.BufferAttribute(packet.normals,3));
       geometry.setAttribute('uv',new THREE.BufferAttribute(packet.uvs,2));
-      geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));geometry.computeBoundingBox();geometry.computeBoundingSphere();
+      geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
+      // The worker already measured these extents, including cut terrain.
+      if(packet.bounds){
+        geometry.boundingBox=new THREE.Box3(new THREE.Vector3(...packet.bounds.min),new THREE.Vector3(...packet.bounds.max));
+        geometry.boundingSphere=geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
+      }else geometry.computeBoundingSphere();
       const groundMaterial=this.makeGroundMaterial(packet,landCover,own);
       const photoMaterial=imagePacket?own(this.makePhotoMaterial(own(imageryTexture(imagePacket)))):null;
       const surfaceMaterial=photoMaterial||groundMaterial;
@@ -200,13 +226,13 @@ export class TerrainView{
         geometry.addGroup(packet.wallStart,retainingStart-packet.wallStart,wallMaterials.length+1);
         wallMaterials.push(own(addSurfaceDetail(new THREE.MeshStandardMaterial({
           color:earth?0x756144:0x998e7c,roughness:.93,side:THREE.DoubleSide,
-        }),this.surfaceDetail,packet.anchor,earth?'shore-earth':'shore-wall',null,null,this.scans)));
+        }),this.surfaceDetail,packet.anchor,earth?'shore-earth':'shore-wall',{frame:this.surfaceFrame,scans:this.scans})));
       }
       if(retainingStart<packet.indices.length){
         geometry.addGroup(retainingStart,packet.indices.length-retainingStart,wallMaterials.length+1);
         wallMaterials.push(own(addSurfaceDetail(new THREE.MeshStandardMaterial({
           color:0x8e8982,roughness:.87,side:THREE.DoubleSide,
-        }),this.surfaceDetail,packet.anchor,'retaining-wall',null,null,this.scans)));
+        }),this.surfaceDetail,packet.anchor,'retaining-wall',{frame:this.surfaceFrame,scans:this.scans})));
       }
       if(wallMaterials.length)geometry.addGroup(0,packet.wallStart,0);
       const mesh=new THREE.Mesh(geometry,wallMaterials.length?[surfaceMaterial,...wallMaterials]:surfaceMaterial);root.visible=visible;
@@ -242,11 +268,19 @@ export class TerrainView{
   }
   stitchGround({level,x,y}) {
     const n=2**level;
-    const tileAt=(u,v)=>this.findCell({level,x:(u+n)%n,y:v})?.groundMaterial?.[groundCover];
-    for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
-      const tile=tileAt(x+dx,y+dy);
-      if (tile) stitchGroundCover(tile,(east,north)=>tileAt(x+dx+east,y+dy-north)?.source);
+    const cell=this.findCell({level,x,y}),tile=cell?.groundMaterial?.[groundCover];
+    let hasContacts=cell?.contacts?.length;
+    // Only the two facing strips (or diagonal corners) can have changed.
+    for (let north=-1;north<=1;north++) for (let east=-1;east<=1;east++) {
+      if (!east&&!north) continue;
+      const neighbour=this.findCell({level,x:(x+east+n)%n,y:y-north});
+      const other=neighbour?.groundMaterial?.[groundCover];
+      if (!other) continue;
+      hasContacts||=neighbour.contacts?.length;
+      if (tile) stitchGroundSide(tile,east,north,other.source);
+      stitchGroundSide(other,-east,-north,tile?.source);
     }
+    if(tile&&hasContacts)this.refreshTreeMask(cell);
   }
   makeGroundMaterial(packet,cover,own){
     const samples=cover?.materialIds?groundCoverTexture(cover):null;
@@ -257,14 +291,24 @@ export class TerrainView{
     const material=new THREE.MeshStandardMaterial({map:texture,color:texture?0xffffff:groundColor,roughness:1,metalness:0});
     const district=!texture&&packet.sourceId==='synthetic-district-v1'?districtPaving(packet):null;
     if(district?.paths)material[frontageMask]=own(district.paths);
-    if(samples)material[groundCover]=samples;
+    if(samples){
+      material[groundCover]=samples;
+      const tile=material[treeGround]={trunks:{value:null},hasTrunks:{value:false}};
+      material.addEventListener('dispose',()=>updateTreeMask(tile,null));
+    }
     const courts=cover?.sportCourts ? sportPaintUniforms(cover.sportCourts,cover.size,own) : null;
     if(courts)material[courtMask]=courts.zeranaCourtMask.value;
     const parking=samples && cover.parkingPaint ? parkingPaintUniforms(cover.parkingPaint) : null;
-    return own(addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',district,samples?.texture,this.scans,courts,null,parking));
+    return own(addSurfaceDetail(material,this.surfaceDetail,packet.anchor,district?'district':'ground',
+      {frame:this.surfaceFrame,district,cover:samples?.texture,scans:this.scans,courts,parking,trees:material[treeGround],sky:this.daySky}));
   }
   makePhotoMaterial(texture){return new THREE.MeshBasicMaterial({map:texture,fog:false,toneMapped:false});}
   paintDistrictFrontage(cell,building,trees,pixels){
+    if(this.districtField&&cell?.root?.visible)this.districtField.dirty=true;
+    if(cell?.groundMaterial?.[treeGround]&&this.findCell(cell.packet.id)===cell){
+      this.setTreeContacts(cell,trees?.trees??[]);
+      return;
+    }
     const texture=cell?.groundMaterial[frontageMask];
     if(!texture||this.findCell(cell.packet.id)!==cell)return;
     if(pixels){
@@ -274,6 +318,29 @@ export class TerrainView{
       updateDistrictApproaches(texture,cell.packet,building?.approaches??[],building?.renderedBuildings??[],building?.gardenWalls??[],trees?.trees??[]);
     }
     this.renderer.initTexture(texture);
+  }
+  setTreeContacts(cell,trees){
+    const {level,x,y}=cell.packet.id,n=2**level;
+    const before=cell.contacts??[],after=treeContacts(cell.packet,trees);
+    if(!before.length&&!after.length)return;
+    cell.contacts=after;
+    this.refreshTreeMask(cell);
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+      if(!dx&&!dy)continue;
+      const overlaps=t=>t.x+1.6*t.rx>dx&&t.x-1.6*t.rx<dx+1&&t.y+1.6*t.ry>dy&&t.y-1.6*t.ry<dy+1;
+      if(before.some(overlaps)||after.some(overlaps))this.refreshTreeMask(this.findCell({level,x:(x+dx+n)%n,y:y+dy}));
+    }
+  }
+  refreshTreeMask(cell){
+    const tile=cell?.groundMaterial?.[treeGround];
+    if(!tile)return;
+    const {level,x,y}=cell.packet.id,n=2**level;
+    let mask=null;
+    for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
+      const contacts=this.findCell({level,x:(x+i+n)%n,y:y+j})?.contacts;
+      if(contacts?.length)mask=stampContacts(mask,contacts,-i,-j);
+    }
+    updateTreeMask(tile,mask);
   }
   /** Prepare the actual material variant before any visibility switch. */
   compileCell(id){
@@ -401,16 +468,23 @@ export class TerrainView{
   setVisibleCells(ids){
     const keys=new Set(ids.map(renderCellKey));
     if(!keys.size || [...keys].some(key=>!this.cellIndex.has(key)))throw new Error('VISIBLE_CELL_NOT_RESIDENT');
-    for(const [key,cell] of this.cellIndex)cell.root.visible=keys.has(key);
+    for(const [key,cell] of this.cellIndex){
+      const visible=keys.has(key);
+      if(this.districtField&&cell.root.visible!==visible)this.districtField.dirty=true;
+      cell.root.visible=visible;
+    }
     this.onVisibleCells?.();
   }
   removeCell(id){
     const key=renderCellKey(id),cell=this.cellIndex.get(key);
     if(!cell)return;
+    if(this.districtField&&cell.root.visible)this.districtField.dirty=true;
+    if(cell.contacts?.length)this.setTreeContacts(cell,[]);
     cell.root.removeFromParent();
     for(const resource of cell.resources){resource.dispose();this.resources.delete(resource);}
     this.cellViews=this.cellViews.filter(c=>c!==cell);
     this.cellIndex.delete(key);
+    if (cell.groundMaterial[groundCover]) this.stitchGround(id);
   }
   setModes({wireframe,normals,metricGrid}){
     this.modes={wireframe,normals,metricGrid};
@@ -496,6 +570,7 @@ export class TerrainView{
     this.controls.target.copy(vector(transformPoint([0,0.9,0],frame)));this.controls.update();
   }
   rebase(next){
+    if(this.districtField)this.districtField.dirty=true;
     this.radiance?.reset();
     const transform=frameTransform(this.world,next);
     const rotation=new THREE.Matrix4(),r=transform.rotation;
@@ -511,9 +586,14 @@ export class TerrainView{
   render(){
     if(this.disposed||this.deferRender)return;
     if(this.aerialDepth||this.camera.near!==.05)this.updateCameraDepth();
-    if(this.world&&this.cellViews.length&&this.atmosphereLighting&&!this.photoReference&&(!this.aerialDepth||!this.controls.enabled))
+    if(this.world&&this.cellViews.length&&this.atmosphereLighting&&!this.photoReference&&(!this.aerialDepth||!this.controls.enabled)){
+      this.districtField.update(this.cellViews,this.camera.position,this.haze.uniforms.streetGroundHeight.value,
+        this.daySky.uniforms.districtWeather.value.z,this.daySky.uniforms.districtGrid.value);
       this.radiance.update(this.scene,this.camera);
-    else this.radiance.suspendFrame();
+    }else{
+      this.districtField.reset();
+      this.radiance.suspendFrame();
+    }
     let eye;
     for(const cell of this.cellViews){
       const plants=cell.streetGreenery?.groundPlants;
@@ -541,8 +621,16 @@ export class TerrainView{
   renderScene(){
     const shadow=this.renderer.shadowMap;
     const sample=this.profile?.begin(shadow.enabled&&(shadow.autoUpdate||shadow.needsUpdate));
-    try{this.renderer.render(this.scene,this.camera);}
-    finally{if(sample)this.profile.finish(sample,this.renderer.info.render);}
+    let rear;
+    try{
+      if(this.cabinMirror?.root.visible)rear=this.cabinMirror.render(this.renderer,this.scene,performance.now());
+      this.renderer.render(this.scene,this.camera);
+    }finally{
+      if(sample){
+        const {calls,triangles}=this.renderer.info.render;
+        this.profile.finish(sample,{calls:calls+(rear?.calls??0),triangles:triangles+(rear?.triangles??0)});
+      }
+    }
   }
   snapshot(){
     this.scene.updateMatrixWorld(true);this.camera.updateMatrixWorld(true);
@@ -565,6 +653,6 @@ export class TerrainView{
     if(this.disposed)return;this.disposed=true;cancelAnimationFrame(this.frame);
     this.observer.disconnect();this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost',this.contextLost);
-    this.clearPatch();this.radiance.dispose();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterRipples.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.warmMaterial?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
+    this.clearPatch();this.districtField.dispose();this.radiance.dispose();this.scans.dispose();this.canopies.dispose();this.surfaceDetail.dispose();this.waterRipples.dispose();this.waterReflections.dispose();this.warmTarget?.dispose();this.warmMaterial?.dispose();this.renderer.dispose();this.renderer.forceContextLoss();this.renderer.domElement.remove();
   }
 }

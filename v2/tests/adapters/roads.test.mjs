@@ -115,7 +115,7 @@ test('a failed vector tile cancels the other download before returning the final
    });
  });
  await assert.rejects(source.load(cells,'pk.fixture',new AbortController().signal,32,()=>attempts.push(1),true,2),
-   error=>error.message==='ROAD_PROVIDER_HTTP'&&error.attempts===3);
+   error=>error.message==='ROAD_TEMPORARILY_UNAVAILABLE'&&error.attempts===3);
  assert.equal(pendingCancelled,true);
 });
 test('a shifting source halo reuses all warm tiles under cache pressure',async()=>{
@@ -203,4 +203,154 @@ test('default fetch transport preserves the global Web API receiver',async()=>{
 test('network transport failures are sanitized and charged, not mislabeled as decoding',async()=>{
  const source=new RoadSource(async()=>{throw new TypeError('sensitive URL is never surfaced');});
  await assert.rejects(source.load(cells,'pk.fixture',new AbortController().signal,32),e=>e.message==='ROAD_NETWORK_OR_CORS'&&e.attempts===1);
+});
+
+import {existsSync, readFileSync} from 'node:fs';
+import {streetPackKey,decodeStreetPack} from '../../demo/regional/streets/survey.mjs';
+import {streetLayout} from '../../demo/regional/streets/layout.mjs';
+import {buildRoadSurface,validateRoadSurface} from '../../src/generation/roads/surface.ts';
+import {metricAt} from '../../src/generation/roads/footprint.ts';
+import {TerrainSampler} from '../../src/generation/terrain/terrain-sampler.ts';
+import {syntheticElevation} from '../../src/generation/terrain/synthetic-elevation.ts';
+import {buildTerrainCell} from '../../src/generation/terrain/terrain-builder.ts';
+import {cellId} from '../../src/geo/mercator-cell-scheme.ts';
+
+const streetBytes=key=>new Uint8Array(readFileSync((existsSync('v2/demo')?'v2/':'')+'demo/regional/streets/manhattan/'+key+'.bin')).buffer;
+const atPoint=([u,v])=>cellId(19,Math.floor(u*2**19),Math.floor(v*2**19));
+test('Manhattan selects local survey packs and rejects mismatched or truncated sectors',()=>{
+  const north=atPoint(regionalMercator([-73.94845,40.8072])),key=streetPackKey(north);
+  const bytes=streetBytes(key);
+  assert.ok(decodeStreetPack(bytes,key).query(north).length>0);
+  assert.throws(()=>decodeStreetPack(bytes,'0-0'),/HEADER/);
+  assert.throws(()=>decodeStreetPack(bytes.slice(0,100),key));
+  const other=atPoint(regionalMercator([1.94951,47.93203]));
+  assert.equal(streetPackKey(other),undefined);
+  assert.equal(streetLayout(null,other,[]),undefined);
+});
+
+// Cut the final indexed terrain mesh, including neighbouring cells, along
+// each normal from docs/AUDIT_FLATIRON_MANHATTAN.md. No network or API key.
+test('Manhattan road and sidewalk meshes reproduce the twelve Flatiron cross sections',()=>{
+  const scale=2**19,pack=decodeStreetPack(streetBytes('4824-6158'),'4824-6158');
+  const meshes=new Map(),graph=buildRoadGraph([]);
+  function mesh(id){
+    const key=id.x+'/'+id.y;
+    if(!meshes.has(key)){
+      const terrain=buildTerrainCell(id,new TerrainSampler(syntheticElevation('flat')),32);
+      const survey=streetLayout(pack,id,[]);
+      const packet=buildRoadSurface(graph,terrain,undefined,{streetDetails:true,paintOnly:true,
+        surveyed:survey.primitives,crossings:[],roadAndColliderBudgetBytes:760000});
+      validateRoadSurface(packet,terrain);
+      assert.equal(packet.widthAuthority,'survey-with-fallback');
+      meshes.set(key,packet);
+    }
+    return meshes.get(key);
+  }
+  function section(center,t){
+    const metric=metricAt(center),normal=[-t[1],t[0]];
+    const ends=[-30,30].map(r=>atPoint(center.map((v,i)=>v+normal[i]*r/metric[i])));
+    const intervals=[[],[]],modes=new Set();
+    for(let x=Math.min(...ends.map(p=>p.x));x<=Math.max(...ends.map(p=>p.x));x++)
+      for(let y=Math.min(...ends.map(p=>p.y));y<=Math.max(...ends.map(p=>p.y));y++){
+        const p=mesh(cellId(19,x,y));
+        const points=Array.from({length:p.uvs.length/2},(_,i)=>{
+          const a=((x+p.uvs[2*i])/scale-center[0])*metric[0],b=((y+1-p.uvs[2*i+1])/scale-center[1])*metric[1];
+          return [a*t[0]+b*t[1],a*normal[0]+b*normal[1]];
+        });
+        for(let i=0;i<p.indices.length;i+=3){
+          const hits=[];
+          for(let j=0;j<3;j++){
+            const [a,b]=points[p.indices[i+j]],[c,d]=points[p.indices[i+(j+1)%3]];
+            if((a>0)!==(c>0))hits.push(b+(d-b)*a/(a-c));
+          }
+          if(!hits.length)continue;
+          const mode=p.paintCoordinates[3*p.indices[i]+2];
+          if(Math.min(...hits)<=0&&Math.max(...hits)>=0)modes.add(mode);
+          intervals[Number([8,10,11].includes(mode))].push([Math.min(...hits),Math.max(...hits)]);
+        }
+      }
+    const [roads,walks]=intervals.map(list=>list.sort((a,b)=>a[0]-b[0]).reduce((out,[lo,hi])=>{
+      const last=out.at(-1);
+      if(last&&lo<=last[1]+.02)last[1]=Math.max(last[1],hi);
+      else out.push([lo,hi]);
+      return out;
+    },[]));
+    const [a,b]=roads.find(([lo,hi])=>lo<=0&&hi>=0);
+    const left=walks.find(w=>Math.abs(w[1]-a)<.1),right=walks.find(w=>Math.abs(w[0]-b)<.1);
+    return {road:b-a,left:a-left?.[0],right:right?.[1]-b,modes};
+  }
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<.25,actual+' vs '+expected);
+  for(const [name,path,widths,walks] of [
+    ['Fifth',[[2426,1612],[2269,1888],[2146,2117]],[16.9,16.8,16.7],[5,6.9]],
+    ['22nd',[[2209,2227],[2474,2372]],[9,9.1,9.2],[2.7,3.8]],
+    ['23rd',[[2565,1567],[2764,1674]],[16.6,16.6,16.7]],
+    ['Broadway',[[2792,1815],[2722,2107]],[9.7,9.2,9.1],[9.8,21.9]],
+  ]){
+    const points=path.map(([x,y])=>[(19298+x/4096)/65536,(24633+y/4096)/65536]);
+    const metric=metricAt(points[0]);
+    const segments=points.slice(1).map((b,j)=>{
+      const a=points[j],d=b.map((v,i)=>(v-a[i])*metric[i]),length=Math.hypot(...d);
+      return {a,length,t:d.map(v=>v/length)};
+    });
+    for(const [j,w] of widths.entries()){
+      let s=segments.reduce((sum,row)=>sum+row.length,0)*(j+1)/4;
+      for(const {a,t,length} of segments){
+        if(s>length){s-=length;continue;}
+        const r=section(a.map((v,i)=>v+s*t[i]/metric[i]),t);
+        if(name==='Fifth')assert.ok(r.modes.has(ROAD_MATERIAL_MODE.boulevard));
+        close(r.road,w);
+        if(walks&&j===1){close(r.left,walks[0]);close(r.right,walks[1]);}
+        if(name==='Broadway')assert.ok(!r.modes.has(ROAD_MATERIAL_MODE.boulevard));
+        break;
+      }
+    }
+  }
+  assert.ok(meshes.size>=4);
+});
+
+test('Manhattan raised edges meet across a cell seam, leave holes open and survive flat fallback',()=>{
+  const u=154389/2**19,v=197067.5/2**19;
+  const [mx,my]=metricAt([u,v]),point=(x,y)=>[u+x/mx,v+y/my];
+  const box=(x,y,w,h)=>[point(x,y),point(x+w,y),point(x+w,y+h),point(x,y+h)];
+  const data={query:()=>[{kind:0,rings:[box(-20,-8,40,8)]},
+    {kind:2,rings:[box(-20,0,40,5),box(8,2,2,1)]}]};
+  const halves=[154388,154389].map(x=>{
+    const id=cellId(19,x,197067),terrain=buildTerrainCell(id,new TerrainSampler(syntheticElevation('flat')),32);
+    const survey=streetLayout(data,id,[]);
+    const mesh=buildRoadSurface(buildRoadGraph([]),terrain,undefined,{streetDetails:true,paintOnly:true,surveyed:survey.primitives});
+    validateRoadSurface(mesh,terrain);
+    assert.ok(mesh.walkableIndices.length>0);
+    const flat=streetLayout(data,id,[],false);
+    assert.equal(flat.primitives.some(p=>p.heightAt),false);
+    const side=flat.primitives.filter(p=>p.style.material==='paved-path');
+    const inside=(p,q)=>p.polygon.every(([a,b],i,ring)=>{
+      const [x,y]=ring[(i+1)%ring.length];
+      return (x-a)*(q[1]-b)>=(y-b)*(q[0]-a);
+    });
+    if(x===154389){
+      assert.ok(side.some(p=>inside(p,point(6,2.5))));
+      assert.ok(!side.some(p=>inside(p,point(9,2.5))));
+    }
+    const heights=[];
+    for(const i of mesh.walkableIndices){
+      if(mesh.uvs[i*2]!==154389-x)continue;
+      heights.push(mesh.positions[i*3+1]);
+    }
+    assert.ok(heights.length>1);
+    assert.ok(Math.max(...heights)-Math.min(...heights)>.11);
+    return [Math.min(...heights),Math.max(...heights)];
+  });
+  for(const i of [0,1])assert.ok(Math.abs(halves[0][i]-halves[1][i])<.001);
+});
+
+test('only transient vector responses without a provider hold are eligible for automatic recovery',async()=>{
+  for(const [status,headers,expected] of [
+    [408,{},'ROAD_TEMPORARILY_UNAVAILABLE'],[502,{},'ROAD_TEMPORARILY_UNAVAILABLE'],
+    [503,{'Retry-After':'60'},'ROAD_PROVIDER_HTTP'],[404,{},'ROAD_PROVIDER_HTTP'],
+    [403,{},'ROAD_PROVIDER_AUTH'],[429,{},'ROAD_RATE_LIMIT'],
+  ]){
+    const source=new RoadSource(async()=>new Response(null,{status,headers}));
+    await assert.rejects(source.load(cells,'pk.fixture',new AbortController().signal,32),
+      e=>e.message===expected&&e.attempts===1);
+  }
 });

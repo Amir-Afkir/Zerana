@@ -170,27 +170,20 @@
         <button id="game-next" type="button">Suivant</button>
         <button id="game-intro-skip" class="game-secondary" type="button" hidden>Passer l’intro</button>
         <button id="game-intro-start" class="game-secondary" type="button" hidden>Voir l’introduction</button>
+        <button id="game-district" class="game-secondary" type="button" hidden>Quartier fictif · sauvegarde séparée</button>
         <button id="game-back" class="game-secondary" type="button">Menu principal</button>
       </div>
     </section>
     <section id="game-hud" class="game-hud" aria-label="Interface de jeu" hidden>
-      <div class="game-city-hud">
-      <section id="game-activity" class="game-activity" aria-label="Activité et crédits">
-        <div class="game-city-status"><span id="game-city-phase"></span><strong id="game-city-money"></strong></div>
-        <div id="game-city-objective" class="game-city-objective" hidden>
-          <strong id="game-city-task"></strong>
-          <span id="game-city-progress"></span>
-        </div>
-        <div class="game-city-shortcuts">
-          <button id="game-city-open" type="button" aria-haspopup="dialog"><kbd id="game-city-open-key"></kbd> Carnet</button>
-          <button id="game-camera" type="button" title="Changer de vue"><kbd id="game-camera-key"></kbd><span>Vue</span></button>
-        </div>
-      </section>
-      <section id="game-shelter" class="game-shelter" aria-label="Mission" hidden>
-        <div><strong>Un toit avant la nuit</strong><span id="game-shelter-clock"></span></div>
+      <section id="game-shelter" class="game-shelter" aria-label="Mission principale" hidden>
+        <div><strong id="game-shelter-title">Un toit avant la nuit</strong><span id="game-shelter-clock"></span></div>
         <p id="game-shelter-objective" aria-live="polite"></p>
+        <div id="game-work" hidden><span></span><progress max="1"></progress></div>
+        <div id="game-infection" class="game-infection" hidden>
+          <div><strong>Infection</strong> <span id="game-infection-clock" aria-label="Temps avant aggravation fatale"></span></div>
+          <p id="game-infection-hint" aria-live="polite"></p>
+        </div>
       </section>
-      </div>
       <div id="game-touch-stick" class="game-touch-stick" role="group" aria-label="Joystick de déplacement. Poussez à fond pour courir."><span></span></div>
       <button id="game-touch-jump" class="game-touch-jump" type="button" aria-label="Sauter">↑</button>
       <div class="game-player-hud">
@@ -208,6 +201,7 @@
       <div class="game-inventory-hud">
         <div id="game-wheel" class="game-wheel" role="group" aria-label="Accès rapide" hidden>
           <button type="button" data-slot="weapon" aria-label="Arme"><span class="game-item-icon" data-icon="weapon" aria-hidden="true"></span></button>
+          <button type="button" data-slot="pulse" aria-label="Pistolet à impulsions"><span class="game-item-icon" data-icon="pulse" aria-hidden="true"></span></button>
           <button type="button" data-slot="aid" aria-label="Soin"><span class="game-item-icon" data-icon="aid" aria-hidden="true"></span></button>
           <button type="button" data-slot="tool" aria-label="Outil"><span class="game-item-icon" data-icon="tool" aria-hidden="true"></span></button>
           <button type="button" data-slot="radio" aria-label="Radio"><span class="game-item-icon" data-icon="radio" aria-hidden="true"></span></button>
@@ -236,46 +230,34 @@
         <span class="game-pause-icon" aria-hidden="true"></span><kbd id="game-pause-key" aria-hidden="true">Échap</kbd>
       </button>
       <button id="game-strike" class="game-strike-control" type="button" aria-label="Frapper" aria-keyshortcuts="F">
-        <kbd id="game-strike-key" aria-hidden="true">F</kbd><span>Frapper</span>
+        <kbd id="game-strike-key" aria-hidden="true">F</kbd><span id="game-strike-label">Frapper</span><i aria-hidden="true"></i>
       </button>
       <span class="game-aim" aria-hidden="true"></span>
+      <span id="game-mouse-hint" hidden></span>
+      <span id="game-pulse-trail" aria-hidden="true"></span>
+      <span id="game-impact" aria-hidden="true"></span>
       <span class="game-damage-glow" aria-hidden="true"></span>
       <button id="game-door" class="game-door-control" type="button" aria-keyshortcuts="E" hidden>
         <kbd id="game-door-key" aria-hidden="true">E</kbd><span id="game-door-label">Ouvrir la porte</span>
+      </button>
+      <button id="game-reinforce" class="game-door-control" type="button" aria-keyshortcuts="R" hidden>
+        <kbd id="game-reinforce-key" aria-hidden="true">R</kbd><span id="game-reinforce-label"></span>
       </button>
       <span id="game-driving-speed" hidden>0 km/h</span>
       <span id="game-combat-status" role="status"></span>
       <button id="game-provider-continue" type="button" hidden>Autoriser 256 requêtes Mapbox</button>
       <p id="game-save-status" role="status" hidden></p>
     </section>
-    <dialog id="game-city-board" class="game-modal game-city-board" aria-labelledby="game-city-title">
-      <header class="game-city-heading">
-        <div><h2 id="game-city-title">Carnet du quartier</h2><p id="game-city-summary"></p></div>
+    <dialog id="game-bag" class="game-modal game-bag" aria-labelledby="game-bag-title">
+      <header class="pack-heading">
+        <h2 id="game-bag-title">Sac</h2>
+        <span id="pack-weight"></span>
         <form method="dialog"><button class="game-secondary" type="submit" autofocus>Fermer</button></form>
       </header>
-      <section aria-labelledby="game-city-contract-title">
-        <h3 id="game-city-contract-title">Contrats du jour</h3>
-        <div id="game-city-contracts" class="game-city-items"></div>
-        <p id="game-city-rally-status"></p>
-        <button id="game-city-abandon" class="game-secondary" type="button" hidden>Abandonner le contrat</button>
-      </section>
-      <section aria-labelledby="game-city-garage-title">
-        <h3 id="game-city-garage-title">Garage</h3>
-        <div id="game-city-garage" class="game-city-items"></div>
-        <p id="game-city-garage-hint"></p>
-        <button id="game-city-summon" class="game-secondary" type="button">Appeler ma voiture</button>
-      </section>
-      <section aria-labelledby="game-city-hunt-title">
-        <h3 id="game-city-hunt-title">Chasse de nuit</h3>
-        <p>45 € par zombie. Chaque série de trois rapporte une prime de 135 €.</p>
-        <button id="game-city-night" class="game-secondary" type="button">Attendre le soir</button>
-      </section>
-      <p id="game-city-notice" role="status"></p>
-    </dialog>
-    <dialog id="game-bag" class="game-modal game-bag" aria-labelledby="game-bag-title">
-      <h2 id="game-bag-title">Sac</h2>
-      <ul id="game-bag-items" class="game-bag-items"></ul>
-      <form method="dialog" class="game-actions"><button class="game-secondary" type="submit" autofocus>Fermer</button></form>
+      <div class="game-pack">
+        <ul id="game-bag-items" class="game-bag-items"></ul>
+        <section id="game-field" aria-label="Carnet de survie" hidden></section>
+      </div>
     </dialog>
     <p id="game-inventory-status" class="game-inventory-status" role="status"></p>
     <dialog id="game-modal" class="game-modal" aria-labelledby="game-modal-title">
@@ -284,8 +266,10 @@
       <section id="game-credits" class="game-credits" aria-label="Sources et crédits" hidden>
         <a class="mapbox-logo" href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer"><img src="./assets/mapbox-logo.svg" width="88" height="23" alt="Mapbox" /></a>
         <div id="game-provider-credits"></div>
-        <p>Personnage et passants adaptés de <a href="https://tevy.dev/models/casual-walker" target="_blank" rel="noopener noreferrer">Casual Walker</a> par tevy, sous licence CC0 1.0.</p>
+        <p>Survivant adapté de <a href="https://grab3d.com/models/characters/hiker/" target="_blank" rel="noopener noreferrer">Hiker</a> par Grab3D. Animations complémentaires de <a href="https://github.com/Mesh2Motion/mesh2motion-app" target="_blank" rel="noopener noreferrer">Mesh2Motion</a> et passager adapté de <a href="https://tevy.dev/models/casual-walker" target="_blank" rel="noopener noreferrer">Casual Walker</a> par tevy. Ressources sous licence CC0 1.0.</p>
+        <p>Marche, départ et arrêt du survivant adaptés de l’<a href="https://accad.osu.edu/research/motion-lab/mocap-system-and-data" target="_blank" rel="noopener noreferrer">Open Motion Project</a>, ACCAD / The Ohio State University, sous licence <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener noreferrer">CC BY 3.0</a>.</p>
         <p>Zombie adapté de <a href="https://sketchfab.com/3d-models/realistic-zombie-3d-model-e34b789544d94a098c3984ce9390517f" target="_blank" rel="noopener noreferrer">Realistic Zombie 3D Model</a> par vladvoinictm01, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Maillage, textures, squelette et animations adaptés pour Zerana.</p>
+        <p>Pas enregistrés par <a href="https://opengameart.org/content/different-steps-on-wood-stone-leaves-gravel-and-mud" target="_blank" rel="noopener noreferrer">TinyWorlds</a> et <a href="https://opengameart.org/content/42-snow-and-gravel-footsteps" target="_blank" rel="noopener noreferrer">Corsica_S, découpe par Iwan Gabovitch</a>. Sons sous licence CC0 1.0, prises sur neige converties en Ogg.</p>
         <p>Chêne et pin adaptés de <a href="https://vinish.dev/free-3d-models/trees" target="_blank" rel="noopener noreferrer">Oak Tree et Pine Tree</a> par vinish.dev, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Maillages simplifiés et silhouettes de distance créées pour Zerana.</p>
         <p>Compacte adaptée du modèle <a href="https://vinish.dev/free-3d-models/realistic-cars#hot-hatchback" target="_blank" rel="noopener noreferrer">Hot Hatchback</a> par vinish.dev, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Maillage, matériaux et niveaux de détail adaptés pour Zerana.</p>
         <p>Fougère <a href="https://scenecrate.com/" target="_blank" rel="noopener noreferrer">Woodland Bracken Fern</a> de SceneCrate, d’après <a href="https://polyhaven.com/a/fern_02" target="_blank" rel="noopener noreferrer">Fern 02</a> de Rob Tuytel et Rico Cilliers, <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0</a>.</p>
@@ -293,6 +277,13 @@
       <label id="game-auto-label" hidden><input id="game-auto" type="checkbox" checked /> Défilement automatique de l’introduction</label>
       <label id="game-sound-label" hidden><input id="game-sound" type="checkbox" checked /> Son d’ambiance</label>
       <label id="game-gi-label" hidden><input id="game-gi" type="checkbox" /> Éclairage global 3D (expérimental)</label>
+      <section id="game-mouse-settings" hidden>
+        <label for="game-sensitivity">Sensibilité de la souris
+          <input id="game-sensitivity" type="range" min="25" max="200" step="5" value="100" />
+          <output id="game-sensitivity-value" for="game-sensitivity"></output>
+        </label>
+        <p>Maintiens le clic droit pour rapprocher la vue. Échap libère la souris et met le jeu en pause.</p>
+      </section>
       <p class="game-touch-help">Déplace-toi avec le joystick. Pousse-le à fond pour courir. Glisse sur le décor pour regarder autour de toi.</p>
       <fieldset id="game-controls-settings" class="game-controls-settings" hidden>
         <legend>Commandes clavier</legend>

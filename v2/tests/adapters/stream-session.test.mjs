@@ -6,6 +6,7 @@ import { planMapboxElevationTiles } from '../../demo/providers/mapbox-raster.mjs
 import { planRoadTiles } from '../../demo/roads/road-source.mjs';
 import { georgeVApproachHeading } from '../../demo/regional/sites/orleans/george-v.mjs';
 import { prepareRealPatch } from '../../demo/streaming/real-patch.mjs';
+import { streamingRenderer, warmUniforms } from '../../demo/render/stream-renderer.mjs';
 import { StreamSession } from '../../demo/streaming/stream-session.mjs';
 import { StreamWorkerPool } from '../../demo/streaming/worker-pool.mjs';
 import { geodeticToEcef } from '../../src/geo/ecef.ts';
@@ -770,4 +771,121 @@ test('strict hydro and other failures reject the patch without retrying', async 
   code = 'HYDRO_VECTOR_CONTEXT_INVALID';
   await assert.rejects(build({recoverHydro:true}), {message:code});
   assert.deepEqual(workers.map(worker => [worker.jobs.length, worker.terminated]), [[1, true], [1, true]]);
+});
+
+test('one transient neighbour retries on the existing worker with the remaining grant and intact spawn',async t=>{
+  const neighbor=cellId(level,spawn.x+1,spawn.y);
+  const raw=new TerrainSampler(mapboxElevation(24),undefined,{allowUnresolvedDatumPreview:true});
+  let failed=false;
+  const workers=patchWorkers(t,job=>{
+    if(!job.probe&&!failed){
+      failed=true;
+      return {kind:'error',code:'ROAD_TEMPORARILY_UNAVAILABLE',attempts:6};
+    }
+    const packet=buildTerrainCell(job.id,raw,job.subdivisions);
+    const bundle={packet,collider:new TriangleIndex(packet.positions,packet.indices).snapshot(),
+      ...(job.probe?{probeHeight:24}:{})};
+    return {kind:'result',bundle,attempts:3,sourceCacheBytes:120};
+  });
+  const patch=await prepareRealPatch([neighbor,spawn],scheme.getCenter(spawn),{...patchConfig,hydro:false},
+    new AbortController().signal,null,null,{httpUsed:240});
+  try{
+    assert.equal(workers.length,1);
+    assert.deepEqual(workers[0].jobs.map(({job,ticket})=>[job.id.x,ticket.revision,job.httpGrant]),
+      [[spawn.x,-1,16],[neighbor.x,-2,13],[neighbor.x,-3,7]]);
+    assert.equal(patch.recoveries,1);
+    assert.equal(patch.httpActual,252);
+    assert.equal(patch.prepared.size,2);
+  }finally{patch.pool.dispose();}
+});
+
+test('retry respects cancellation, refused data, unknown spending and the start budget',async t=>{
+  let code='PROVIDER_TIMEOUT',attempts=1;
+  const workers=patchWorkers(t,()=>({kind:'error',code,attempts}));
+  const start=(used=0,controller=new AbortController())=>prepareRealPatch([spawn],
+    scheme.getCenter(spawn),patchConfig,controller.signal,null,null,{httpUsed:used});
+  await assert.rejects(start(255),{message:code});
+  const controller=new AbortController(),pending=start(0,controller);
+  await new Promise(setImmediate);
+  controller.abort();
+  await assert.rejects(pending,{name:'AbortError'});
+  for(code of ['PROVIDER_RATE_LIMIT','PROVIDER_TEMPORARILY_UNAVAILABLE','PROVIDER_RETRY_LATER','ROAD_PROVIDER_AUTH','ROAD_PROVIDER_HTTP','ROAD_RATE_LIMIT']){
+    await assert.rejects(start(),{message:code});
+  }
+  code='ROAD_NETWORK_OR_CORS';
+  attempts=null;
+  await assert.rejects(start(),{message:'ROAD_ENGINEERING_HTTP_ACCOUNT'});
+  code='STREAM_WORKER_TIMEOUT';
+  await assert.rejects(start(),{message:code});
+  code='ROAD_NETWORK_OR_CORS';
+  assert.ok(workers.every(w=>w.terminated&&w.jobs.length===1));
+  attempts=2;
+  await assert.rejects(start(),{message:code});
+  assert.equal(workers.at(-1).jobs.length,2);
+});
+
+test('a temporary vector outage keeps the published ground live while a driving cell waits for retry',async()=>{
+  for(const code of ['ROAD_TEMPORARILY_UNAVAILABLE','ROAD_RATE_LIMIT','PROVIDER_RETRY_LATER','PROVIDER_TEMPORARILY_UNAVAILABLE']){
+    const {session,scheduler,ticket,published}=fixture();
+    session.config={...patchConfig};
+    session.httpCharged=session.httpActual=0;
+    session.cache={take:()=>null};
+    session.pool.run=()=>Promise.reject(Object.assign(new Error(code),{attempts:3}));
+    session.dispatch({ticket,interest:missing});
+    await new Promise(setImmediate);
+    assert.equal(session.httpCharged,3);
+    assert.equal(session.httpActual,3);
+    assert.equal(published.colliders,initial.activeKeys);
+    assert.equal(scheduler.next(499),null);
+    if(code==='ROAD_TEMPORARILY_UNAVAILABLE')assert.equal(scheduler.next(500).ticket.key,missing.key);
+    else assert.equal(scheduler.next(60000),null);
+  }
+});
+
+test('shader warmup follows live materials while a recycled neighbour disappears',async()=>{
+  const retired={},live={},scene={},camera={},fragment={};
+  let polls=0,stale=0;
+  const properties=new Map([
+    [retired,{currentProgram:{isReady:()=>{stale++;return false;}}}],
+    [live,{currentProgram:{isReady:()=>++polls>=3}}],
+  ]);
+  const renderer=streamingRenderer({
+    extensions:{has:()=>true},properties,
+    compile(object,view,target){
+      assert.equal(object,fragment);assert.equal(view,camera);assert.equal(target,scene);
+      return new Set([retired,live]);
+    },
+  });
+  const task=renderer.compileAsync(fragment,camera,scene);
+  properties.delete(retired);
+  assert.equal(await task,fragment);
+  assert.equal(stale,1);
+  assert.equal(polls,3);
+  properties.set(live,{currentProgram:{isReady:()=>{throw new Error('driver failure');}}});
+  await assert.rejects(renderer.compileAsync(fragment,camera,scene),/driver failure/);
+});
+
+test('shader preparation without parallel compilation still submits once',async()=>{
+  let count=0;
+  const renderer=streamingRenderer({extensions:{has:()=>false},compile(){count++;return new Set();}});
+  const model={};
+  assert.equal(await renderer.compileAsync(model,{}),model);
+  assert.equal(count,1);
+});
+
+test('shader warmup skips disposed, detached and unlinked programs',()=>{
+  let linked=false,calls=0;
+  const material={},properties=new WeakMap();
+  const resolve=()=>warmUniforms({properties},material);
+  resolve();
+  const entry={};
+  properties.set(material,entry);
+  resolve();
+  entry.currentProgram={isReady:()=>linked,getUniforms(){calls++;}};
+  resolve();
+  linked=true;
+  resolve();
+  properties.delete(material);
+  resolve();
+  assert.equal(calls,1);
 });

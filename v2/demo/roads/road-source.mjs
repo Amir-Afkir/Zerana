@@ -79,7 +79,15 @@ export class RoadSource {
       let timedOut=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},12000);
       try{
         const response=await this.fetcher(`https://api.mapbox.com/v4/${path}?access_token=${encodeURIComponent(token)}`,{signal:controller.signal,credentials:'omit',redirect:'error'});
-        if(!response.ok)throw new Error(response.status===401||response.status===403?'ROAD_PROVIDER_AUTH':response.status===429?'ROAD_RATE_LIMIT':'ROAD_PROVIDER_HTTP');
+        if(!response.ok){
+          const status=response.status;
+          if(status===401||status===403)throw new Error('ROAD_PROVIDER_AUTH');
+          if(status===429)throw new Error('ROAD_RATE_LIMIT');
+          // A server-specified delay must never be shortened by the scheduler.
+          if((status===408||status>=500&&status<=599)&&!response.headers.has('retry-after'))
+            throw new Error('ROAD_TEMPORARILY_UNAVAILABLE');
+          throw new Error('ROAD_PROVIDER_HTTP');
+        }
         if(Number(response.headers.get('content-length'))>MAX_MVT_BYTES)throw new Error('ROAD_RESPONSE_BUDGET');
         const reader=response.body.getReader(),parts=[];let size=0;
         try{while(true){aborted(controller.signal);const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>MAX_MVT_BYTES)throw new Error('ROAD_RESPONSE_BUDGET');parts.push(value);}}

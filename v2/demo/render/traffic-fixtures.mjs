@@ -1,3 +1,4 @@
+import { SIDEWALK_SCENES } from '../../src/generation/dressing/sidewalk-scenes.ts';
 import * as THREE from 'three';
 import { cross, rayTriangle, sub } from '../../src/physics/geometry.ts';
 import { TRAFFIC_FIXTURES } from '../../src/generation/roads/traffic-layout.ts';
@@ -73,7 +74,7 @@ export function trafficModelParts(model) {
   return parts;
 }
 
-export function refitTraffic(fixtures, street, doors) {
+export function refitStreetFixtures(fixtures, street, doors) {
   return fixtures.flatMap(entry=>{
     const [x,y,z]=entry.position;
     const blocksDoor=doors.some(({hinge,dx,dz,width,floor,loading})=>{
@@ -94,12 +95,14 @@ export function refitTraffic(fixtures, street, doors) {
     return [{...entry,position:[x,height,z]}];
   });
 }
+export const refitTraffic=refitStreetFixtures;
 
-export function trafficSolids(fixtures) {
-  const triangles=[], r=TRAFFIC_FIXTURES.postRadius;
-  for(const {position:[x,y,z],model} of fixtures){
-    const height=model==='signal-horizontal'?3.55:model==='signal'?3.23:2.42;
-    const bottom=[[x-r,y-.05,z-r],[x-r,y-.05,z+r],[x+r,y-.05,z+r],[x+r,y-.05,z-r]];
+function fixtureSolids(fixtures, sink=.14) {
+  const triangles=[];
+  for(const {position:[x,y,z],height,halfWidth,radius, bearingRad=0} of fixtures){
+    const sin=Math.sin(bearingRad),cos=Math.cos(bearingRad);
+    const bottom=[[-halfWidth,-radius],[-halfWidth,radius],[halfWidth,radius],[halfWidth,-radius]]
+      .map(([u,v])=>[x+u*cos+v*sin,y-sink,z-u*sin+v*cos]);
     const top=bottom.map(([a,,b])=>[a,y+height,b]);
     for(let i=0;i<4;i++){
       const j=(i+1)%4;
@@ -107,6 +110,46 @@ export function trafficSolids(fixtures) {
     }
   }
   return triangles;
+}
+
+export function trafficSolids(fixtures) {
+  const radius=TRAFFIC_FIXTURES.postRadius;
+  return fixtureSolids(fixtures.map(({position,model})=>({
+    position, radius, halfWidth:radius,
+    height:model==='signal-horizontal'?3.55:model==='signal'?3.23:2.42,
+  })),.05);
+}
+
+const cityObstacles={
+  ...Object.fromEntries(Object.entries(SIDEWALK_SCENES).map(([kind,[height,width,depth]])=>
+    [kind,{height,halfWidth:width/2,radius:depth/2}])),
+  'ny-hydrant':{height:.82,halfWidth:.20,radius:.19},
+  'ny-newspaper':{height:1,halfWidth:.28,radius:.29},
+  'ny-wayfinding':{height:2.77,halfWidth:.055,radius:.055},
+  'ny-rack':{height:.97,halfWidth:.35,radius:.05},
+};
+
+export function cityStreetObstacles(furnishings,lamps) {
+  const boxes=furnishings.flatMap(({kind,position,bearingRad})=>
+    Object.hasOwn(cityObstacles,kind)?[{position,bearingRad,...cityObstacles[kind]}]:[]);
+  for(const {variant,position} of lamps)
+    if(variant==='manhattan')boxes.push({position,height:2.4,halfWidth:.12,radius:.12});
+  return boxes;
+}
+
+export const cityStreetSolids=fixtureSolids;
+
+export function cityStreetArrival(fixtures,[x,y,z]) {
+  for(const {position:[px,py,pz],halfWidth,radius,bearingRad=0} of fixtures){
+    if(Math.abs(y-py)>.7)continue;
+    const sin=Math.sin(bearingRad),cos=Math.cos(bearingRad),dx=x-px,dz=z-pz;
+    const u=dx*cos-dz*sin,v=dx*sin+dz*cos;
+    if(Math.abs(u)>halfWidth+.28||Math.abs(v)>radius+.28)continue;
+    return [1,-1].map(side=>{
+      const shift=(radius+.40)*side-v;
+      return [x+sin*shift,y,z+cos*shift];
+    });
+  }
 }
 
 export function trafficArrival(fixtures,[x,y,z]) {

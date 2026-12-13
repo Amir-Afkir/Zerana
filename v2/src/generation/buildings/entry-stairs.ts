@@ -19,7 +19,20 @@ export function entryFlight({floor,grade,setback,character,garage=false,porch=fa
   const thresholdRise=floor-grade(0);
   if(thresholdRise<-.13)return null;
   const flush={depth:0,count:0,landingDepth:0,tread:0,riser:0,rampStart:0,rampEnd:0,rampFloor:floor};
-  if(garage)return thresholdRise<=.09 ? flush : null;
+  if(garage){
+    if(thresholdRise<=.09)return flush;
+    // Keep the whole apron within the driveway checked for obstacles.
+    // Fit a continuous slope instead of a stair. Reject a buried crest.
+    const limit=Math.min(setback,1.5);
+    for(const depth of [.75,1,1.25,1.5]){
+      if(depth>limit)break;
+      const rampFloor=grade(depth),rise=floor-rampFloor;
+      if(rise<.025||rise>depth*.16)continue;
+      if([.25,.5,.75].some(t=>grade(depth*t)>floor-rise*t+.012))continue;
+      return {...flush,depth,rampStart:depth,rampFloor};
+    }
+    return null;
+  }
   const landing=porch ? 1.06 : character==='public' ? .86 : character==='house' ? .66 : character==='service' ? .72 : .53;
   const nominalLanding=Math.min(landing,setback);
   if(nominalLanding<.16)return thresholdRise<=.09 ? flush : null;

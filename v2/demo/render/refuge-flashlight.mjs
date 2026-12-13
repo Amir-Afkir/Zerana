@@ -58,11 +58,12 @@ export class RefugeFlashlight {
     this.view.renderer.shadowMap.needsUpdate=true;
   }
 
-  focus(group,doorMotion) {
-    this.light.intensity=group ? 24 : 0;
+  focus(group,doorMotion,ceiling=false) {
+    this.light.intensity=group ? (ceiling?41:24) : 0;
+    this.light.angle=ceiling?1.09:.58;
     if (!group) return;
-    group.localToWorld(this.origin.set(LENS_FORWARD+.018,LENS_HEIGHT,0));
-    group.localToWorld(this.target.set(2,.35,0));
+    group.localToWorld(ceiling?this.origin.set(0,-.14,0):this.origin.set(LENS_FORWARD+.018,LENS_HEIGHT,0));
+    group.localToWorld(ceiling?this.target.set(.06,-2,0):this.target.set(2,.35,0));
     if (this.light.position.distanceToSquared(this.origin)>.0009 ||
         this.light.target.position.distanceToSquared(this.target)>.0009 || doorMotion!==this.doorMotion)
       this.invalidate();

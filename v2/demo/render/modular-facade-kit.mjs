@@ -53,3 +53,38 @@ export function storefrontInsert(left,right,bottom,top,kit,bay) {
 export const SURVEY_WINDOW_PROFILE = {
   jamb:.082, head:.104, sill:.115, sillDepth:.17, trim:0xcbbba1, frame:0x9ca49a,
 };
+
+// An inferred street style, never a substitute for tagged cladding or
+// measured storeys. Outside Paris require a dated, French street frontage.
+export function haussmannFacade(building,rows,origin){
+  if(rows<4||rows>7||building.neighborhood!=='compact'||building.windowlessShaft||
+     building.profile==='modern'||building.venue||
+     !['stone','plaster'].includes(building.wallMaterial)||
+     !(building.kind==='residential'||building.typology==='apartment'))return false;
+  const year=building.constructionYear;
+  if(year!=null&&(year<1850||year>1914))return false;
+  const lon=origin?.longitudeRad*180/Math.PI,lat=origin?.latitudeRad*180/Math.PI;
+  return (lon>=2.25&&lon<=2.42&&lat>=48.815&&lat<=48.91)||
+    (building.storefrontLocale==='fr'&&year!=null);
+}
+
+// A small, non-walkable limestone surround for regular street bays. Keep
+// recent buildings, schools, party walls and measured shop corners intact.
+export function limestoneOrder(building,edge,rows,seed){
+  if(!edge.streetRelief||edge.shopCorner||edge.timber||edge.partyWall||!edge.exterior||
+     rows<2||rows>7||edge.length<3.6||edge.length>38||building.venue||
+     building.profile!=='loire'||building.constructionYear>=1948||
+     !['stone','plaster'].includes(building.wallMaterial))return;
+  return {guard:seed%4!==1,brackets:seed%3!==0,keys:seed%4!==2};
+}
+
+// Locations in wall space. Both detailed and recessed rows use the actual
+// opening, so staggered bays can never leave a guard over an adjacent door.
+export function limestoneBay(order,left,right,low,high,bottom,ceiling,row){
+  if(!order||row<1||high-low<1.12||low-bottom<.53||right-left<.72||right-left>2.42)return;
+  const guard=order.guard&&row===1&&low-bottom<1.12;
+  const brackets=order.brackets&&row===1;
+  const key=order.keys&&ceiling-high>.49;
+  if(!guard&&!brackets&&!key)return;
+  return {guard,brackets,key};
+}

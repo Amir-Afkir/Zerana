@@ -24,6 +24,50 @@ const capsule = {foot,up:[0,1,0],height:1.8,radius:.3};
 const building = {baseY:.3,height:5,outer:[[1,0,-2],[5,0,-2],[5,0,2],[1,0,2]],holes:[]};
 const packet = {schema:BUILDING_VERSION,terrainSourceId:terrain.sourceId,buildings:[building]};
 
+test('distant cells skip collision work, but a long sweep still meets a wall in the next cell',()=>{
+  const farAnchor=createGeoAnchor(ecefToGeodetic(threeLocalToEcef([72,0,0],anchor)));
+  const far={...terrain,anchor:farAnchor,id:{...terrain.id,x:terrain.id.x+1}};
+  const world=new TerrainPhysics([terrain,far],anchor);
+  const walls=buildBuildingWallIndex(far,packet);
+  let visits=0;
+  const query=walls.query.bind(walls);
+  walls.query=area=>{visits++;return query(area);};
+  world.setBuildingWalls(far,walls);
+  assert.equal(world.move(capsule,[5,0,0]).position[0],5);
+  assert.equal(visits,0);
+  const hit=world.move({...capsule,foot:[0,.5,0]},[96,0,0]);
+  assert.ok(Math.abs(hit.position[0]-72.685)<.001);
+  assert.ok(visits>0);
+  world.rebase(farAnchor);
+  assert.ok(Math.abs(world.move(capsule,[5,0,0]).position[0]-.685)<.001);
+});
+
+test('a late object outside its owning cell expands the collision and support bounds immediately',()=>{
+  const far={...terrain,anchor:createGeoAnchor(ecefToGeodetic(threeLocalToEcef([72,0,0],anchor))),
+    id:{...terrain.id,x:terrain.id.x+1}};
+  const world=new TerrainPhysics([terrain,far],anchor);
+  const index=points=>new TriangleIndex(new Float32Array(points.flat()),new Uint16Array([0,1,2,0,2,3]));
+  const wall=index([[-71,0,-2],[-71,0,2],[-71,3,2],[-71,3,-2]]);
+  const floor=index([[-74,1,-2],[-74,1,2],[-70,1,2],[-70,1,-2]]);
+  const move=()=>world.move({...capsule,foot:[0,.5,0]},[3,0,0]).position[0];
+  const ray=()=>world.raycast([0,3,0],[0,-1,0],6).distance;
+  for(const set of [i=>world.setBuildingWalls(far,i),i=>world.setBuildingPortals(far,null,i),
+    i=>world.setParkedVehicles(far,i),i=>world.setInteriorProps(far,i)]){
+    assert.equal(move(),3);
+    set(wall);
+    assert.ok(Math.abs(move()-.685)<.001);
+    set(null);
+  }
+  assert.equal(ray(),3);
+  world.setWalkable(far,floor);
+  assert.ok(Math.abs(ray()-2)<.001);
+  world.setWalkable(far,undefined);
+  assert.equal(ray(),3);
+  world.setBuildingPortals(far,null,null,{treads:floor,ramps:null});
+  const boot=world.raycastFootSupport([0,3,0],[0,1,0],6);
+  assert.ok(Math.abs(boot.distance-2)<.001);
+});
+
 test('building foundations and walls stop player and camera without changing ground support', () => {
   const world = new TerrainPhysics([terrain],anchor);
   assert.equal(world.setBuildingWalls(terrain,buildBuildingWallIndex(terrain,packet)),true);

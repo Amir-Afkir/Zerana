@@ -7,15 +7,23 @@ Monde procédural basé sur des données géographiques réelles, rendu avec Thr
 [Ouvrir Zerana](https://amir-afkir.github.io/Zerana/) donne accès à la V2.
 Les liens directs vers `/Zerana/v2/` restent utilisables.
 
-Le jour, ouvre le carnet avec `J` pour faire des livraisons, des collectes, des
-courses de taxi et des chronos sur les rues chargées. Le garage vend des voitures avec les crédits
-gagnés en jeu. `V` appelle ta voiture, `E` permet d’y monter et `Espace` la freine.
-`C` bascule de la vue à l’épaule à la vue subjective.
+Le jour, explore les maisons avec `E`, dégage le tapis et établis ton refuge.
+La maison verte sur la mini-carte indique le chemin du retour. Fouille les
+caisses en bois pour récupérer des planches. Devant une porte fermée ou
+cassée, `R` consomme une planche pour la renforcer ou la réparer. Sur le
+tapis d’un refuge fermé, une bouteille d’eau et une conserve permettent
+d’attendre le soir.
 
-La chasse commence à la nuit. Frappe avec `F` et obtiens une prime toutes les
-trois éliminations. Le Défi de la Loire se débloque après trois contrats, l’achat
-d’une deuxième voiture et une prime de nuit. La progression se sauvegarde
-localement dans le navigateur.
+La nuit, les zombies peuvent attendre derrière les façades. Ils réagissent
+à la vue et au bruit, y compris celui des fouilles et des réparations.
+Les dormeurs restent invisibles sur la mini-carte. Survis jusqu’à l’aube
+et passe au moins 30 secondes dans ton refuge sécurisé pour réussir
+« Un toit avant la nuit ».
+
+La souris dirige la caméra. Le clic droit resserre la vue et `C` change
+de perspective. `B` ouvre le sac, `X` la roue rapide et `Échap` la pause.
+Les voitures garées s’utilisent avec `E` et se freinent avec `Espace`.
+La progression reste dans le navigateur.
 
 Le prototype historique est accessible depuis la branche `legacy/v1`, au commit
 `0e06c350b6c3d07699600e0003609790d60661c4`.
@@ -30,6 +38,11 @@ Le token **public** Mapbox `VITE_MAPBOX_API_KEY` est configuré dans `.env.local
 en local, et dans l'environnement GitHub `Production` pour le build. Une variable
 Vite embarquée est visible dans le JavaScript du navigateur : ne jamais utiliser
 un token privé. Sans clé Mapbox, la V2 démarre avec le quartier procédural hors ligne.
+
+Pour essayer le [démonstrateur local du Flatiron](docs/IMMERSION_FLATIRON.md),
+ajoute `?demo=flatiron` à l’adresse de la V2 sur le serveur de développement
+avec Mapbox configuré. Le quartier utilise une sauvegarde indépendante.
+Pour comparer la météo au même endroit, ajoute `&weather=storm` ou `&weather=snow`.
 
 ## Développement et validation V2
 

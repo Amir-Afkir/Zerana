@@ -58,6 +58,9 @@ export function haramApproachCells(site,position,level){
 
 export function findLandmarkPlace(query){
   const words=query.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[.,·-]+/g,' ').trim().replace(/\s+/g,' ');
+  if(['manhattan','new york','new york city','nyc','flatiron','flatiron district','flatiron building','manhattan new york'].includes(words)){
+    return {label:'New York · Manhattan, Flatiron District',longitude:-73.989742,latitude:40.741560};
+  }
   if(/^5 avenue anatole france (champ de mars )?75007 paris( france)?$/.test(words)){
     return {label:'Paris · Tour Eiffel',longitude:2.2945,latitude:48.8585};
   }

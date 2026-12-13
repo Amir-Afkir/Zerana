@@ -30,7 +30,7 @@ Les trois textures `door-wood*.webp` reprennent [Wood Peeling Paint Weathered](h
 `refuge-props.glb` réunit quatre modèles Poly Haven sous CC0, simplifiés et ajustés aux volumes de collision du refuge. Les textures WebP sont intégrées et les maillages sont compressés avec meshoptimizer.
 
 - [Cardboard Box 01](https://polyhaven.com/a/cardboard_box_01) par Rahul Chaudhary
-- [Painted Wooden Chair 02](https://polyhaven.com/a/painted_wooden_chair_02) par Kirill Sannikov
+- [Painted Wooden Chair 02](https://polyhaven.com/a/painted_wooden_chair_02) par Kirill Sannikov. Le jeu redresse une copie du maillage à la réparation, ajuste sa hauteur à 92 cm et conserve sa peinture.
 - [Wooden Crate 02](https://polyhaven.com/a/wooden_crate_02) par James Ray Cock et Jurita Burger
 - [Wooden Stool 01](https://polyhaven.com/a/wooden_stool_01) par Kuutti Siitonen
 - [Dirty Carpet](https://polyhaven.com/a/dirty_carpet) par Rohit Seervi, utilisé sur le tapis original de Zerana
@@ -54,3 +54,5 @@ Le fichier `biome-materials.webp` contient trois surfaces CC0, chargées à la p
 Le fichier `urban-facade.webp` rassemble trois projections orthographiques des modules de [Modular Urban Apartments Facade](https://polyhaven.com/a/modular_urban_apartments_facade) de James Ray Cock (CC0). De gauche à droite, `window_centered_small_03`, `door_centered_large_01` et `cornice_standard_standard_01`. Les projections utilisent les UV et les couleurs d'origine. La fenêtre provient de la [copie modulaire de Job or Not Job](https://github.com/1122414/job-or-not-job/blob/038c9c77f0a7d2e75ef85b58a71f5e3550a71039/assets/city_architecture/centered_small_03.res). La porte, la corniche et les textures proviennent du [kit glTF optimisé de Headshotz](https://github.com/jdubb357/headshotz/blob/725947fa2a9917f30fd4e5c875b81a1ff2e0a839/assets/models/buildings/facade_kit.glb).
 
 `architecture-materials.webp` ajoute [Plaster Stone Wall 02](https://polyhaven.com/a/plaster_stone_wall_02), [White Sandstone Blocks 02](https://polyhaven.com/a/white_sandstone_blocks_02) et [Wood Shutter](https://polyhaven.com/a/wood_shutter), sous CC0, pour les soubassements, les seuils en pierre et la menuiserie peinte. Les sources 1K sont réduites à 256 pixels par couche. La luminance de la couleur est linéarisée et normalisée pour la palette du jeu. La deuxième rangée stocke les composantes X et Y de la normale OpenGL et la rugosité.
+
+Les variantes KTX2 de oak-canopy et pine-canopy proviennent des deux atlas WebP du même nom. Elles conservent leurs licences respectives. Pour chaque atlas, décompresser en PNG avec dwebp, puis encoder avec Basis Universal 1.16.3 et les paramètres `-ktx2 -q 186 -mipmap -y_flip`. L’inversion verticale compense la différence d’orientation entre les textures WebP et KTX2. Le transcodeur [Basis Universal](https://github.com/BinomialLLC/basis_universal) est livré par Three.js sous licence Apache 2.0.

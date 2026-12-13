@@ -7,6 +7,19 @@ import type { Vec3 } from '../geo/linear.js';
 const approach = (value:number, target:number, amount:number) =>
   value + Math.sign(target - value) * Math.min(amount, Math.abs(target - value));
 
+// Fictional tuning, with force in newtons and total running mass in kg.
+// Keep the original compact as the reference for the streaming forecast.
+const chassis={
+  hatchback:{mass:1120,drive:4480,brake:11200,grip:1},
+  estate:{mass:1490,drive:5340,brake:14200,grip:.96},
+  cab:{mass:1370,drive:5600,brake:13100,grip:.98},
+};
+export function loadedChassis(body:ParkedVehicle['body'],cargoKg:number){
+  const c=body==='estate'||body==='cab'?chassis[body]:chassis.hatchback;
+  const mass=c.mass+(Number.isFinite(cargoKg)?Math.max(0,cargoKg):0);
+  return {mass,thrust:c.drive/(4*mass),stopping:c.brake/(10*mass),grip:c.grip};
+}
+
 interface DriveInput { readonly forward:number; readonly right:number; readonly jump:boolean; }
 interface DriveMotion { readonly pose:ParkedVehicle; readonly speed:number; readonly blocked:'obstacle'|'streaming'|null; }
 
@@ -49,7 +62,15 @@ function groundVehicle(physics:PhysicsWorld, pose:ParkedVehicle, center:Vec3, he
   const forward=unit(sub(front,rear));
   const across=add(sub(rearRight,rearLeft),sub(frontRight,frontLeft));
   const up=unit(cross(forward,across));
-  return {...pose,position:scale(add(front,rear),.5),forward,up,right:cross(up,forward)};
+  const position=scale(add(front,rear),.5);
+  const suspension=[rearLeft,rearRight,frontLeft,frontRight].map((p,i)=>{
+    const target=Math.max(-.09,Math.min(.09,dot(sub(p,position),up)));
+    return .66*(pose.suspension?.[i]??0)+.34*target;
+  });
+  const grounded={...pose,position,forward,up,right:cross(up,forward)};
+  if(suspension.some(d=>Math.abs(d)>.0001))return {...grounded,suspension};
+  delete grounded.suspension;
+  return grounded;
 }
 
 export function placeVehicle(physics:PhysicsWorld, candidate:ParkedVehicle):ParkedVehicle|undefined {
@@ -70,13 +91,18 @@ export function placeVehicle(physics:PhysicsWorld, candidate:ParkedVehicle):Park
 }
 
 export function driveStep(physics:PhysicsWorld, pose:ParkedVehicle, gravityUp:Vec3, speed:number, input:DriveInput, dt:number,
-  profile:DriveProfile='standard'):DriveMotion {
+  profile:DriveProfile='standard',grip=1,power=1,chassis?:ReturnType<typeof loadedChassis>):DriveMotion {
   const {target,acceleration}=longitudinalMotion(speed,input,profile);
-  speed=approach(speed,target,acceleration*dt);
+  const traction=Math.max(.25,Math.min(1,grip*(chassis?.grip??1)));
+  const output=Math.max(0,Math.min(1,power));
+  const desired=target*output*Math.sqrt(traction);
+  const braking=input.jump||input.forward*speed<0&&Math.abs(speed)>.05;
+  const response=braking?(chassis?.stopping??1):desired?Math.max(.35,output)*(chassis?.thrust??1):1;
+  speed=approach(speed,desired,acceleration*dt*traction*response);
   if (!speed) return { pose, speed, blocked: null };
 
   const { width, length: bodyLength, roof, wheelbase } = VEHICLE_BODY[pose.body];
-  const turn = input.right * speed * dt / (wheelbase + .085 * speed * speed);
+  const turn = input.right * speed * dt * Math.sqrt(traction) / (wheelbase + .085 * speed * speed);
   const horizontal = unit(sub(pose.forward, scale(gravityUp, dot(pose.forward, gravityUp))));
   const side = cross(gravityUp, horizontal);
   const heading = add(scale(horizontal, Math.cos(turn)), scale(side, -Math.sin(turn)));

@@ -17,9 +17,14 @@ export interface StreetDetailsOptions {
   readonly crossingPoints?: readonly StreetCrossingPoint[];
   readonly crossings?: readonly StreetCrossingMarking[];
   readonly paintOnly?: boolean;
+  /** Polygon surveys precede inferred axis ribbons, including at junctions. */
+  readonly surveyed?: readonly RoadFootprint[];
   /** Real residential streets use a fallback when no explicit path is nearby. */
   readonly inferSidewalks?: boolean;
   readonly inferPrimarySidewalks?: boolean;
+  readonly denseSidewalks?: boolean;
+  /** Bounds a detailed attempt before it has to fall back to painted streets. */
+  readonly roadAndColliderBudgetBytes?: number;
   readonly frontageAreas?: readonly ConvexPolygon[];
   readonly settFrontages?: readonly ConvexPolygon[];
   /** Shared platforms stay flush with the road and rail surfaces. */
@@ -312,6 +317,12 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
     const axis = axisAt(segment.a, segment.b, metricAt), half = segment.style.widthMeters / 2;
     const publicWalk=segment.edge.attributes.structure==='ground'&&segment.edge.attributes.access!=='restricted'&&
       segment.style.material==='paved-path';
+    // In a dense block a mapped walking line can run along the shopfront.
+    // Keep that paving level and let the carriageway supply the curb.
+    if(options.denseSidewalks&&publicWalk){
+      append(`walk/${segment.edge.key}/level`,box(axis,0,axis.length,-half,half),pavement(half*2,1.15));
+      continue;
+    }
     const ends = publicWalk&&crossingEnds.length ? [0,axis.length].filter(end=>crossingEnds.some(point=>{
       const [station,offset]=axis.measure(point);
       return Math.hypot(station-end,offset)<=.3;
@@ -333,7 +344,9 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
   for (const {segment, axis} of carriageways) {
     const attr = segment.edge.attributes;
     const fullWalk = attr.category === 'STREET' && attr.sourceType === 'residential' ||
-      options.inferPrimarySidewalks && attr.category === 'PRIMARY';
+      options.inferPrimarySidewalks && attr.category === 'PRIMARY' ||
+      options.denseSidewalks && attr.access!=='restricted' && !attr.sourceClass.endsWith('_link') &&
+        ['PRIMARY','SECONDARY','TERTIARY','STREET'].includes(attr.category);
     const eligibleFrontage = frontages.length && attr.access!=='restricted' && !attr.sourceClass.endsWith('_link') &&
       (['PRIMARY','SECONDARY','TERTIARY','STREET'].includes(attr.category)||attr.category==='SERVICE'&&attr.sourceType==='service');
     if(!fullWalk&&!eligibleFrontage)continue;
@@ -341,6 +354,9 @@ export function appendStreetDetails(segments: readonly StreetSegment[], options:
     for (const sign of [-1, 1]) {
       const center = (half + ROAD_SIDEWALK_WIDTH_METERS / 2) * sign;
       const mappedSpans = mappedSidewalks.flatMap(path => {
+        const attr=path.edge.attributes;
+        if(options.denseSidewalks&&attr.structure==='ground'&&attr.access!=='restricted'&&
+           path.style.material==='paved-path')return [];
         const [a, c] = axis.measure(path.a), [b, d] = axis.measure(path.b);
         if (Math.abs(b - a) <= Math.abs(d - c) || Math.min(c, d) > center + 1.8 || Math.max(c, d) < center - 1.8) return [];
         const from = Math.max(0, Math.min(a, b) - .35), to = Math.min(axis.length, Math.max(a, b) + .35);

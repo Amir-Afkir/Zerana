@@ -69,11 +69,15 @@ export class TerrainSampler {
     const east = this.sample(exponent, globalX + 1, globalY).ecef;
     const north = this.sample(exponent, globalX, Math.max(0, globalY - 1)).ecef;
     const south = this.sample(exponent, globalX, Math.min(period, globalY + 1)).ecef;
-    const ex = east.xMeters - west.xMeters, ey = east.yMeters - west.yMeters, ez = east.zMeters - west.zMeters;
-    const sx = south.xMeters - north.xMeters, sy = south.yMeters - north.yMeters, sz = south.zMeters - north.zMeters;
-    const nx = sy * ez - sz * ey, ny = sz * ex - sx * ez, nz = sx * ey - sy * ex;
-    const length = Math.hypot(nx, ny, nz);
-    if (!Number.isFinite(length) || length === 0) throw new RangeError('Degenerate terrain normal');
-    return vector(nx / length, ny / length, nz / length);
+    return terrainNormal(west,east,north,south);
   }
+}
+
+export function terrainNormal(west: EcefPosition, east: EcefPosition, north: EcefPosition, south: EcefPosition): Vec3 {
+  const ex = east.xMeters - west.xMeters, ey = east.yMeters - west.yMeters, ez = east.zMeters - west.zMeters;
+  const sx = south.xMeters - north.xMeters, sy = south.yMeters - north.yMeters, sz = south.zMeters - north.zMeters;
+  const nx = sy * ez - sz * ey, ny = sz * ex - sx * ez, nz = sx * ey - sy * ex;
+  const length = Math.hypot(nx, ny, nz);
+  if (!Number.isFinite(length) || length === 0) throw new RangeError('Degenerate terrain normal');
+  return vector(nx / length, ny / length, nz / length);
 }

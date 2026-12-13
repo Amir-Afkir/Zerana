@@ -1,16 +1,20 @@
 import './game.css';
+import { alarmStress, begin as beginCraft, complete, live, loadKg, needs, thirstAfter, workTick } from './fieldwork.mjs';
+import { damageSummary, radioBrief } from './expedition.mjs';
+import { renderExpedition } from './expedition-view.mjs';
 import { AddressSearch } from '../address/search.mjs';
 import { renderAttribution } from '../attribution.mjs';
 import { isPublicMapboxToken } from '../site-token.mjs';
-import { actions, canBind, conflictingAction, keyName, loadControls, resolveBindings, saveControls } from '../runtime/controls.mjs';
+import { actions, canBind, conflictingAction, keyName, loadControls, movementActions, resolveBindings, saveControls } from '../runtime/controls.mjs';
 import { IntroAmbience } from './ambience.mjs';
 import { IntroArt } from './art.mjs';
 import { directionSlot, InventoryView, normalizeInventory, SUPPLIES } from './inventory.mjs';
+import { INFECTION_SECONDS, tickInfection } from './infection.mjs';
 import { Minimap } from './minimap.mjs';
+import { gameMouse } from './mouse.mjs';
 import { ARRIVAL, INTRO } from './story.mjs';
 import { loadSave, MAX_PLAYER_HEALTH, MAX_PLAYER_NAME_LENGTH, validatePlayerName, writeSave } from './save.mjs';
 import { newShelter } from './shelter-state.mjs';
-import { CONTRACTS, GARAGE } from './city-career.mjs';
 import { radiancePreference, saveRadiancePreference } from '../render/radiance/preference.mjs';
 
 const $ = id => document.getElementById(id);
@@ -30,24 +34,57 @@ if (lab) {
 }
 
 function startGame() {
+  // A shareable test route has its own save slot, even on defeat or pagehide.
+  const demos=new Map([
+    ['district',['dans le quartier fictif','Quartier fictif · sans données géographiques',1.94936459668,47.93244654,Math.PI/2]],
+    ['flatiron',['au Flatiron','Flatiron · Manhattan',-73.990065,40.740898,.51]],
+    ['semoy',['à Semoy','Semoy · Place',1.94944,47.932017,.6]],
+    ['royale',['rue Royale','Orléans · Rue Royale',1.904086,47.89911,-.10]],
+  ]);
+  const slot=params.get('demo');
+  const route=demos.get(slot);
+  const localDistrict=slot==='district';
+  const saveSlot=route?{
+    getItem:key=>localStorage.getItem(key+'.'+slot),
+    setItem:(key,value)=>localStorage.setItem(key+'.'+slot,value),
+  }:undefined;
+  const readGame=()=>loadSave(saveSlot);
+  const writeGame=record=>writeSave(record,saveSlot);
   const game = $('game');
   const art = new IntroArt($('game-cinema'), $('game-art'), $('game-still'));
   const menu = $('game-menu');
   const dialogue = $('game-dialogue');
   const hud = $('game-hud');
+  const viewport = $('viewport');
+  const mouse = gameMouse(viewport, $('game-mouse-hint'), pause);
+  const sensitivity = $('game-sensitivity');
+  const sensitivityValue = $('game-sensitivity-value');
+  try {
+    const saved = Number(localStorage.getItem('zerana.mouseSensitivity'));
+    if (saved >= 25 && saved <= 200) sensitivity.value = saved;
+  } catch { /* Local preferences are optional. */ }
+  sensitivityValue.value = sensitivity.value + ' %';
+  sensitivity.addEventListener('input', () => {
+    sensitivityValue.value = sensitivity.value + ' %';
+    try { localStorage.setItem('zerana.mouseSensitivity', sensitivity.value); }
+    catch { bindingStatus.textContent = 'Sensibilité appliquée pour cette session.'; }
+  });
   const minimap = new Minimap($('game-minimap'), $('game-minimap-status'));
   const handoffFrame = $('game-handoff');
   const modal = $('game-modal');
   const bag = $('game-bag');
-  const cityBoard = $('game-city-board');
   const wheelToggle = $('game-wheel-toggle');
   const bagToggle = $('game-bag-toggle');
   const strikeButton = $('game-strike');
   const doorButton = $('game-door');
+  const reinforceButton = $('game-reinforce');
   const speedometer = $('game-driving-speed');
   const brakeButton = $('game-touch-jump');
   const combatStatus = $('game-combat-status');
   const shelterCard = $('game-shelter');
+  const infectionCard = $('game-infection');
+  const infectionClock = $('game-infection-clock');
+  const infectionHint = $('game-infection-hint');
   const inventory = new InventoryView({
     wheel: $('game-wheel'), title: $('game-wheel-title'), toggle: wheelToggle,
     activeIcon: $('game-equipped-icon'), activeName: $('game-equipped-name'), activeDetail: $('game-equipped-detail'),
@@ -86,8 +123,10 @@ function startGame() {
   const addressIndex = INTRO.findIndex(beat => beat.action === 'address');
   const token = String(import.meta.env.VITE_MAPBOX_API_KEY || '').trim();
   let state, scene, track, timer, deadline, worldModule, runtime, preparation, nextAction, modalAction, modalOtherAction;
+  let lastDoorHitSound = -Infinity;
   let ambienceScene, handoffTimer, loadingHintTimer, wheelInput, combatTimer;
-  let doorAction, shelterAction, shelterActionAfterDoor, previousPhase, completedFirstNight;
+  let work, protectedRoom=false;
+  let doorAction, reinforcement, shelterAction, shelterActionAfterDoor, previousPhase, previousShelterRoom, completedFirstNight;
   let skipIntro = false, quickDemo = false;
   let remaining = null;
   let beat = 0, attempt = 0, name = '', homeQuery = '', destination, candidate, record;
@@ -130,9 +169,9 @@ function startGame() {
 
   function show(nextState, nextScene, nextTrack) {
     if (nextState !== 'playing') {
+      mouse.release();
       closeWheel(false, false);
       if (bag.open) bag.close();
-      if (cityBoard.open)cityBoard.close();
       clearTimeout(combatTimer);
       combatStatus.textContent = '';
     }
@@ -160,6 +199,7 @@ function startGame() {
     $('game-address-step').hidden = true;
     $('game-shot-description').textContent = '';
     $('game-next').hidden = true;
+    $('game-district').hidden=localDistrict||!['demo-address','error'].includes(state);
     $('game-next').removeAttribute('aria-disabled');
     $('game-back').textContent = ['intro', 'arrival'].includes(state) ? 'Quitter l’intro' : 'Menu principal';
     if (sceneChanged) art.show(scene);
@@ -178,7 +218,8 @@ function startGame() {
     search.clear({ resetInput: true });
     show('menu');
     const continueButton = $('game-continue');
-    const canContinue = Boolean(loadSave());
+    const saved = readGame();
+    const canContinue = Boolean(saved && !saved.lost);
     continueButton.disabled = !canContinue;
     (canContinue ? continueButton : $('game-new')).focus();
   }
@@ -264,6 +305,20 @@ function startGame() {
   }
 
   function startDemo() {
+    if(route){
+      const [,label,longitude,latitude,heading]=route;
+      modal.close();
+      if ($('game-sound').checked) ambience.unlock();
+      skipIntro=true;
+      quickDemo=false;
+      name='Camille';
+      homeQuery=label;
+      candidate=record=undefined;
+      destination={longitude,latitude,heading,pitch:.055,
+        camera:'third',source:localDistrict?'district':'mapbox',shelter:newShelter(42)};
+      void loadWorld(destination,false);
+      return;
+    }
     modal.close();
     if ($('game-sound').checked) ambience.unlock();
     skipIntro = quickDemo = true;
@@ -300,18 +355,27 @@ function startGame() {
     const outcome = (async () => {
       runtime = await prepareRuntime();
       if (revision !== attempt) return;
-      doorAction=undefined;
+      doorAction=reinforcement=undefined;
       shelterAction=undefined;
       shelterActionAfterDoor=false;
       previousPhase=undefined;
+      effort=0;
+      previousBlackout=false;
+      cancelWork();
+      protectedRoom=false;
+      previousShelterRoom=undefined;
       completedFirstNight=Boolean(point.shelter?.complete);
       await runtime.loadGameWorld({ ...point, continuing, shelter:point.shelter ?? newShelter(),
-        onDamage: takeDamage, onDoorPrompt: showDoorAction, onShelterUpdate: showShelter,
-        getInventory:()=>record?.inventory, onCityEvent: message=>{
-          if(message)combatMessage(message);
-          if(message?.includes(' €')&&ambienceScene)ambience.cue('contract');
-          save();
-        } });
+        onDamage: takeDamage, onSurvivalTick: updateInfection, onEnvironmentTick: updateEnvironment,
+        onDoorPrompt: showDoorAction, onZombieDoor: zombieDoorHit, onShelterUpdate: showShelter,
+        onAlarm:(...args)=>{if(ambienceScene)ambience.alarm(...args);},
+        onZombieNotice: (pan,distance,profile,depth,muffled,kind,height) => {
+          if(ambienceScene)ambience.notice(pan,distance,profile,depth,muffled,kind,height);
+          // Muting audio must not change the simulation.
+          if(record?.health&&state==='playing'&&alarmStress(record.needs??=needs(),kind,distance,muffled))
+            combatMessage('Stress · Mets-toi à couvert.');
+        },
+        getInventory:()=>record?.inventory });
       if (revision !== attempt) return;
       return runtime.waitForGameView();
     })();
@@ -355,7 +419,7 @@ function startGame() {
       show('error', showArrival ? ARRIVAL[0].scene : undefined);
       setLine('', runtime ? error.message : 'Le moteur de jeu n’a pas pu être chargé.');
       nextButton('Réessayer', () => void loadWorld(point, continuing, view?.canRetryView));
-      if (!continuing) $('game-back').textContent = 'Modifier le lieu';
+      if (!continuing&&!route) $('game-back').textContent = 'Modifier le lieu';
       $('game-next').focus();
     } else if (continuing) {
       handOff(cover);
@@ -371,16 +435,20 @@ function startGame() {
     if (transition === 'door' && ambienceScene) ambience.cue('door');
   }
 
+  let worldClosed=false;
   function save() {
-    if (!record?.health) return;
+    if (worldClosed||!record?.health) return;
     record.checkpoint = runtime?.gameCheckpoint() ?? record.checkpoint;
     if (!record.checkpoint) return;
     record.shelter = runtime?.gameShelterSnapshot() ?? record.shelter;
-    record.career = runtime?.gameCitySnapshot() ?? record.career;
+    record.camera = runtime?.gameCameraSnapshot() ?? record.camera;
     const zombie = runtime?.gameZombieSnapshot();
     record.zombie = record.shelter ? zombie : zombie ?? record.zombie;
     record.doors = runtime?.gameDoorSnapshot() ?? record.doors;
-    const saved = writeSave(record);
+    record.fleet = runtime?.gameFleetSnapshot() ?? record.fleet;
+    record.brokenPanes=runtime?.brokenPaneSnapshot()??record.brokenPanes;
+    record.doorDamage = runtime?.gameDoorDamageSnapshot() ?? record.doorDamage;
+    const saved = writeGame(record);
     const label = $('game-save-status');
     label.hidden = saved;
     if (!saved) label.textContent = 'Sauvegarde locale indisponible.';
@@ -395,12 +463,60 @@ function startGame() {
     health.toggleAttribute('data-critical', healthPercent <= 25);
   }
 
+  function renderInfection() {
+    const infection = record.infection;
+    infectionCard.hidden = !infection;
+    hud.toggleAttribute('data-infected', Boolean(infection));
+    if (!infection) return;
+    const seconds = Math.ceil(infection.remaining);
+    const clock = `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
+    if (infectionClock.textContent !== clock) infectionClock.textContent = clock;
+    const hint = record.inventory.items.medicine ? 'Utilise l’antidote dans ton sac.' : 'Fouille une trousse de secours dans une maison.';
+    if (infectionHint.textContent !== hint) infectionHint.textContent = hint;
+    infectionCard.toggleAttribute('data-critical', seconds <= 30);
+  }
+
+  let effort=0,previousBlackout=false;
+  function updateEnvironment(dt,weather,inside,driving,speed,grounded,surface,room){
+    if(state!=='playing'||!record?.health)return;
+    const step=Math.min(dt,.1);
+    const n=record.needs??=needs();
+    const warning=live(n,step,{weather,insulated:record.clothes?.knit==='on',inside,driving,running:!driving&&speed>3,night:previousPhase==='night',safe:protectedRoom});
+    if(warning)combatMessage(warning);
+    if(work)advanceWork(dt);
+    const running=!driving&&speed>3;
+    if(weather.blackout&&!previousBlackout&&!driving)
+      combatMessage('Panne de courant. Reste discret.');
+    previousBlackout=weather.blackout;
+    const heat=inside||driving?0:weather.heat;
+    const thirst=record.thirst??0;
+    record.thirst=thirstAfter(thirst,step,heat,running);
+    if(thirst<.63&&record.thirst>=.63)combatMessage('Tu as soif. Bois de l’eau pour retrouver ton souffle.');
+    const tired=record.thirst>.6?(record.thirst-.6)/.4:0;
+    const injury=Math.max(n.wound,1-record.health/45,record.infection?.remaining>0?.36:0);
+    effort=Math.min(1,Math.max(0,effort+step*(running?.029+.037*heat:-.116)));
+    const strain=Math.max(effort,n.stress*.64,n.cold*.45,n.sleep*.55);
+    if(ambienceScene)ambience.environment(dt,weather,inside,driving,speed,grounded,strain,surface,room,n.stress);
+    const clothes=record.clothes;
+    const burden=Math.min(.25,Math.max(0,loadKg(record.inventory.items)-(clothes?.harness==='on'?17:12))*.018);
+    const needsSlowdown=Math.max(0,n.sleep-.65,n.hunger-.65,n.cold-.65)*.4;
+    return {effort:strain,injury,clothes,searching:work?.mesh ? Math.sin(Math.PI*work.left/work.duration):0,pace:Math.max(.52,1-tired*.16-injury*.19-heat*effort*.12-burden-needsSlowdown)};
+  }
+
+  function updateInfection(dt) {
+    if (state !== 'playing' || !record?.infection || !record.health) return;
+    const pain = tickInfection(record.infection, Math.min(.25, dt));
+    if (pain) takeDamage(pain, 'infection');
+    else renderInfection();
+  }
+
   function play(transition) {
     inventory.render(record.inventory);
+    updateStrikeLabel();
     renderHealth();
+    renderInfection();
     show('playing');
     shelterCard.hidden=!record.shelter;
-    strikeButton.hidden=Boolean(record.shelter && previousPhase!=='night');
     refreshInteraction();
     if (transition) {
       handoffFrame.dataset.transition = transition;
@@ -410,8 +526,8 @@ function startGame() {
         delete handoffFrame.dataset.transition;
       }, transition === 'door' ? 520 : 320);
     }
-    runtime.setGameBindings(bindings);
-    runtime.setGameControls(true);
+    runtime.setGameBindings(bindings, sensitivity.valueAsNumber / 100);
+    resumeControls();
     if (quickDemo) {
       performance.mark('zerana-demo-playable');
       quickDemo = false;
@@ -420,14 +536,37 @@ function startGame() {
     save();
   }
 
-  function takeDamage(amount) {
+  function takeDamage(amount, cause) {
+    if (!record?.health) return;
+    cancelWork();
+    const n=record.needs??=needs();
+    n.wound=Math.min(1,n.wound+amount*.013);
+    n.stress=1;
+    const bitten = cause === 'bite';
+    const firstBite = bitten && !record.infection;
+    if (firstBite) record.infection = {remaining:INFECTION_SECONDS};
     record.health = Math.max(0, record.health - amount);
     renderHealth();
+    renderInfection();
     animateHit('damage');
-    combatMessage(`Touché. Vie : ${record.health}.`);
-    if (record.health) return;
+    combatMessage(firstBite ? 'Morsure infectée. Trouve un antidote.' : bitten ? 'Nouvelle morsure.' :
+      cause === 'infection' ? 'L’infection te fait souffrir.' : `Touché. Vie : ${record.health}.`);
+    if (record.health) {
+      if (bitten) save();
+      return;
+    }
     runtime.setGameControls(false);
     show('defeated');
+    if (record.infection) {
+      record.lost = true;
+      writeGame(record);
+      showModal('Tu as succombé à l’infection', {
+        description: 'Cette partie est terminée.',
+        primary: 'Menu principal',
+        action: showMenu,
+      });
+      return;
+    }
     showModal('Vous avez succombé', {
       primary: 'Réessayer',
       action: () => {
@@ -439,19 +578,88 @@ function startGame() {
     });
   }
 
-  function combatMessage(message) {
+  function zombieDoorHit({ remaining, total, broken, braced, alarm, window:windowHit }) {
+    if(record?.health&&state==='playing')alarmStress(record.needs??=needs(),broken?'breach':'impact');
+    if(alarm&&ambienceScene)ambience.cue('radio');
+    if(broken||braced)save();
+    if(windowHit){
+      if(ambienceScene)ambience.cue(braced?'doorThump':'glass');
+      combatMessage(braced?'Une planche vient de céder à la fenêtre.':'Une vitre vient de voler en éclats.');
+      return;
+    }
+    if(braced){
+      if(ambienceScene)ambience.cue('doorThump');
+      combatMessage('Le renfort absorbe le choc.');
+      return;
+    }
+    const now = performance.now();
+    if (ambienceScene && (broken || now - lastDoorHitSound > 150)) {
+      ambience.cue(broken ? 'doorBreak' : 'doorThump');
+      lastDoorHitSound = now;
+    }
+    combatMessage(broken ? 'La porte a cédé.' : `La porte encaisse les coups · ${remaining}/${total}`);
+  }
+
+  function combatMessage(message,duration=1300) {
     combatStatus.textContent = message;
     clearTimeout(combatTimer);
-    combatTimer = setTimeout(() => { combatStatus.textContent = ''; }, 1300);
+    combatTimer = setTimeout(() => { combatStatus.textContent = ''; }, duration);
+  }
+
+  function updateStrikeLabel() {
+    const equipped = record.inventory.equipped;
+    const label = equipped === 'pulse' ? 'Impulsion' : equipped === 'bat' ? 'Balayer' : 'Frapper';
+    $('game-strike-label').textContent = label;
+    strikeButton.setAttribute('aria-label', label);
+    hud.dataset.equipped = equipped ?? '';
+  }
+
+  function showPulse({ origin, impact }) {
+    const trail = $('game-pulse-trail');
+    const left = innerWidth * (origin ? .5 + origin.x * .5 : .64);
+    const top = innerHeight * (origin ? .5 - origin.y * .5 : .79);
+    const deltaX = innerWidth * (.5 + (impact?.x ?? 0) * .5) - left;
+    const deltaY = innerHeight * (.5 - (impact?.y ?? 0) * .5) - top;
+    trail.style.left = `${left}px`;
+    trail.style.top = `${top}px`;
+    trail.style.width = `${Math.hypot(deltaX, deltaY)}px`;
+    trail.style.rotate = `${Math.atan2(deltaY, deltaX)}rad`;
+    trail.animate([{opacity:1}, {opacity:.85, offset:.35}, {opacity:0}], {duration:185});
   }
 
   function strike() {
-    if (state !== 'playing' || bag.open || cityBoard.open || wheelInput) return;
-    const result=runtime.strikeGameZombie();
-    if (!result||result.missed) return;
+    if (state !== 'playing' || bag.open || wheelInput) return;
+    const result = runtime.strikeGameZombie();
+    if (!result) return;
+    const equipped = record.inventory.equipped;
+    if (ambienceScene) {
+      if (equipped === 'pulse') ambience.cue('pulse');
+      if (equipped === 'bat') ambience.cue('sweep');
+      if (!result.missed) ambience.cue(equipped === 'bat' ? 'bat' : 'punch');
+    }
+    strikeButton.querySelector('i').animate([{transform:'scaleX(0)'},{transform:'scaleX(1)'}],
+      {duration:result.cooldown * 1000});
+    if (!reducedMotion.matches && (equipped === 'pulse' || !result.missed)) {
+      if (equipped === 'pulse') showPulse(result);
+      const kick = result.killed ? 5 : 2;
+      $('viewport').querySelector('canvas').animate([
+        {transform:`scale(1.018) translateY(${kick}px)`}, {transform:'scale(1.008) translateY(-1px)'}, {transform:'none'},
+      ], {duration:145, easing:'ease-out'});
+    }
+    if (result.missed) return;
     animateHit('hit');
-    if(ambienceScene)ambience.cue(result.bonus?'contract':'punch');
-    combatMessage(result.killed ? `Zombie à terre · +${result.earned} €${result.bonus?' avec la prime':''}` : 'Zombie touché.');
+    const point = result.impact;
+    if (point && Math.abs(point.z) <= 1) {
+      const marker = $('game-impact');
+      marker.style.left = `${50 + point.x * 50}%`;
+      marker.style.top = `${50 - point.y * 50}%`;
+      marker.toggleAttribute('data-kill', result.killed);
+      marker.animate([{opacity:1, scale:reducedMotion.matches ? 1 : 1.65}, {opacity:1, scale:1}, {opacity:0}],
+        {duration:260, easing:'ease-out'});
+    }
+    const down = result.kills > 1 ? `${result.kills} zombies à terre` : 'Zombie à terre';
+    const hit = result.hits > 1 ? `${result.hits} zombies touchés` : 'Zombie touché.';
+    combatMessage(result.killed ? down : hit);
     save();
   }
 
@@ -464,74 +672,233 @@ function startGame() {
     {duration:kind==='damage'?375:180,easing:'ease-out'});
   }
 
-  function showDoorAction(action) {
+  function reinforceDoor() {
+    if (state !== 'playing' || work || bag.open || wheelInput || !reinforcement || runtime.gameVehicleStatus()?.driving) return;
+    if (!record.inventory.items.wood) return combatMessage('Fouille une caisse en bois pour trouver une planche.');
+    const result = runtime.reinforceGameDoor();
+    if (!result) return;
+    if (result.blocked) return combatMessage('Libère le passage pour réparer la porte.');
+    record.inventory.items.wood--;
+    record.inventory = normalizeInventory(record.inventory);
+    inventory.render(record.inventory);
+    if (ambienceScene) ambience.cue('reinforce');
+    combatMessage((result.repaired ? 'Porte réparée' : 'Porte renforcée') + ' · ' + result.total + '/' + result.total);
+    save();
+  }
+
+  function showDoorAction(action, upgrade) {
     doorAction=action;
+    reinforcement=upgrade;
     refreshInteraction();
   }
 
   function refreshInteraction() {
-    const doorLabel=doorAction ? doorAction==='open' ? 'Ouvrir la porte' : 'Fermer la porte' : '';
+    const doorLabel=doorAction==='glass'?'Briser la vitre':doorAction ? doorAction==='open' ? 'Ouvrir la porte' : 'Fermer la porte' : '';
     const vehicle=runtime?.gameVehicleStatus();
     const walkingLabel=shelterActionAfterDoor && doorLabel ? doorLabel : shelterAction || doorLabel;
     const label=vehicle?.driving ? 'Sortir de la voiture' : walkingLabel || (vehicle?.nearby ? 'Monter en voiture' : '');
-    doorButton.hidden=!label || state!=='playing';
+    doorButton.hidden=!label || state!=='playing'||vehicle?.transferring||vehicle?.driving&&vehicle.speedKmh>3;
     if (label && $('game-door-label').textContent!==label) $('game-door-label').textContent=label;
     const driving=state==='playing'&&Boolean(vehicle?.driving);
-    ambience.drive(vehicle?.speedKmh??0,vehicle?.throttle??0,driving&&Boolean(ambienceScene));
+    reinforceButton.hidden = state !== 'playing' || driving || !reinforcement;
+    if (!reinforceButton.hidden) {
+      const haveWood = Boolean(record.inventory.items.wood);
+      const action = reinforcement === 'repair' ? 'Réparer' : 'Renforcer';
+      const text = action + (haveWood ? ' · 1 planche' : ' · Planche requise');
+      const span = $('game-reinforce-label');
+      if (span.textContent !== text) span.textContent = text;
+      reinforceButton.toggleAttribute('data-missing', !haveWood);
+    }
+    strikeButton.hidden = driving || shelterCard.dataset.phase !== 'night';
+    ambience.drive(vehicle?.speedKmh??0,vehicle?.throttle??0,driving&&Boolean(ambienceScene),vehicle?.body,vehicle?.powered,vehicle?.cabin);
+    if(speedometer.hasAttribute('data-cabin')!==Boolean(driving&&vehicle.cabin))
+      speedometer.toggleAttribute('data-cabin',driving&&vehicle.cabin);
     if (speedometer.hidden===driving) {
       speedometer.hidden=!driving;
       brakeButton?.setAttribute('aria-label',driving ? 'Freiner' : 'Sauter');
       if (brakeButton) brakeButton.textContent=driving ? 'Frein' : '↑';
     }
     if (driving) {
+      const condition=`Essence ${vehicle.fuel}% · État ${vehicle.condition}%`;
+      if(speedometer.dataset.condition!==condition){
+        speedometer.dataset.condition=condition;
+        speedometer.dataset.bodyHealth='État '+vehicle.condition+'%';
+      }
       const speed=`${vehicle.speedKmh} km/h`;
       if (speedometer.textContent!==speed) speedometer.textContent=speed;
-      speedometer.toggleAttribute('data-traffic',vehicle.blocked==='traffic');
     }
   }
 
   function showShelter(status) {
     if (state!=='playing') return;
-    const {phase,seconds,room,remaining,refuge,secured,complete,sheltered,carrying}=status;
-    shelterCard.hidden=!room&&!refuge;
-    strikeButton.hidden=phase!=='night';
+    const {phase,seconds,room,remaining,refuge,secured,invaded,complete,sheltered,carrying}=status;
+    protectedRoom=!!room&&(room===refuge||status.secondary)&&secured&&!remaining;
+    shelterCard.hidden=false;
+    const night = phase === 'night';
+    let title = complete ? (night ? 'Nuit ' : 'Jour ') + (status.cycle + 1) : 'Un toit avant la nuit';
+    const heading = $('game-shelter-title');
     const label=phase==='night'?'Aube dans':'Nuit dans';
     const clock=`${label} ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
     if ($('game-shelter-clock').textContent!==clock) $('game-shelter-clock').textContent=clock;
     shelterCard.dataset.phase=phase;
     shelterCard.toggleAttribute('data-complete',complete);
-    const objective=complete ? 'Première nuit passée. Ton refuge est prêt.' :
-      !refuge ? !room ? 'Entre dans une maison pour chercher un refuge.' :
+    let objective;
+    if (!refuge) {
+      objective = !room&&status.venue ? 'Fouille les meubles, puis trouve une habitation pour la nuit.' :
+        !room ? (night ? 'Trouve un refuge. Approche des ruelles sans courir.' : 'Entre dans une maison pour chercher un refuge.') :
         carrying ? 'Pose l’objet dans un espace libre, hors du tapis de repos.' :
-        remaining ? `Déplace les objets qui encombrent le tapis de repos (${remaining}).` : 'Approche-toi du tapis pour établir ton refuge.' :
-      room!==refuge ? 'Retourne dans ton refuge avant l’aube.' :
-      remaining ? 'Dégage le coin de repos.' : !secured ? 'Ferme toutes les portes du refuge.' :
-      phase==='night' ? sheltered<30 ? 'Reste à l’abri. Évite de faire du bruit.' : 'Tiens jusqu’à l’aube.' :
-      'Le refuge est prêt. Reste à l’intérieur cette nuit.';
-    if ($('game-shelter-objective').textContent!==objective) $('game-shelter-objective').textContent=objective;
-    shelterAction=status.action;
-    shelterActionAfterDoor=status.actionAfterDoor;
-    refreshInteraction();
-    if (phase!==previousPhase || track!==(phase==='night'?'night':'outdoors')) {
-      track=phase==='night'?'night':'outdoors';
-      syncAmbience();
-      if (phase==='night' && phase!==previousPhase && ambienceScene) ambience.cue('night');
-      previousPhase=phase;
+        remaining ? `Déplace les objets qui encombrent le tapis de repos (${remaining}).` : 'Approche-toi du tapis pour établir ton refuge.';
+    } else if (status.secondary) {
+      objective = invaded ? 'Un zombie est entré dans cet abri.' :
+        remaining ? 'Dégage le tapis de cet abri.' :
+        !secured ? 'Ferme ou répare les portes de cet abri.' :
+        !complete ? 'Pour la première nuit, rejoins le refuge principal ou choisis ce tapis.' :
+        'Abri secondaire · Tu peux te reposer et utiliser tes réserves ici.';
+    } else if (room !== refuge) {
+      objective = night ? 'Rejoins ton refuge. Marche pour limiter le bruit.' :
+        phase === 'dusk' ? 'Le soleil se couche. Retourne au refuge.' : 'Cherche des vivres et des planches dans les maisons.';
+    } else if (invaded) {
+      objective = 'Un zombie est entré dans le refuge.';
+    } else if (remaining || !secured) {
+      objective = remaining ? 'Dégage le coin de repos.' : 'Ferme ou répare les portes du refuge.';
+    } else if (night) {
+      objective = !complete && sheltered < 30 ? `Reste à l’abri encore ${Math.ceil(30-sheltered)} s. Évite le bruit.` : 'Tiens jusqu’à l’aube. Surveille les portes.';
+    } else if (phase === 'dusk') {
+      objective = 'La nuit tombe. Renforce les accès et reste discret.';
+    } else {
+      const {water, cannedFood, wood} = record.inventory.items;
+      objective = water && cannedFood ? 'Sur le tapis, prends un repas pour attendre le soir.' :
+        wood ? 'Renforce une porte fermée avec une planche.' : 'Fouille les caisses en bois pour renforcer les portes.';
     }
-    if (complete && !completedFirstNight) {
-      completedFirstNight=true;
-      combatMessage('Mission accomplie · Un toit avant la nuit');
+    if(complete&&status.expedition){
+      const brief=radioBrief(status.expedition,refuge,status.atBase?room:undefined,record.inventory.items);
+      if(brief&&phase==='day'&&!invaded&&!carrying&&((room!==refuge&&!status.secondary)||protectedRoom)){
+        title='Jour '+(status.cycle+1)+' · '+brief.title;
+        objective=brief.objective;
+      }
+      if(status.signal||status.dayChanged){
+        if(ambienceScene)ambience.cue('radio');
+        if(status.signal)combatMessage('Canal 7 · Signal capté');
+        save();
+      }
+    }
+    if(status.supper){
+      (record.needs??=needs()).hunger=0;
+      record.health=Math.min(MAX_PLAYER_HEALTH,record.health+20);
+      effort=0;
+      renderHealth();
+      combatMessage('Ration du refuge consommée.');
       save();
     }
+    if(status.inCellar){
+      title='Cave';
+      objective='Inspecte les réserves. Remonte par l’escalier pour retrouver le tapis.';
+    }
+    if(status.exposed){
+      title='Toit-terrasse';
+      objective=night?'Tu es à découvert. Redescends pour passer la nuit à l’abri.':
+        status.roofLoot?'Cherche des pièces dans la servante rouge.':'Redescends par l’escalier avant la nuit.';
+    }
+    if(carrying)objective='Pose hors du passage · '+keyName(bindings.rotateProp[0])+' tourner · '+keyName(bindings.salvageProp[0])+' démonter';
+    shelterAction=status.action;
+    if (heading.textContent !== title) heading.textContent = title;
+    if ($('game-shelter-objective').textContent!==objective) $('game-shelter-objective').textContent=objective;
+    shelterActionAfterDoor=status.actionAfterDoor;
+    refreshInteraction();
+    const nextTrack = phase === 'day' ? 'outdoors' : phase;
+    if (phase !== previousPhase || track !== nextTrack) {
+      track = nextTrack;
+      syncAmbience();
+      if (ambienceScene && phase !== previousPhase) {
+        if (night) ambience.cue('night');
+        else if (previousPhase === 'night') ambience.cue('dawn');
+      }
+      previousPhase = phase;
+    }
+    const enteredOrLeft=room!==previousShelterRoom;
+    const firstNightPassed=complete&&!completedFirstNight;
+    previousShelterRoom=room;
+    if(firstNightPassed){
+      completedFirstNight=true;
+      combatMessage('Mission accomplie · Un toit avant la nuit');
+    }
+    if(complete&&status.dayChanged&&status.cycle>0&&status.phase==='day'&&seconds>466){
+      const damage=damageSummary(status.expedition.report);
+      combatMessage((firstNightPassed?'Mission accomplie · ':'À l’aube · ')+damage,5200);
+    }
+    if(enteredOrLeft||firstNightPassed)save();
   }
 
-  function interactDoor() {
+  function cancelWork(message){
+    work?.part?.close();
+    work=undefined;
+    $('game-work').hidden=true;
+    if(message)combatMessage(message);
+  }
+
+  function startWork(job,label){
+    if(!job||work)return false;
+    work=job;
+    if(bag.open)bag.close();
+    const panel=$('game-work');
+    panel.hidden=false;
+    panel.querySelector('span').textContent=label+' · bouger pour annuler';
+    panel.querySelector('progress').value=0;
+    if(ambienceScene)ambience.cue('search');
+    runtime.workNoise(7);
+    return false;
+  }
+
+  function advanceWork(dt){
+    const job=work;
+    const outcome=workTick(job,dt,runtime.workLocation());
+    const progress=1-job.left/job.duration;
+    $('game-work').querySelector('progress').value=progress;
+    job.part?.move(progress);
+    if(outcome==='cancel')return cancelWork('Action interrompue.');
+    if(outcome!=='done')return;
+    cancelWork();
+    if(job.mesh){
+      const target=runtime.searchTarget();
+      if(target?.kind==='search'&&target.item.mesh===job.mesh)interactDoor(true);
+      else combatMessage('Fouille interrompue.');
+      return;
+    }
+    const ctx=runtime.expeditionContext();
+    if(!ctx)return;
+    if(job.id==='trunk'){
+      if(ctx.driving||ctx.car?.id!==job.car||ctx.car.cargo.searched)return;
+      ctx.retain();
+      const cargo=ctx.car.cargo;
+      cargo.searched=true;
+      const loot=['parts','cloth','fuel','cells'][ctx.car.pose.seed%4];
+      cargo.stock[loot]=1;
+      combatMessage('Coffre fouillé. Ouvre le sac pour récupérer le contenu.');
+    }else{
+      if(!complete(job,ctx,record))return combatMessage('Action interrompue. Vérifie le lieu et les composants.');
+      if(job.car)ctx.retain();
+      combatMessage('Travail terminé.');
+    }
+    inventory.render(record.inventory);
+    if(ambienceScene)ambience.cue('reinforce');
+    save();
+  }
+
+  function interactDoor(finished=false) {
     if (state !== 'playing' || bag.open || wheelInput) return;
     if (runtime.gameVehicleStatus()?.driving) {
       const vehicle=runtime.interactGameVehicle();
       if (vehicle?.message) combatMessage(vehicle.message);
       if (vehicle?.action==='exited') save();
       refreshInteraction();
+      return;
+    }
+    if(work)return;
+    const target=runtime.searchTarget();
+    if(finished!==true&&target?.kind==='search'){
+      const mesh=target.item.mesh;
+      const duration=.76;
+      startWork({mesh,part:runtime.inspectContainer(target.item),duration,left:duration,origin:{...runtime.workLocation()}},'Fouille');
       return;
     }
     const interaction = runtime.interactShelter();
@@ -541,23 +908,36 @@ function startGame() {
       if (result.loot) {
         record.inventory.items[result.loot]=(record.inventory.items[result.loot]??0)+1;
         inventory.render(record.inventory);
+        renderInfection();
       }
       if (result.spent) {
-        record.inventory.items[result.spent]--;
+        if(Array.isArray(result.spent)){
+          (record.needs??=needs()).hunger=0;
+          record.thirst=0;
+        }
+        const spent = Array.isArray(result.spent) ? result.spent : [result.spent];
+        for (const id of spent) record.inventory.items[id]--;
         record.inventory=normalizeInventory(record.inventory);
         inventory.render(record.inventory);
       }
-      if (result.noise && ambienceScene) ambience.cue('scrape');
+      if (ambienceScene) {
+        if (Object.hasOwn(result, 'loot')) ambience.cue('search');
+        else if (result.noise) ambience.cue('scrape');
+      }
       combatMessage(result.message);
       save();
     } else if (door === 'blocked') combatMessage('Écarte-toi de la porte.');
+    else if (door==='preparing') combatMessage('Un instant…');
+    else if (door==='limit') combatMessage('Limite de vitres enregistrées atteinte.');
     else if (door) {
-      if ($('game-sound').checked) ambience.cue('door');
+      if(door==='glass')combatMessage(keyName(bindings.inventory[0])+' · Réparer ou franchir si le passage est libre.',3500);
+      if ($('game-sound').checked) ambience.cue(door==='glass'?'glass':'door');
       save();
     } else {
       const vehicle=runtime.interactGameVehicle();
+      if(vehicle?.message)combatMessage(vehicle.message);
       if (vehicle?.action==='entered') {
-        combatMessage('Accélère et tourne avec les commandes de déplacement. Freine avec la commande de saut.');
+        combatMessage('Frein · '+keyName(bindings.jump[0])+'   Vue du conducteur · '+keyName(bindings.camera[0]),3500);
         save();
         refreshInteraction();
       }
@@ -568,156 +948,62 @@ function startGame() {
     if (state === 'playing' && !document.hidden) {
       minimap.draw(runtime.gameMapView());
       refreshInteraction();
-      renderCityHud();
     }
-  }
-
-  const cityFields=Object.fromEntries(['phase','money','objective','task','progress','summary','notice','abandon','night','garage-hint']
-    .map(id=>[id,$('game-city-'+id)]));
-  const euros=new Intl.NumberFormat('fr-FR',{maximumFractionDigits:0});
-  const setText=(node,value)=>{ if(node.textContent!==value)node.textContent=value; };
-  const money=value=>euros.format(value)+' €';
-  const contractCards=Object.entries(CONTRACTS).map(([id,item])=>cityCard('contracts',item.label,item.description,()=>{
-    const message=runtime.startGameContract(id);
-    if(runtime.gameCityStatus()?.contract){
-      save();
-      cityBoard.close();
-      combatMessage(message);
-    }else setText(cityFields.notice,message);
-  }));
-  const garageCards=Object.entries(GARAGE).map(([id,item])=>cityCard('garage',item.label,item.detail,()=>{
-    if(!runtime.selectGameRide(id))return;
-    setText(cityFields.notice,item.label+' équipée.');
-    save();
-    renderCityBoard();
-  }));
-
-  function cityCard(list,title,description,select) {
-    const button=document.createElement('button');
-    button.type='button';
-    const name=document.createElement('strong'), detail=document.createElement('span'), tag=document.createElement('em');
-    name.textContent=title;
-    detail.textContent=description;
-    button.append(name,detail,tag);
-    $('game-city-'+list).append(button);
-    button.addEventListener('click',select);
-    return {button,tag};
-  }
-
-  function renderCityHud() {
-    const status=runtime.gameCityStatus();
-    if(!status)return;
-    const {phase,seconds,credits,contract,nightKills,camera}=status;
-    const isNight=phase==='night';
-    $('game-activity').dataset.phase=phase;
-    setText(cityFields.phase,`${isNight?'Aube':'Nuit'} dans ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`);
-    setText(cityFields.money,money(credits));
-    cityFields.objective.hidden=!isNight&&!contract;
-    if(isNight){
-      setText(cityFields.task,'Chasse de nuit');
-      setText(cityFields.progress,nightKills?`${nightKills} éliminations · ${3-nightKills%3} pour la prochaine prime`:'3 éliminations pour la prime');
-    }else if(contract){
-      const {kind,index,distance,seconds}=contract;
-      const config=CONTRACTS[kind];
-      setText(cityFields.task,config.label);
-      const step=kind==='courier'?(index===1?'Chargement':'Livraison'):
-        kind==='taxi'?(index===1?'Prise en charge':'Dépose du passager'):`Balise ${index}/${config.stops}`;
-      setText(cityFields.progress,`${step} · ${distance} m · ${seconds} s`);
-    }
-    $('game-camera').setAttribute('aria-pressed',String(camera==='first'));
-  }
-
-  function renderCityBoard() {
-    const status=runtime.gameCityStatus();
-    if(!status)return;
-    const {phase,credits,jobs,kills,reputation,contract,ride,owned,hunts,rallyReady,finished}=status;
-    setText(cityFields.summary,`${money(credits)} · Réputation ${reputation} · ${jobs} contrats · ${kills} zombies`);
-    const night=phase==='night';
-    cityBoard.dataset.phase=phase;
-    contractCards.forEach(({button,tag},index)=>{
-      const [id,item]=Object.entries(CONTRACTS)[index], locked=id==='rally'&&!rallyReady;
-      button.disabled=night||Boolean(contract)||locked;
-      setText(tag,locked?'À débloquer':`${money(item.reward)} · ${item.vehicle?'En voiture':'À pied'}`);
-    });
-    garageCards.forEach(({button,tag},index)=>{
-      const [id,item]=Object.entries(GARAGE)[index];
-      const selected=id===ride, acquired=owned.includes(id);
-      button.disabled=selected||!acquired&&item.price>credits;
-      button.toggleAttribute('data-selected',selected);
-      setText(tag,selected?'Équipée':acquired?'Choisir':money(item.price));
-    });
-    cityFields.abandon.hidden=!contract;
-    cityFields.night.disabled=night||Boolean(contract);
-    setText(cityFields['garage-hint'],`Appelle la voiture avec ${keyName(bindings.summonVehicle[0])}, puis approche-toi et appuie sur ${keyName(bindings.interact[0])}.`);
-    setText($('game-city-rally-status'),finished?'Défi de la Loire remporté. Les contrats restent ouverts.':
-      rallyReady?'Le Défi de la Loire est disponible.':
-      `Défi de la Loire · ${Math.min(jobs,3)}/3 contrats · ${Math.min(owned.length,2)}/2 voitures · ${Math.min(1,hunts)}/1 prime de nuit`);
-  }
-
-  function openCityBoard() {
-    if(state!=='playing'||bag.open||cityBoard.open||wheelInput)return;
-    runtime.setGameControls(false);
-    setText(cityFields.notice,'');
-    renderCityBoard();
-    cityBoard.showModal();
   }
 
   function changeCamera() {
     const camera=runtime.toggleGameCamera();
     if(!camera)return;
-    combatMessage(camera==='first'?'Vue subjective':'Vue à l’épaule');
-    renderCityHud();
+    combatMessage(({first:'Vue subjective',third:'Vue à l’épaule',cabin:'Vue du conducteur',chase:'Vue arrière'})[camera]);
     save();
   }
-
-  function summonRide() {
-    const result=runtime.summonGameVehicle();
-    if(result?.message)combatMessage(result.message);
-    if(result?.action==='summoned')refreshInteraction();
-  }
-
-  $('game-city-open').addEventListener('click',openCityBoard);
-  $('game-camera').addEventListener('click',changeCamera);
-  cityBoard.addEventListener('close',()=>{ if(state==='playing'&&!bag.open)runtime.setGameControls(true); });
-  cityFields.abandon.addEventListener('click',()=>{
-    runtime.cancelGameContract();
-    save();
-    renderCityBoard();
-    setText(cityFields.notice,'Contrat abandonné.');
-  });
-  cityFields.night.addEventListener('click',()=>{
-    if(!runtime.waitForGameNight()){setText(cityFields.notice,'Arrête la voiture avant d’attendre le soir.');return;}
-    cityBoard.close();
-    save();
-  });
-  $('game-city-summon').addEventListener('click',()=>{
-    cityBoard.close();
-    runtime.setGameControls(true);
-    summonRide();
-  });
 
   function equipItem(id) {
-    if (inventory.equip(id)) save();
+    if (!inventory.equip(id)) return;
+    updateStrikeLabel();
+    save();
   }
 
   function consumeSupply(id) {
     const supply=SUPPLIES[id];
-    if (!supply || !record?.inventory.items[id]) return;
-    if (record.health>=MAX_PLAYER_HEALTH) {
+    if (!supply || !record?.health || !record.inventory.items[id]) return;
+    if (supply.treatment) {
+      if (!record.infection) {
+        $('game-inventory-status').textContent='Garde l’antidote en réserve. Tu n’es pas infecté.';
+        return;
+      }
+      if (--record.inventory.items[id] === 0) delete record.inventory.items[id];
+      delete record.infection;
+      $('game-inventory-status').textContent='Antidote utilisé. Infection stoppée.';
+      inventory.render(record.inventory);
+      renderInfection();
+      if(bag.open)refreshPackPanel();
+      save();
+      return;
+    }
+    const eat=id==='cannedFood'&&record.needs?.hunger>.1;
+    const drink=id==='water'&&record.thirst>.1;
+    if (record.health>=MAX_PLAYER_HEALTH&&!drink&&!eat) {
       $('game-inventory-status').textContent='Ta vie est déjà au maximum.';
       return;
     }
     if (--record.inventory.items[id]<=0) delete record.inventory.items[id];
+    if(eat)record.needs.hunger=0;
+    if(drink){record.thirst=0;effort*=.36;}
     record.health=Math.min(MAX_PLAYER_HEALTH,record.health+supply.health);
     $('game-inventory-status').textContent=`${supply.label} utilisée.`;
     inventory.render(record.inventory);
     renderHealth();
+    if(bag.open)refreshPackPanel();
     save();
   }
 
+  let wheelX, wheelY;
   function openWheel(input) {
-    if (state !== 'playing' || bag.open || cityBoard.open || wheelInput) return;
+    if (state !== 'playing' || bag.open || wheelInput) return;
     wheelInput = input;
+    wheelX = wheelY = 0;
+    hud.toggleAttribute('data-wheel-centered', mouse.locked);
     runtime.setGameControls(false);
     inventory.setOpen(true);
     if (input === 'pointer') inventory.sectors.get(inventory.selected)?.focus();
@@ -728,13 +1014,49 @@ function startGame() {
     if (equip) equipItem(inventory.selected);
     wheelInput = undefined;
     inventory.setOpen(false);
-    if (resume) runtime.setGameControls(true);
+    hud.removeAttribute('data-wheel-centered');
+    if (resume) resumeControls();
+  }
+
+  function refreshPack(){
+    const load=loadKg(record.inventory.items);
+    const limit=record.clothes?.harness==='on'?17:12;
+    $('pack-weight').textContent=load.toFixed(1)+' / '+limit+' kg'+(load>limit?' · ralenti':'');
+    $('pack-weight').toggleAttribute('data-heavy',load>limit);
   }
 
   function openBag() {
     closeWheel(false, false);
+    mouse.release();
     runtime.setGameControls(false);
+    cancelWork();
+    refreshPackPanel();
     bag.showModal();
+    bag.scrollTop=0;
+    $('game-field').scrollTop=0;
+    $('game-bag-items').scrollTop=0;
+  }
+
+  function refreshPackPanel(){
+    record.needs??=needs();
+    const ctx=runtime.expeditionContext();
+    if(ctx){
+      ctx.close=()=>bag.close();
+      ctx.clothes=record.clothes;
+      ctx.stealthKey=keyName(bindings.crouch[0]);
+      ctx.start=recipe=>startWork(beginCraft(recipe,ctx,record.inventory.items),recipe.label);
+      ctx.trunk=()=>startWork({id:'trunk',duration:2,left:2,origin:{...ctx.foot},car:ctx.car.id},'Fouille du coffre');
+    }
+    refreshPack();
+    renderExpedition($('game-field'),ctx,record,()=>{
+      refreshPack();
+      renderHealth();
+      record.inventory=normalizeInventory(record.inventory);
+      inventory.render(record.inventory);
+      renderInfection();
+      if(ambienceScene)ambience.cue('search');
+      save();
+    });
   }
 
   function showModal(title, { description, primary = 'Retour', action = () => modal.close(), secondary, other, settings, credits } = {}) {
@@ -751,6 +1073,7 @@ function startGame() {
     $('game-auto-label').hidden = !settings;
     $('game-sound-label').hidden = !settings;
     $('game-gi-label').hidden = !settings;
+    $('game-mouse-settings').hidden = !settings;
     $('game-modal-primary').textContent = primary;
     $('game-modal-secondary').textContent = secondary || '';
     $('game-modal-secondary').hidden = !secondary;
@@ -758,6 +1081,10 @@ function startGame() {
     modalOtherAction = other;
     if (modal.open) $('game-modal-primary').focus();
     else modal.showModal();
+    if (settings) {
+      $('game-auto').focus({ preventScroll: true });
+      modal.scrollTop = 0;
+    }
   }
 
   function renderBindings() {
@@ -768,8 +1095,7 @@ function startGame() {
       ['inventory', 'game-bag-key', bagToggle],
       ['strike', 'game-strike-key', strikeButton],
       ['interact', 'game-door-key', doorButton],
-      ['cityBoard', 'game-city-open-key', $('game-city-open')],
-      ['camera', 'game-camera-key', $('game-camera')],
+      ['reinforce', 'game-reinforce-key', reinforceButton],
     ]) {
       const code = bindings[id][0];
       const label = overrides[id]?.label ?? keyName(code);
@@ -795,6 +1121,7 @@ function startGame() {
   }
 
   function pause() {
+    if (state !== 'playing' || bag.open) return;
     save();
     runtime.setGameControls(false);
     show('paused');
@@ -820,10 +1147,17 @@ function startGame() {
     play();
   }
 
+  function resumeControls() {
+    if (state !== 'playing' || bag.open || wheelInput || document.hidden) return;
+    runtime.setGameControls(true);
+    if (continueButton.hidden) mouse.resume();
+  }
+
   function resumeCheckpoint() {
-    if (!record?.checkpoint) return showMenu();
+    if (!record?.checkpoint || record.lost) return showMenu();
     if (!record.health) record.health = MAX_PLAYER_HEALTH;
-    void loadWorld({ ...record.checkpoint, zombie: record.zombie, doors: record.doors, shelter:record.shelter,career:record.career }, true);
+    void loadWorld({ ...record.checkpoint, zombie: record.zombie, doors: record.doors, doorDamage:record.doorDamage, brokenPanes:record.brokenPanes,
+      shelter:record.shelter,camera:record.camera,fleet:record.fleet }, true);
   }
 
   function setDestination(point, query) {
@@ -836,9 +1170,9 @@ function startGame() {
   }
 
   $('game-new').addEventListener('click', () => {
-    if (loadSave()) showModal('Nouvelle partie', {
+    if (readGame()) showModal('Nouvelle partie', {
       description: 'La sauvegarde actuelle sera remplacée au début de la nouvelle partie.',
-      primary: 'Choisir une adresse', action: startDemo, secondary: 'Annuler', other: () => modal.close(),
+      primary: route?'Recommencer '+route[0]:'Choisir une adresse', action: startDemo, secondary: 'Annuler', other: () => modal.close(),
     });
     else startDemo();
   });
@@ -883,7 +1217,7 @@ function startGame() {
     if (!$('game-continue').disabled) void prepareRuntime().catch(() => {});
   });
   $('game-continue').addEventListener('click', () => {
-    record = loadSave();
+    record = readGame();
     if (record) {
       if ($('game-sound').checked) ambience.unlock();
       resumeCheckpoint();
@@ -928,7 +1262,11 @@ function startGame() {
       renderBeat('intro');
     }
   });
+  $('game-district').addEventListener('click',()=>{
+    location.assign('?demo=district');
+  });
   $('game-back').addEventListener('click', () => {
+    if(route)return showMenu();
     if (state === 'error' && !record) {
       runtime?.suspendGameWorld();
       layout.hidden = true;
@@ -960,12 +1298,44 @@ function startGame() {
   });
   $('game-pause').addEventListener('click', pause);
   strikeButton.addEventListener('click', strike);
+  let tap;
+  viewport.addEventListener('mousedown', event => {
+    if (!mouse.locked || event.button !== 0 || state !== 'playing') return;
+    if (wheelInput) closeWheel(true);
+    else strike();
+  });
+  document.addEventListener('mousemove', event => {
+    if (!wheelInput || !mouse.locked || wheelInput === 'gamepad') return;
+    wheelX += event.movementX;
+    wheelY += event.movementY;
+    const length = Math.max(1, Math.hypot(wheelX, wheelY) / 48);
+    wheelX /= length;
+    wheelY /= length;
+    const slot = directionSlot(wheelX / 48, wheelY / 48);
+    if (slot) inventory.select(slot);
+  });
+  viewport.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.target.matches('canvas') || state !== 'playing' || wheelInput || mouse.locked) return;
+    if (event.pointerType === 'mouse' && mouse.request(true)) return;
+    if (!strikeButton.hidden) {
+      tap = { id:event.pointerId, x:event.clientX, y:event.clientY, start:event.timeStamp };
+    }
+  });
+  viewport.addEventListener('pointermove', event => {
+    if (tap?.id === event.pointerId && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 5) tap = undefined;
+  });
+  viewport.addEventListener('pointercancel', () => { tap = undefined; });
+  viewport.addEventListener('pointerup', event => {
+    if (tap?.id !== event.pointerId) return;
+    const elapsed = event.timeStamp - tap.start;
+    tap = undefined;
+    if (elapsed < 280) strike();
+  });
   doorButton.addEventListener('click', interactDoor);
+  reinforceButton.addEventListener('click', reinforceDoor);
   wheelToggle.addEventListener('click', () => wheelInput ? closeWheel(false) : openWheel('pointer'));
   bagToggle.addEventListener('click', openBag);
-  bag.addEventListener('close', () => {
-    if (state === 'playing' && !bag.open && !wheelInput) runtime.setGameControls(true);
-  });
+  bag.addEventListener('close', resumeControls);
   for (const [id, button] of inventory.sectors) {
     button.addEventListener('pointermove', () => inventory.select(id));
     button.addEventListener('focus', () => inventory.select(id));
@@ -1012,15 +1382,16 @@ function startGame() {
       return;
     }
     if (state !== 'playing' || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (cityBoard.open) {
-      if(bindings.cityBoard.includes(event.code)){event.preventDefault();if(!event.repeat)cityBoard.close();}
-      return;
-    }
     if (bag.open) {
       if (!bindings.inventory.includes(event.code) && !bindings.pause.includes(event.code)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) bag.close();
+      if (!event.repeat) {
+        bag.close();
+        // The dialog close event runs in a later task. Accept the first
+        // movement key even when it arrives before that notification.
+        resumeControls();
+      }
       return;
     }
     if (wheelInput) {
@@ -1029,10 +1400,18 @@ function startGame() {
       event.stopImmediatePropagation();
       if (event.code === 'Escape' || bindings.pause.includes(event.code)) closeWheel(false);
       else if (event.code === 'Enter') closeWheel(true);
-      else if (directions[event.code] && event.code !== wheelInput) inventory.select(directions[event.code]);
+      else if (directions[event.code] && event.code !== wheelInput && !event.repeat) {
+        const togglePulse = event.code === 'ArrowUp' && inventory.selected === 'weapon';
+        inventory.select(togglePulse ? 'pulse' : directions[event.code]);
+      }
       return;
     }
-    const action = ['pause', 'quickSelect', 'inventory', 'strike', 'interact', 'summonVehicle','cityBoard','camera'].find(id => bindings[id].includes(event.code));
+    const moving=movementActions.some(id=>bindings[id].includes(event.code));
+    if(work&&moving)cancelWork('Action interrompue.');
+    if (!event.repeat && !mouse.locked && moving) {
+      mouse.request();
+    }
+    const action = ['pause', 'quickSelect', 'inventory', 'strike', 'equipBat', 'equipPulse', 'interact', 'reinforce', 'camera','crouch','rotateProp','salvageProp'].find(id => bindings[id].includes(event.code));
     if (!action) return;
     event.stopImmediatePropagation();
     event.preventDefault();
@@ -1040,10 +1419,26 @@ function startGame() {
     if (action === 'pause') pause();
     else if (action === 'inventory') openBag();
     else if (action === 'strike') strike();
+    else if (action === 'equipBat') equipItem('weapon');
+    else if (action === 'equipPulse') equipItem('pulse');
     else if (action === 'interact') interactDoor();
-    else if (action === 'summonVehicle') summonRide();
-    else if (action === 'cityBoard') openCityBoard();
+    else if (action === 'reinforce') reinforceDoor();
     else if (action === 'camera') changeCamera();
+    else if(action==='crouch'){
+      const low=runtime.crouch();
+      if(low!==undefined)combatMessage(low?'Marche furtive · courir te relève.':'Debout');
+    }
+    else if(action==='rotateProp'||action==='salvageProp'){
+      const result=runtime.modifyProp(action);
+      if(!result)return;
+      if(result.loot){
+        const items=record.inventory.items;
+        items[result.loot]=(items[result.loot]??0)+1;
+        inventory.render(record.inventory);
+        save();
+      }
+      combatMessage(result.message);
+    }
     else openWheel(event.code);
   }, { capture: true });
   window.addEventListener('keyup', event => {
@@ -1052,18 +1447,29 @@ function startGame() {
     event.stopImmediatePropagation();
     closeWheel(true);
   }, { capture: true });
-  window.addEventListener('blur', () => closeWheel(false, false));
-  window.addEventListener('focus', () => {
-    if (state === 'playing' && !bag.open && !cityBoard.open && !wheelInput) runtime.setGameControls(true);
+  window.addEventListener('blur', () => {
+    tap = undefined;
+    if (mouse.locked) pause();
+    else closeWheel(false, false);
   });
+  window.addEventListener('focus', resumeControls);
   window.addEventListener('resize', () => art.resize());
   setInterval(updateMinimap, 125);
   setInterval(() => { if (state === 'playing') save(); }, 6000);
-  // Capture before the world's teardown on pagehide.
-  window.addEventListener('pagehide', () => { if (state === 'playing') save(); }, { capture: true });
+  // pagehide runs before visibilitychange on navigation in Chrome.
+  // Don't overwrite the checkpoint with a disposed world's empty doors,
+  // missing interior or released fleet from a later visibility/blur handler.
+  window.addEventListener('pagehide', () => {
+    if (state === 'playing') save();
+    worldClosed=true;
+  }, { capture: true });
+  window.addEventListener('pageshow',event=>{
+    if(event.persisted&&worldClosed)location.reload();
+  });
   document.addEventListener('visibilitychange', () => {
     syncAmbience();
     if (document.hidden) {
+      if (mouse.locked) pause();
       closeWheel(false, false);
       if (state === 'playing') save();
       if (timer !== undefined) {
@@ -1072,13 +1478,18 @@ function startGame() {
         remaining = Math.max(0, deadline - performance.now());
       }
     } else {
-      if (state === 'playing' && !bag.open && !cityBoard.open) runtime.setGameControls(true);
+      resumeControls();
       startBeatTimer();
     }
   });
   const providerContinue = $('continue-mapbox');
   const continueButton = $('game-provider-continue');
-  new MutationObserver(() => { continueButton.hidden = providerContinue.hidden; }).observe(providerContinue, { attributeFilter: ['hidden'] });
+  new MutationObserver(() => {
+    if (continueButton.hidden === providerContinue.hidden) return;
+    continueButton.hidden = providerContinue.hidden;
+    if (!continueButton.hidden) mouse.release();
+    else if (state === 'playing' && !bag.open && !wheelInput) mouse.resume();
+  }).observe(providerContinue, { attributeFilter: ['hidden'] });
   continueButton.addEventListener('click', () => providerContinue.click());
 
   let gamepadFrame, padIndex, bumperHeld = false;
@@ -1102,6 +1513,11 @@ function startGame() {
     window.addEventListener('gamepadconnected', () => {
       if (gamepadFrame === undefined) readGamepad();
     });
+  }
+  if(route){
+    $('game-new').textContent='Jouer '+route[0];
+    $('game-continue').textContent='Continuer '+route[0];
+    $('game-title').title=route[1]+' · Sauvegarde séparée';
   }
   game.hidden = false;
   showMenu();

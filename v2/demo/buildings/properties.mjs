@@ -86,6 +86,7 @@ const retailLabels = new Map([
 export function buildingSite(type) {
   const label = key(type), venue = venues.get(label);
   if (venue) return { use:venue === 'hospital' ? 'healthcare' : 'civic', venue };
+  if(label==='kiosk')return {groundFloorUse:'retail',kiosk:true};
   const storefrontCategory=retailLabels.get(label);
   if (storefrontCategory) return { groundFloorUse:'retail', storefrontCategory };
   if (siteLabels.has(label)) return { use:types.get(label).use };
@@ -124,10 +125,12 @@ function codedMaterial(raw, codes) {
  * building type and the activity it houses can describe different things. */
 export function normalizeBuildingProperties(properties = {}) {
   const physicalValues = [properties.typology, properties.building, properties.type, properties.nature];
+  const parkingDeck = key(properties.parking)==='multi_storey' &&
+    (key(properties.amenity)==='parking'||key(properties.building)==='parking');
   const typology = physicalValues.map(key).map(value => {
     const canonical = value.replace(/_/g,'-');
     return typologies.has(canonical) ? canonical : types.get(value)?.typology;
-  }).find(Boolean) ?? 'unknown';
+  }).find(Boolean) ?? (parkingDeck?'garage':'unknown');
   const church=typology==='place-of-worship'&&physicalValues.some(value=>['church','chapel','cathedral','eglise'].includes(key(value)));
   const explicitUse = firstMatch(types,properties.use,properties['building:use'],properties.usage_1);
   const shop = key(properties.shop);
@@ -159,7 +162,9 @@ export function normalizeBuildingProperties(properties = {}) {
   const roofDirectionDegrees = direction(properties.roof_direction ?? properties['roof:direction']);
   const heightMeters = number(properties.height ?? properties.height_meters,1.8,BUILDING_LIMITS.maxBuildingHeightMeters);
   const minHeightMeters = number(properties.min_height ?? properties['building:min_height'],0,BUILDING_LIMITS.maxBuildingHeightMeters);
-  const levelValue = number(properties.levels ?? properties.num_floors ?? properties['building:levels'],1,BUILDING_LIMITS.maxStoreys);
+  const parkingLevels = parkingDeck && typology==='garage' ? properties['parking:levels'] : undefined;
+  const levelValue = number(properties.levels ?? properties.num_floors ?? properties['building:levels'] ??
+    parkingLevels,1,BUILDING_LIMITS.maxStoreys);
   return {
     ...(/^[A-Z]{2}$/.test(properties.iso_3166_1 ?? '') ? { countryCode:properties.iso_3166_1 } : {}),
     ...(/^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(properties.iso_3166_2 ?? '') ? { regionCode:properties.iso_3166_2 } : {}),

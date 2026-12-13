@@ -1,26 +1,37 @@
+import { GOODS } from './expedition.mjs';
+import { FINDS } from './shelter-state.mjs';
+
 const slots = [
-  { id: 'weapon', label: 'Arme', item: 'bat', name: 'Batte de baseball' },
+  { id: 'weapon', label: 'Corps à corps', item: 'bat', name: 'Batte de baseball' },
+  { id: 'pulse', label: 'À distance', item: 'pulse', name: 'Pistolet à impulsions', detail: 'Le bruit attire les zombies' },
   { id: 'aid', label: 'Soin', item: 'bandage', name: 'Bandage' },
   { id: 'tool', label: 'Outil', item: 'flashlight', name: 'Lampe torche', detail: 'Vise le sol pour la poser' },
   { id: 'radio', label: 'Radio', item: 'radio', name: 'Radio de Nadir', detail: 'Canal 7' },
 ];
 
-export const SUPPLIES = Object.freeze({ water: { label:'Bouteille d’eau', health:8 }, cannedFood: { label:'Boîte de conserve', health:16 } });
+export const SUPPLIES = Object.freeze({
+  water: { label:FINDS.water, health:8 }, cannedFood: { label:FINDS.cannedFood, health:16 },
+  medicine: { label:FINDS.medicine, detail:'Arrête l’infection', treatment:true },
+});
 
 export function normalizeInventory(saved) {
-  const items = Object.fromEntries([...slots.map(slot=>slot.item),...Object.keys(SUPPLIES)].flatMap(item => {
+  const items = Object.fromEntries([...slots.map(slot=>slot.item),...Object.keys(GOODS).filter(id=>id!=='bandage')].flatMap(item => {
     const quantity = saved?.items?.[item];
     return Number.isSafeInteger(quantity) && quantity > 0 ? [[item, quantity]] : [];
   }));
   if (!saved) items.radio = 1;
-  const equipped = slots.some(slot=>slot.item===saved?.equipped && items[slot.item]) ? saved.equipped : slots.find(slot=>items[slot.item])?.item ?? null;
+  const selected = slots.find(slot => slot.item === saved?.equipped && items[slot.item]);
+  const equipped = saved?.equipped === null ? null : selected?.item ?? slots.find(slot => items[slot.item])?.item ?? null;
+  items.bat ??= 1;
+  items.pulse ??= 1;
   return { items, equipped };
 }
 
 export function directionSlot(x, y) {
   if (Math.max(Math.abs(x), Math.abs(y)) < .38) return null;
   if (Math.abs(x) > Math.abs(y)) return x > 0 ? 'aid' : 'radio';
-  return y > 0 ? 'tool' : 'weapon';
+  if (y > 0) return 'tool';
+  return x > .08 ? 'pulse' : 'weapon';
 }
 
 export class InventoryView {
@@ -40,10 +51,14 @@ export class InventoryView {
       this.rows.set(id, row);
       list.append(row);
     }
-    for (const [id,{label}] of Object.entries(SUPPLIES)) {
+    for (const [id,{label,treatment}] of Object.entries(SUPPLIES)) {
       const row=document.createElement('li');
       row.innerHTML='<span class="game-item-icon" data-icon="supply" aria-hidden="true"></span><div><small>Vivres</small><strong></strong><span></span></div><button type="button" class="game-secondary">Utiliser</button>';
       row.querySelector('strong').textContent=label;
+      if (treatment) {
+        row.querySelector('small').textContent='Médicament';
+        row.querySelector('.game-item-icon').dataset.icon='aid';
+      }
       const button=row.querySelector('button');
       button.setAttribute('aria-label',`Utiliser ${label}`);
       button.addEventListener('click',()=>onConsume(id));
@@ -51,6 +66,12 @@ export class InventoryView {
       list.append(row);
       this.supplies.set(id,row);
     }
+    const wood = document.createElement('li');
+    wood.innerHTML = '<span class="game-item-icon" data-icon="wood" aria-hidden="true"></span><div><small>Matériau</small><strong></strong><span>Pour renforcer ou réparer une porte</span></div><span></span>';
+    wood.querySelector('strong').textContent = FINDS.wood;
+    wood.hidden = true;
+    list.append(wood);
+    this.wood = wood;
   }
 
   render(inventory) {
@@ -84,8 +105,10 @@ export class InventoryView {
     for (const [id,row] of this.supplies) {
       const quantity=inventory.items[id]??0;
       row.hidden=!quantity;
-      row.querySelector('div > span').textContent=`×${quantity}`;
+      row.querySelector('div > span').textContent=[SUPPLIES[id].detail,`×${quantity}`].filter(Boolean).join(' · ');
     }
+    this.wood.hidden = !inventory.items.wood;
+    this.wood.lastElementChild.textContent = `×${inventory.items.wood ?? 0}`;
   }
 
   select(id) {

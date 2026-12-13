@@ -25,11 +25,20 @@ STREET = dict(longitude=1.9493645966796875, latitude=47.9324465364409, heading=m
 PARKING = dict(longitude=1.949271205219017, latitude=47.93241164169907, heading=math.pi / 2)
 
 
-async def setup(browser, url, location, delay_material=None, *, extra_save=None, allow_provider=False):
-    context = await browser.new_context(viewport={'width': 800, 'height': 540})
+async def game_context(browser, *, virtual_mouse=False, **options):
+    """Protect the desktop before any page, including a previous build, runs."""
+    context = await browser.new_context(**options)
+    await context.add_init_script(path=ROOT / 'tests/browser/fixtures/safe-pointer.js')
+    if virtual_mouse:
+        await context.add_init_script(path=ROOT / 'tests/browser/fixtures/virtual-pointer.js')
+    return context
+
+
+async def setup(browser, url, location, delay_material=None, *, extra_save=None, allow_provider=False, virtual_mouse=False):
+    context = await game_context(browser, virtual_mouse=virtual_mouse, viewport={'width': 800, 'height': 540})
     save = dict(version=1, introComplete=True, name='Camille', homeQuery='Quartier de test', health=100,
                 checkpoint={'source':'district','pitch':0,**location}, **(extra_save or {}))
-    await context.add_init_script(f'localStorage.setItem("zerana.save",{json.dumps(json.dumps(save))})')
+    await context.add_init_script(f'if (!localStorage.getItem("zerana.save")) localStorage.setItem("zerana.save",{json.dumps(json.dumps(save))})')
     if not allow_provider:
         await context.route('https://api.mapbox.com/**', lambda route: route.abort())
     if delay_material:
@@ -37,6 +46,8 @@ async def setup(browser, url, location, delay_material=None, *, extra_save=None,
     page = await context.new_page()
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('console', lambda message: errors.append(message.text[:500])
+            if message.type == 'error' and 'WebGL' in message.text else None)
     await page.goto(url, wait_until='domcontentloaded')
     return context, page, errors
 
@@ -156,7 +167,10 @@ async def verify_lazy_door(browser, url):
     door = dict(longitude=1.9489434165242092, latitude=47.93242839903084,
                 heading=math.pi, pitch=.16)
     loaded = 'window.__ZERANA_DISTRICT_DEBUG__.cells.reduce((n,cell)=>n+cell.interiors,0)'
-    context, page, errors = await setup(browser, url, door, extra_save={'shelter': {'seed':42,'elapsed':359,'changes':[]}})
+    read_save = "JSON.parse(localStorage.getItem('zerana.save'))"
+    context, page, errors = await setup(browser, url, door, extra_save={
+        'shelter': {'seed':42,'elapsed':359,'changes':[]}, 'inventory': {'items': {'wood': 1}},
+    })
     try:
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await playing(page)
@@ -180,13 +194,19 @@ async def verify_lazy_door(browser, url):
         }})""", start)
         await page.wait_for_function(loaded + ' === 1', timeout=9000)
         assert not await prompt.is_visible()
-        assert not await page.evaluate('JSON.parse(localStorage.getItem("zerana.save")).doors?.length')
+        assert not (await page.evaluate(read_save)).get('doors')
         await page.keyboard.down('ArrowUp')
         try:
             await prompt.wait_for(timeout=9000)
         finally:
             await page.keyboard.up('ArrowUp')
         assert await page.evaluate(loaded) == 1
+        assert (await page.evaluate(read_save))['inventory']['items']['wood'] == 1
+        await page.keyboard.press('KeyR')
+        reinforced = await page.evaluate(read_save)
+        assert not reinforced['inventory']['items'].get('wood')
+        assert reinforced['doorDamage'][0] == [HOUSE, 0, True], reinforced
+        assert not reinforced.get('doors') and await prompt.is_visible()
         await page.keyboard.press('KeyE')
         await page.wait_for_function(
             'key=>Boolean(JSON.parse(localStorage.getItem("zerana.save")).doors?.includes(key))', arg=HOUSE,
@@ -205,8 +225,86 @@ async def verify_lazy_door(browser, url):
         await context.close()
 
 
+async def capture_mouse(page):
+    canvas_locked = "window.__ZERANA_TEST_POINTER__.element === document.querySelector('#viewport canvas')"
+    if not await page.evaluate(canvas_locked):
+        await page.mouse.click(400, 270)
+    await page.wait_for_function(canvas_locked, timeout=5000)
+    await assert_no_native_lock(page)
+
+
+async def assert_no_native_lock(page):
+    assert await page.evaluate("document.pointerLockElement === null && window.__nativeLockCalls === 0")
+
+
+async def verify_free_mouse(browser, url):
+    # No virtual capture here. Normal movement and drag should still work.
+    context, page, errors = await setup(browser, url, STREET)
+    try:
+        await page.locator('#game-continue').click()
+        await playing(page)
+        await page.keyboard.press('KeyW')
+        await page.mouse.click(389, 275)
+        await page.keyboard.press('KeyB')
+        await page.get_by_role('button', name='Fermer', exact=True).click()
+        await page.keyboard.press('Escape')
+        await page.get_by_role('button', name='Reprendre', exact=True).click()
+        await playing(page)
+        await page.mouse.move(370, 270)
+        await page.mouse.down()
+        heading = 'window.__ZERANA_PLAYER_DEBUG__.state.headingRad'
+        before = await page.evaluate(heading)
+        await page.mouse.move(490, 300, steps=6)
+        await page.mouse.up()
+        await page.wait_for_function(f'angle => Math.abs({heading} - angle) > .1', arg=before, timeout=3000)
+        await assert_no_native_lock(page)
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_mouse_look(browser, url):
+    context, page, errors = await setup(browser, url, STREET, virtual_mouse=True)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        await capture_mouse(page)
+        player = 'window.__ZERANA_PLAYER_DEBUG__'
+        await page.mouse.move(400, 270)
+        await page.wait_for_function(f'{player}.character.visible')
+        await page.mouse.move(510, 305, steps=4)
+        await page.wait_for_function(f'{player}.state.headingRad > 1.8 && {player}.state.pitchRad > .08')
+        before = await page.evaluate(player)
+        await page.mouse.down(button='right')
+        await page.wait_for_function(f'base => Math.abs({player}.footNdc[0]) > base * 1.25',
+                                     arg=abs(before['footNdc'][0]), timeout=3000)
+        await page.mouse.up(button='right')
+        await page.keyboard.down('KeyX')
+        await page.mouse.move(550, 210, steps=4)
+        await page.locator('#game-wheel [data-slot="pulse"][data-selected]').wait_for(timeout=3000)
+        await page.keyboard.up('KeyX')
+        assert await page.evaluate(f'{player}.state.headingRad') == before['state']['headingRad']
+        await page.keyboard.press('KeyB')
+        await page.wait_for_function('document.querySelector("#game-bag").open && !window.__ZERANA_TEST_POINTER__.element')
+        await page.get_by_role('button', name='Fermer', exact=True).click()
+        await page.wait_for_function('!!window.__ZERANA_TEST_POINTER__.element', timeout=5000)
+        await page.evaluate('window.__ZERANA_TEST_POINTER__.release()')
+        await page.locator('#game[data-state="paused"]').wait_for(timeout=3000)
+        assert not await page.evaluate(f'{player}.active')
+        await page.get_by_role('button', name='Reprendre', exact=True).click()
+        await page.wait_for_function('!!window.__ZERANA_TEST_POINTER__.element', timeout=5000)
+        await page.keyboard.press('KeyC')
+        await page.mouse.move(90, 210, steps=4)
+        await page.wait_for_function(f'angle => {player}.state.headingRad < angle - .1',
+                                     arg=before['state']['headingRad'], timeout=3000)
+        await assert_no_native_lock(page)
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
 async def verify_vehicle(browser, url):
-    context, page, errors = await setup(browser, url, PARKING)
+    context, page, errors = await setup(browser, url, PARKING, virtual_mouse=True)
     try:
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await playing(page)
@@ -216,6 +314,7 @@ async def verify_vehicle(browser, url):
         await enter.wait_for(timeout=5000)
         await page.keyboard.press('KeyE')
         await exit_car.wait_for(timeout=5000)
+        await capture_mouse(page)
         await page.keyboard.down('ArrowLeft')
         await page.keyboard.down('ArrowUp')
         try:
@@ -224,9 +323,7 @@ async def verify_vehicle(browser, url):
             await page.keyboard.up('ArrowLeft')
             before = await page.evaluate('window.__ZERANA_PLAYER_DEBUG__')
             await page.mouse.move(438, 170)
-            await page.mouse.down()
             await page.mouse.move(645, 215, steps=6)
-            await page.mouse.up()
             after = await page.evaluate('window.__ZERANA_PLAYER_DEBUG__')
             assert abs(before['state']['headingRad'] - after['state']['headingRad']) < .08
             difference = lambda sample: [sample['cameraEcef'][axis] - sample['state']['ecefPosition'][axis]
@@ -241,58 +338,47 @@ async def verify_vehicle(browser, url):
         await page.keyboard.press('KeyE')
         await enter.wait_for(timeout=5000)
         assert not await speed.is_visible()
+        save = await page.evaluate("JSON.parse(localStorage.getItem('zerana.save'))")
+        assert len(save['fleet']) == 1 and not save['fleet'][0].get('occupied')
         await page.keyboard.press('KeyE')
         await exit_car.wait_for(timeout=5000)
-        assert not errors, errors
+        driving = await page.evaluate("JSON.parse(localStorage.getItem('zerana.save'))")
+        await assert_no_native_lock(page)
+        assert driving['fleet'][0]['occupied'] and not errors, errors
     finally:
         await context.close()
 
-
-async def verify_summoned_vehicle(browser, url):
-    context, page, errors = await setup(browser, url, STREET)
-    try:
-        await page.get_by_role('button', name='Continuer', exact=True).click()
-        await playing(page)
-        await page.keyboard.press('KeyV')
-        await page.get_by_text('Élan est garée près de toi.', exact=True).wait_for(timeout=5000)
-        await page.get_by_role('button', name='Monter en voiture').wait_for(timeout=5000)
-        await page.keyboard.press('KeyE')
-        await page.get_by_role('button', name='Sortir de la voiture').wait_for(timeout=5000)
-        await page.keyboard.press('KeyV')
-        await page.get_by_text('Descends de la voiture pour en faire apparaître une.', exact=True).wait_for(timeout=5000)
-        await page.keyboard.down('ArrowUp')
+    for record in (save, driving):
+        context, page, errors = await setup(browser, url, record['checkpoint'], extra_save={'fleet':record['fleet']})
         try:
-            await page.wait_for_function(
-                "() => parseInt(document.querySelector('#game-driving-speed').textContent) >= 5")
+            await page.get_by_role('button', name='Continuer', exact=True).click()
+            await playing(page)
+            if record is save:
+                await page.get_by_role('button', name='Monter en voiture').wait_for(timeout=5000)
+                await page.keyboard.press('KeyE')
+            await page.get_by_role('button', name='Sortir de la voiture').wait_for(timeout=5000)
+            await page.keyboard.press('KeyE')
+            await page.get_by_role('button', name='Monter en voiture').wait_for(timeout=5000)
+            cars = await page.evaluate("JSON.parse(localStorage.getItem('zerana.save')).fleet")
+            assert len(cars) == 1 and cars[0]['id'] == save['fleet'][0]['id']
+            assert abs(cars[0]['fuel'] - save['fleet'][0]['fuel']) < 1e-5 and not errors, errors
         finally:
-            await page.keyboard.up('ArrowUp')
-        assert not errors, errors
-    finally:
-        await context.close()
+            await context.close()
 
 
-async def verify_city_and_hunt(browser, url):
+async def verify_survival_and_hunt(browser, url):
     read_save = "JSON.parse(localStorage.getItem('zerana.save'))"
     zombie = dict(longitude=STREET['longitude']+.0000215, latitude=STREET['latitude'], yaw=-math.pi/2, health=3)
     context, page, errors = await setup(browser, url, STREET, extra_save={'zombie':zombie})
     try:
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await playing(page)
+        await page.locator('#game-shelter[data-phase="day"]').wait_for()
+        assert 'refuge' in await page.locator('#game-shelter-objective').inner_text()
         assert await page.locator('#game-strike').is_hidden()
         assert 'zombie' not in await page.evaluate(read_save)
         await page.keyboard.press('KeyC')
-        assert (await page.evaluate(read_save))['career']['camera'] == 'first'
-        await page.keyboard.press('KeyJ')
-        await page.get_by_role('button', name='Collecte des ateliers', exact=False).click()
-        await page.locator('#game-city-objective').wait_for()
-        contract = (await page.evaluate(read_save))['career']['active']
-        assert contract['kind'] == 'pickup' and len(contract['gates']) == 3 and contract['meters'] >= 60
-        await page.keyboard.press('KeyJ')
-        await page.get_by_role('button', name='Abandonner le contrat').click()
-        assert 'active' not in (await page.evaluate(read_save))['career']
-        await page.get_by_role('button', name='Attendre le soir').click()
-        await page.locator('#game-activity[data-phase="night"]').wait_for(timeout=15000)
-        assert await page.locator('#game-strike').is_visible()
+        assert (await page.evaluate(read_save))['camera'] == 'first'
         assert not errors, errors
     finally:
         await context.close()
@@ -303,16 +389,140 @@ async def verify_city_and_hunt(browser, url):
     try:
         await page.get_by_role('button', name='Continuer', exact=True).click()
         await playing(page)
-        await page.locator('#game-activity[data-phase="night"]').wait_for()
-        for _ in range(3):
+        await page.locator('#game-shelter[data-phase="night"]').wait_for()
+        assert await page.locator('#game-strike').is_visible()
+        for hit in range(3):
+            if hit:
+                # The hunt caps long frames at 80 ms. Wait for 550 ms of
+                # simulation even if a shader upload stalls one frame.
+                await page.evaluate('''() => new Promise(resolve => {
+                    let elapsed=0, previous=performance.now();
+                    function tick(t){
+                        elapsed+=Math.max(0,Math.min(80,t-previous));
+                        previous=t;
+                        if(elapsed>=550)resolve();
+                        else requestAnimationFrame(tick);
+                    }
+                    requestAnimationFrame(tick);
+                })''')
             await page.keyboard.press('KeyF')
-            await page.wait_for_timeout(550)
-        assert (await page.evaluate(read_save))['career']['kills'] == 1
-        assert await page.locator('#game-city-money').inner_text() == '120 €'
+        result = await page.locator('#game-combat-status').text_content()
+        assert result == 'Zombie à terre', result
+        assert await page.locator('#game-health').get_attribute('aria-valuenow') == '100'
         assert not errors, errors
     finally:
         await context.close()
 
+
+async def verify_alley_ambush(browser, url):
+    # In this fixture, the first sheltered corner is in the next cell, in
+    # the passage 17 m east of the start, on the south side of the street.
+    context, page, errors = await setup(browser, url, STREET, extra_save={
+        'shelter': {'seed':42,'elapsed':558,'nightSeconds':300,'changes':[]},
+    })
+    read_zombie = "JSON.parse(localStorage.getItem('zerana.save')).zombie"
+    actor = 'window.__ZERANA_PLAYER_DEBUG__.state.ecefPosition'
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        await page.wait_for_function(f'Boolean({read_zombie})',timeout=14000)
+        hidden = await page.evaluate(read_zombie)
+        assert 16 < (hidden['longitude'] - STREET['longitude']) * 74700 < 18, hidden
+        assert 10 < (STREET['latitude'] - hidden['latitude']) * 111200 < 12, hidden
+        start = await page.evaluate(actor)
+        switches = await page.evaluate('window.__ZERANA_STREAM_DEBUG__.windowSwitches')
+        await page.keyboard.down('ArrowUp')
+        try:
+            await page.wait_for_function(f'origin=>Math.hypot(...Object.keys(origin).map(k=>origin[k]-{actor}[k]))>16.85',
+                                         arg=start, timeout=30000)
+        finally:
+            await page.keyboard.up('ArrowUp')
+        assert await page.evaluate('window.__ZERANA_STREAM_DEBUG__.windowSwitches') > switches
+        # A camera change saves the encounter immediately. The same sleeper
+        # has already started walking north towards the player in the street.
+        await page.keyboard.press('KeyC')
+        alerted = await page.evaluate(read_zombie)
+        assert abs(alerted['longitude'] - hidden['longitude']) * 74700 < 2, alerted
+        assert (alerted['latitude'] - hidden['latitude']) * 111200 > .15, (hidden, alerted)
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_infected_bite(browser, url):
+    zombie = dict(longitude=STREET['longitude']+.0000097, latitude=STREET['latitude'], yaw=-math.pi/2, health=3)
+    context, page, errors = await setup(browser, url, STREET, extra_save={
+        'shelter': {'seed':42,'elapsed':481,'changes':[]}, 'zombie':zombie,
+        'inventory': {'items':{'medicine':1}, 'equipped':None},
+    })
+    try:
+        # The infected starts within bite range. Sample health in the first
+        # playing task, before a slow browser round trip can span the attack.
+        await page.evaluate('''() => {
+            const game = document.querySelector('#game');
+            const started = new MutationObserver(() => {
+                if (game.dataset.state !== 'playing') return;
+                window.initialBiteHealth = document.querySelector('#game-health').getAttribute('aria-valuenow');
+                started.disconnect();
+            });
+            started.observe(game, {attributes:true, attributeFilter:['data-state']});
+        }''')
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        assert await page.evaluate('window.initialBiteHealth') == '100'
+        await page.locator('#game-infection').wait_for(timeout=12000)
+        assert 0 < int(await page.locator('#game-health').get_attribute('aria-valuenow')) < 100
+        read_save = "JSON.parse(localStorage.getItem('zerana.save'))"
+        assert 145 < (await page.evaluate(read_save))['infection']['remaining'] <= 150
+        await page.keyboard.press('KeyB')
+        await page.get_by_role('button',name='Utiliser Antidote').click()
+        await page.locator('#game-infection').wait_for(state='hidden')
+        saved = await page.evaluate(read_save)
+        assert 'infection' not in saved and 'medicine' not in saved['inventory']['items']
+        assert saved['health'] < 100
+        assert not errors, errors
+    finally:
+        await context.close()
+
+    context, page, errors = await setup(browser, url, STREET, extra_save={'infection':{'remaining':1.3}})
+    try:
+        await page.get_by_role('button',name='Continuer',exact=True).click()
+        await playing(page)
+        await page.locator('#game[data-state="defeated"]').wait_for(timeout=9000)
+        assert await page.locator('#game-health').get_attribute('aria-valuenow') == '0'
+        saved = await page.evaluate(read_save)
+        assert saved['lost'] and saved['health'] == 0
+        await page.locator('#game-modal').get_by_role('button',name='Menu principal').click()
+        assert await page.get_by_role('button',name='Continuer',exact=True).is_disabled()
+        await page.reload(wait_until='domcontentloaded')
+        await page.locator('#game-new').wait_for()
+        assert await page.locator('#game-continue').is_disabled()
+        assert (await page.evaluate(read_save))['lost']
+        assert not errors, errors
+    finally:
+        await context.close()
+
+
+async def verify_survivor_motion(browser, url):
+    context, page, errors = await setup(browser, url, STREET)
+    try:
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        character = 'window.__ZERANA_PLAYER_DEBUG__?.character'
+        await page.wait_for_function(f'{character}?.loaded && {character}.visible', timeout=15000)
+        for keys, gait in [(('ArrowUp',),'walk'), (('ArrowDown',),'back'), (('ArrowLeft',),'left'),
+                           (('ArrowRight',),'right'), (('ShiftLeft','ArrowUp'),'run'), (('Space',),'jump')]:
+            for key in keys:
+                await page.keyboard.down(key)
+            try:
+                await page.wait_for_function(f'motion => {character}.motion === motion', arg=gait, timeout=3000)
+            finally:
+                for key in keys:
+                    await page.keyboard.up(key)
+            await page.wait_for_function(f'{character}.motion === "idle"', timeout=4000)
+        assert not errors, errors
+    finally:
+        await context.close()
 
 async def verify_curb(browser, url):
     street = dict(longitude=1.9489589622273198, latitude=47.932445846698315, heading=math.pi)
@@ -419,8 +629,11 @@ async def verify_shelter(browser, url):
     context, page, errors = await open_room(box, {'shelter': {'seed':42,'elapsed':0,'changes':[]}})
     try:
         assert await page.evaluate('window.__ZERANA_DISTRICT_DEBUG__.detailedRefugeProps === 5')
+        bag = (await page.evaluate(read_save))['inventory']['items']
+        assert bag['bat'] == bag['pulse'] == 1
         await use(page,'Fouiller le carton')
-        assert (await page.evaluate(read_save))['inventory']['items']['bat'] == 1
+        await page.locator('#game-work').wait_for(state='hidden',timeout=4000)
+        assert (await page.evaluate(read_save))['inventory']['items']['bat'] == bag['bat'] + 1
         await use(page,'Prendre le carton')
         assert (await page.evaluate(read_save))['shelter']['carried']['item'] == 0
         await move(page,'ArrowDown',2.12)
@@ -435,7 +648,7 @@ async def verify_shelter(browser, url):
     context, page, errors = await open_room(chair, extra)
     try:
         await page.wait_for_function("document.getElementById('game-shelter-objective').textContent.endsWith('(1).')")
-        await use(page,'Prendre la chaise')
+        await use(page,'Prendre la chaise · Réparable dans le sac')
         await move(page,'ArrowLeft',1.55)
         await move(page,'ArrowDown',1.35)
         await use(page,'Poser la chaise')
@@ -445,13 +658,28 @@ async def verify_shelter(browser, url):
     finally:
         await context.close()
 
+    # Looking at the mat, stray papers shouldn't take priority over a ready meal.
     mat = dict(box, longitude=1.948923342344, latitude=47.932367, heading=math.pi)
     extra = {key:record[key] for key in ('shelter','inventory')}
+    extra['inventory']['items'].update(water=2, cannedFood=1)
     context, page, errors = await open_room(mat, extra)
     try:
         await use(page,'Établir le refuge')
         record = await page.evaluate(read_save)
         assert record['shelter']['refuge'] == HOUSE and len(record['shelter']['changes']) == 2
+        camp = record['shelter']['refugeEcef']
+        foot = await page.evaluate(actor)
+        assert math.hypot(*(camp[k] - foot[k] for k in ('xMeters','yMeters','zMeters'))) < 2, camp
+        items = record['inventory']['items']
+        assert items['water'] == 2 and items['cannedFood'] == 1
+        assert record['shelter']['elapsed'] < 410
+        await use(page,'Préparer la nuit · 1 eau + 1 conserve')
+        await page.locator('#game-shelter[data-phase="dusk"]').wait_for(timeout=5000)
+        record = await page.evaluate(read_save)
+        items = record['inventory']['items']
+        assert items['water'] == 1 and 'cannedFood' not in items, items
+        assert 472 <= record['shelter']['elapsed'] < 473, record['shelter']
+        assert record['shelter']['refugeEcef'] == camp
         assert not errors, errors
     finally:
         await context.close()
@@ -466,11 +694,20 @@ async def verify_shelter(browser, url):
     finally:
         await context.close()
 
-    extra['shelter'] = dict(record['shelter'], elapsed=584.1, sheltered=31)
+    extra['shelter'] = dict(record['shelter'], elapsed=779.1, nightSeconds=300, sheltered=31)
     context, page, errors = await open_room(record['checkpoint'], extra)
     try:
         await page.locator('#game-shelter[data-complete]').wait_for(timeout=7000)
         assert (await page.evaluate(read_save))['shelter']['complete']
+        # A fresh document must not seed over the latest checkpoint. The
+        # visibilitychange after pagehide used to save a dismantled scene.
+        await page.reload(wait_until='domcontentloaded')
+        resumed = await page.evaluate(read_save)
+        assert resumed['checkpoint'].get('interior') == HOUSE
+        assert resumed['shelter']['complete'] and len(resumed['shelter']['changes']) == 2
+        await page.get_by_role('button', name='Continuer', exact=True).click()
+        await playing(page)
+        await page.locator('#game-shelter[data-complete]').wait_for(timeout=7000)
         assert not errors, errors
     finally:
         await context.close()
@@ -487,10 +724,11 @@ async def verify_flashlight(browser, url):
         await playing(page)
         await page.get_by_role('button', name='Fouiller le carton', exact=True).wait_for(timeout=5000)
         await page.keyboard.press('KeyE')
+        await page.locator('#game-work').wait_for(state='hidden',timeout=4000)
         found = await page.evaluate(read_save)
         assert found['inventory']['items']['flashlight'] == 1
         assert 'flashlights' not in found['shelter']
-        await page.get_by_role('button', name='Sac', exact=True).click()
+        await page.keyboard.press('KeyB')
         await page.get_by_role('button', name='Équiper Lampe torche', exact=True).click()
         clock = await page.locator('#game-shelter-clock').text_content()
         await page.locator('#game-bag').get_by_role('button', name='Fermer').click()
@@ -539,9 +777,13 @@ async def run(url):
             await verify_resume(browser, url)
             await verify_optional_texture_does_not_block_resume(browser, url)
             await verify_crossing(browser, url)
+            await verify_free_mouse(browser, url)
+            await verify_mouse_look(browser, url)
             await verify_vehicle(browser, url)
-            await verify_summoned_vehicle(browser, url)
-            await verify_city_and_hunt(browser, url)
+            await verify_survival_and_hunt(browser, url)
+            await verify_alley_ambush(browser, url)
+            await verify_infected_bite(browser, url)
+            await verify_survivor_motion(browser, url)
             await verify_curb(browser, url)
             await verify_lazy_door(browser, url)
             await verify_stairs(browser, url)
@@ -560,6 +802,6 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             asyncio.run(run(f'http://127.0.0.1:{server.server_port}/Zerana/v2/'))
-            print('Resume, cell crossing, driving, city contracts, night hunt, curb, interiors, shelter, and flashlight placement passed.')
+            print('Resume, cell crossing, driving, night hunt, curb, interiors, door reinforcement, shelter, and flashlight placement passed.')
         finally:
             server.shutdown()

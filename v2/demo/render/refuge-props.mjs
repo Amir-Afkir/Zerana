@@ -77,6 +77,23 @@ export class RefugeProps {
     this.models=models;
   }
 
+  model(kind) {
+    // Reuse the paint, UVs and wear of the fallen chair. Build the upright
+    // geometry only on the first repair and share it across the district.
+    if(kind==='restoredChair'&&!this.models.has(kind)&&this.models.has('chair')){
+      const {geometry,material}=this.models.get('chair');
+      const upright=geometry.clone().rotateX(Math.PI/2-.095);
+      upright.computeBoundingBox();
+      const bounds=upright.boundingBox;
+      const centre=bounds.getCenter(new THREE.Vector3());
+      const size=bounds.getSize(new THREE.Vector3());
+      upright.translate(-centre.x,-bounds.min.y,-centre.z);
+      upright.scale(1,.92/size.y,1);
+      this.models.set(kind,{geometry:upright,material});
+    }
+    return this.models.get(kind);
+  }
+
   warm() {
     const {renderer,camera,scene}=this.view;
     if(this.template)this.compiling??=renderer.compileAsync(this.template,camera,scene).catch(()=>{});
@@ -94,7 +111,7 @@ export class RefugeProps {
     let count=0;
     for (const item of items) {
       if (!item.mesh.visible||PROP[item.kind].litter) continue;
-      const [width,,depth]=PROP[item.kind].size;
+      const [width,,depth]=item.size??PROP[item.kind].size;
       const spread=item.kind==='stool'||item.kind==='chair' ? .79 : 1.22;
       this.dummy.position.fromArray(item.position);
       this.dummy.position.y+=.023;
@@ -110,6 +127,7 @@ export class RefugeProps {
 
   dispose() {
     this.disposed=true;
+    this.models.get('restoredChair')?.geometry.dispose();
     release(this.template);
     this.models.clear();
     this.contactPlane.dispose();

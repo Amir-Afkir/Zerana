@@ -69,6 +69,21 @@ export function planEntryApproach({at, width, floor, ground, setback, margin, ch
   const flight=entryFlight({floor,grade,setback,character,garage,porch});
   if(!flight)return null;
   const {depth,count,landingDepth,tread,riser,rampStart,rampEnd,rampFloor}=flight;
+  if(garage&&!depth&&[left,right].some(x=>Math.abs(floor-ground(x,0))>.095))return null;
+  if(garage&&depth>0){
+    // Both wheels must meet the driveway, including on cross sloping ground.
+    const toe=x=>ground(x,depth);
+    const valid=x=>{
+      const rise=floor-toe(x);
+      return rise>=.015&&rise<=.16*depth&&[0,.25,.5,.75].every(t=>ground(x,t*depth)<=floor-t*rise+.012);
+    };
+    if(![left,right].every(valid)||Math.abs(toe(left)-toe(right))>.05*width)return null;
+    const a=at(left,floor,0),b=at(right,floor,0),c=at(right,toe(right)+.004,depth),d=at(left,toe(left)+.004,depth);
+    surfaces.push(a,b,c,a,c,d);
+    const bottom=(x,z)=>at(x,ground(x,z)-.045,z);
+    sides.push([a,d,bottom(left,depth),bottom(left,0)],[b,bottom(right,0),bottom(right,depth),c]);
+    return {...makePlan(depth,0,0),apron:true};
+  }
   if(!count)return makePlan(0,0,0);
   const top=(a,b,c,d)=>surfaces.push(a,b,c,a,c,d);
   if(riser<=.025){

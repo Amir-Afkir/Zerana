@@ -10,11 +10,15 @@ const coreActions = [
 const extraActions = [
   ['quickSelect', 'Roue rapide', ['KeyX']],
   ['inventory', 'Sac', ['KeyB']],
-  ['strike', 'Frapper', ['KeyF']],
+  ['strike', 'Attaquer', ['KeyF']],
+  ['equipBat', 'Batte de baseball', ['Digit1']],
+  ['equipPulse', 'Pistolet à impulsions', ['Digit2']],
   ['interact', 'Interagir (portes, véhicules, objets)', ['KeyE']],
-  ['summonVehicle', 'Faire apparaître une voiture', ['KeyV']],
-  ['cityBoard', 'Carnet du quartier', ['KeyJ']],
+  ['reinforce', 'Renforcer ou réparer une porte', ['KeyR']],
   ['camera', 'Changer de vue', ['KeyC']],
+  ['crouch','S’accroupir ou se relever',['KeyV']],
+  ['rotateProp','Tourner le meuble porté',['KeyG']],
+  ['salvageProp','Démonter le meuble porté',['KeyT']],
 ];
 export const actions = [...coreActions, ...extraActions];
 

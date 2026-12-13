@@ -32,6 +32,9 @@ export const HIGH_RISE_MIN_HEIGHT_METERS = 42;
 export const BUILDING_LIMITS = Object.freeze({
   maxOuterPoints: 96, maxFootprintPoints: 96, maxCellPoints: 384, maxBuildingsPerCell: 48,
   maxBuildingHeightMeters: 1024, maxStoreys: 480, minElevatedThicknessMeters: .12,
+  // 8 movable items + 5 stations per dwelling. Additional partitions and
+  // furnishings share a second pool, independent of the order of entry.
+  interiorPropsPerBuilding: 13, extraInteriorPropsPerCell: 256,
   maxStairCollisionTrianglesPerCell: 3072,
   maxEntryRisers: 5,
   maxPortalsPerBuilding: 3,

@@ -124,7 +124,6 @@ export class StreamSession {
     }
     for(const bundle of this.loaded.values()){
       if(!this.config.imagery){bundle.texture=null;this.view.clearTexture(bundle.packet.id);}
-      if(bundle.landCover)this.view.applyLandCover(bundle.packet.id,bundle.landCover);
     }
     // The small original spawn patch is pinned for safe respawn, with a fixed cap.
     this.windowSide=config.windowSide??3;
@@ -464,9 +463,9 @@ export class StreamSession {
       this.peakQueuedBytes=Math.max(this.peakQueuedBytes,this.scheduler.queuedBytes);
     }).catch(error=>{
       account(error.attempts);if(epoch!==this.epoch||this.disposed)return;
-      const code=error.message, retryable=code==='ROAD_NETWORK_OR_CORS'||
+      const code=error.message, retryable=code==='ROAD_NETWORK_OR_CORS'||code==='ROAD_TEMPORARILY_UNAVAILABLE'||
         (code==='STREAM_HTTP_BUDGET'&&this.httpCharged<this.requestLimit)||
-        !code.startsWith('ROAD_')&&!code.startsWith('HYDRO_')&&!['ABORTED','PROVIDER_AUTH','PROVIDER_NOT_FOUND','STREAM_HTTP_BUDGET'].includes(code);
+        !code.startsWith('ROAD_')&&!code.startsWith('HYDRO_')&&!['ABORTED','PROVIDER_AUTH','PROVIDER_NOT_FOUND','PROVIDER_RATE_LIMIT','PROVIDER_RETRY_LATER','PROVIDER_TEMPORARILY_UNAVAILABLE','STREAM_HTTP_BUDGET'].includes(code);
       this.scheduler.fail(ticket,code,this.now,retryable);
       if(input.hydro&&code==='HYDRO_CLEARANCE_LIMIT'&&this.plan?.activeKeys.has(ticket.key))this.onHydroClearance?.(this.httpCharged,this.requestLimit);
       if(['PROVIDER_AUTH','ROAD_PROVIDER_AUTH'].includes(code))this.stop(code);

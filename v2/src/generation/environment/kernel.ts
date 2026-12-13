@@ -51,10 +51,14 @@ export function pointInRing(p:RoadPoint,ring:readonly RoadPoint[]):'inside'|'out
   let inside=false;
   for(let i=0;i<ring.length;i++){
     const a=ring[i]!,b=ring[(i+1)%ring.length]!;
+    // Edges wholly above or below the ray cannot cross it or contain p.
+    // Keep ties for the exact boundary check, including horizontal edges.
+    const av=compare(a.v,p.v),bv=compare(b.v,p.v);
+    if(av!==0&&av===bv)continue;
     const cross=sub(mul(sub(b.u,a.u),sub(p.v,a.v)),mul(sub(b.v,a.v),sub(p.u,a.u)));
     if(cross.n===0n&&compare(p.u,minimum(a.u,b.u))>=0&&compare(p.u,maximum(a.u,b.u))<=0&&
        compare(p.v,minimum(a.v,b.v))>=0&&compare(p.v,maximum(a.v,b.v))<=0)return 'boundary';
-    if((compare(a.v,p.v)>0)!==(compare(b.v,p.v)>0)){
+    if((av>0)!==(bv>0)){
       if((cross.n>0n)===(compare(b.v,a.v)>0))inside=!inside;
     }
   }

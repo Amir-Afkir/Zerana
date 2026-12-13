@@ -1,3 +1,4 @@
+import { ROAD_MATERIAL_MODE } from '../../src/generation/roads/surface-style.ts';
 import { frameTransform } from '../../src/geo/floating-origin.ts';
 
 const radius = 95;
@@ -6,9 +7,14 @@ const tileSize = 256;
 function fillSurface(ctx, surface, color) {
   if (!surface?.indices.length) return;
   const { indices, positions } = surface;
+  const survey=surface.widthAuthority==='survey-with-fallback';
   ctx.beginPath();
   for (let i = 0; i < indices.length; i += 3) {
     const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
+    if(survey){
+      const mode=surface.paintCoordinates[a+2];
+      if(mode===8||mode===ROAD_MATERIAL_MODE.paving||mode===ROAD_MATERIAL_MODE.curb)continue;
+    }
     ctx.moveTo(positions[a], positions[a + 2]);
     ctx.lineTo(positions[b], positions[b + 2]);
     ctx.lineTo(positions[c], positions[c + 2]);
@@ -44,6 +50,35 @@ function bakeTile({ terrain, roads, water, buildings }) {
   return { image, x: min[0] - step, z: min[2] - step, width: image.width * step, height: image.height * step };
 }
 
+function drawRefuge(ctx, center, scale, foot, refuge) {
+  const dx = (refuge[0] - foot[0]) * scale;
+  const dz = (refuge[2] - foot[2]) * scale;
+  const distance = Math.hypot(dx, dz);
+  const edge = Math.min(1, (center - 13) / Math.max(distance, 1));
+  ctx.save();
+  ctx.translate(center + dx * edge, center + dz * edge);
+  ctx.beginPath();
+  ctx.moveTo(0, -9);
+  ctx.lineTo(9, -1);
+  ctx.lineTo(7, -1);
+  ctx.lineTo(7, 7);
+  ctx.lineTo(2, 7);
+  ctx.lineTo(2, 1);
+  ctx.lineTo(-2, 1);
+  ctx.lineTo(-2, 7);
+  ctx.lineTo(-7, 7);
+  ctx.lineTo(-7, -1);
+  ctx.lineTo(-9, -1);
+  ctx.closePath();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#0b211e';
+  ctx.fillStyle = '#99edce';
+  ctx.stroke();
+  ctx.fill();
+  ctx.restore();
+}
+
 export class Minimap {
   constructor(canvas, status) {
     this.ctx = canvas.getContext('2d');
@@ -65,7 +100,7 @@ export class Minimap {
 
   draw(snapshot) {
     if (!snapshot || !this.ctx) return;
-    const { frame, foot, heading, cells, objective, threats } = snapshot;
+    const { frame, foot, heading, cells, threats, refuge } = snapshot;
     const { ctx, size } = this;
     const center = size / 2;
     const scale = size / (radius * 2);
@@ -89,37 +124,22 @@ export class Minimap {
       ctx.restore();
     }
     this.status.hidden = available;
-    if(objective){
-      const xy=point=>[(point[0]-foot[0])*scale+center,(point[2]-foot[2])*scale+center];
+    if(snapshot.signal){
+      const dx=(snapshot.signal[0]-foot[0])*scale,dz=(snapshot.signal[2]-foot[2])*scale;
+      const t=Math.min(1,(center-12)/Math.max(1,Math.hypot(dx,dz)));
       ctx.save();
-      ctx.beginPath();
-      ctx.arc(center,center,center-1,0,Math.PI*2);
-      ctx.clip();
-      const [first,...rest]=objective.path;
-      ctx.beginPath();
-      ctx.moveTo(...xy(first));
-      for(const point of rest)ctx.lineTo(...xy(point));
-      ctx.lineWidth=5;
-      ctx.lineJoin='round';
-      ctx.strokeStyle='#483224';
-      ctx.stroke();
-      ctx.lineWidth=3;
-      ctx.strokeStyle='#dca36a';
-      ctx.stroke();
-      const [x,y]=xy(objective.target);
-      const distance=Math.hypot(x-center,y-center);
-      const edge=Math.min(1,(center-9)/Math.max(1,distance));
-      ctx.beginPath();
-      ctx.arc(center+(x-center)*edge,center+(y-center)*edge,5,0,Math.PI*2);
-      ctx.fillStyle='#ffda91';
-      ctx.shadowColor='#080c11';
-      ctx.shadowBlur=6;
-      ctx.fill();
+      ctx.translate(center+dx*t,center+dz*t);
+      ctx.rotate(Math.PI/4);
+      ctx.fillStyle='#73d5ff';
+      ctx.fillRect(-6,-6,12,12);
+      ctx.strokeStyle='#122732';
+      ctx.strokeRect(-6,-6,12,12);
       ctx.restore();
     }
+    if (refuge) drawRefuge(ctx, center, scale, foot, refuge);
     for(const [x,y,z] of threats??[]){
       const dx=x-foot[0],dz=z-foot[2];
-      if(Math.hypot(dx,dz)>42||Math.abs(y-foot[1])>5)continue;
+      if(Math.hypot(dx,dz)>(snapshot.relayed?70:42)||Math.abs(y-foot[1])>5)continue;
       ctx.beginPath();
       ctx.arc(center+dx*scale,center+dz*scale,3.8,0,Math.PI*2);
       ctx.fillStyle='#ff9083';

@@ -39,6 +39,10 @@ export class DetailReveal {
     };
   }
 
+  settled(detail) {
+    return this.presented.has(detail) && !this.active.has(detail);
+  }
+
   apply(material) {
     if (!material?.isMaterial || material.isShaderMaterial || this.applied.has(material)) return;
     this.applied.add(material);

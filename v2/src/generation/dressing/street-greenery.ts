@@ -1,3 +1,5 @@
+import { CURB_TYPES, MAX_CURB_BAYS } from './curb-bays.js';
+import type { CurbBay } from './curb-bays.js';
 import { DISTRICT_GRID, syntheticDistrictGardens } from '../buildings/synthetic.js';
 import { buildingSeed } from '../buildings/model.js';
 import { haramPavingAt, makkahClockBaseAt, PASTEUR_FOUNTAIN_SITE, siteLocal } from '../landmarks/catalog.js';
@@ -22,6 +24,8 @@ import { sampleTerrainGrid, sampleTerrainPoint } from '../terrain/surface-query.
 import type { TerrainCellPacket } from '../terrain/terrain-builder.js';
 import { STREET_TRAFFIC_MODELS, TRAFFIC_FIXTURES } from '../roads/traffic-layout.js';
 import type { StreetTrafficModel, TrafficPlacement } from '../roads/traffic-layout.js';
+import { SIDEWALK_SCENES, sidewalkKinds, sidewalkScene, stairLanding } from './sidewalk-scenes.js';
+import { inManhattan } from './manhattan.js';
 
 type Point = readonly [number, number, number];
 type Surface = { readonly positions: Float32Array; readonly indices: Uint16Array | Uint32Array;
@@ -44,9 +48,10 @@ export interface ForestFern extends DressingItem {
   readonly heightMeters: number;
   readonly radiusMeters: number;
 }
-export type StreetLamp = DressingItem;
+export interface StreetLamp extends DressingItem { readonly variant?: 'manhattan'; }
 export interface StreetTrafficFixture extends DressingItem { readonly model: StreetTrafficModel; }
-const FURNITURE_KINDS = ['hedge', 'bench', 'bin', 'bollard', 'bus_shelter', 'bus_stop', 'memorial', 'fence', 'wood_fence', 'garden_fence', 'stump', 'boulder', 'vine', 'soccer_goal', 'basket', 'swing'] as const;
+export const MANHATTAN_FIXTURES = ['ny-hydrant','ny-rack','ny-newspaper','ny-grate','ny-wayfinding'] as const;
+const FURNITURE_KINDS = ['hedge', 'bench', 'bin', 'bollard', 'bus_shelter', 'bus_stop', 'memorial', 'fence', 'wood_fence', 'garden_fence', 'stump', 'boulder', 'vine', 'soccer_goal', 'basket', 'swing', ...MANHATTAN_FIXTURES, ...sidewalkKinds] as const;
 type FurnitureKind = typeof FURNITURE_KINDS[number];
 export interface StreetFurnishing extends DressingItem {
   readonly label?: string;
@@ -87,6 +92,10 @@ export interface StreetDressingOptions {
   readonly observedSurfaceAt?: (u:number,v:number) => number;
   readonly traffic?: readonly TrafficPlacement[];
   readonly trafficRoads?: Surface;
+  readonly curbBays?: readonly CurbBay[];
+  readonly streetStairs?: {heads:readonly MapPoint[],curbs:readonly (readonly MapPoint[])[]};
+  readonly sidewalkAt?: (p:MapPoint)=>boolean;
+  readonly surveyEdge?: (p:MapPoint,dir:MapPoint)=>number|undefined;
 }
 export interface StreetDressingPacket {
   readonly schema: 'street-dressing-v1';
@@ -97,6 +106,7 @@ export interface StreetDressingPacket {
   readonly lamps: readonly StreetLamp[];
   readonly furnishings: readonly StreetFurnishing[];
   readonly traffic?: readonly StreetTrafficFixture[];
+  readonly curbBays?: readonly CurbBay[];
 }
 
 const LATTICE_STEPS = DISTRICT_GRID.extent / DISTRICT_GRID.step * 2 ** DISTRICT_GRID.sourceLevel;
@@ -315,6 +325,9 @@ const FURNITURE_SIZE: Readonly<Record<FurnitureKind, readonly [number, number, n
   soccer_goal:[2.05,3.9,1.1], basket:[3.75,1.45,1.15], swing:[2.3,2.1,1.6],
   hedge: [1.15, .75, 1.25], bench: [.85, .55, 1.55], bin: [.82, .45, .45],
   bollard: [.78, .18, .18], bus_shelter: [2.35, 1.25, 2.8],
+  'ny-hydrant':[.823,.43,.42], 'ny-rack':[1.00,.77,.13], 'ny-newspaper':[1,.57,.65],
+  ...SIDEWALK_SCENES,
+  'ny-grate':[.043,.82,1.10], 'ny-wayfinding':[2.78,.65,.53],
 };
 
 function packetCellKey(terrain: TerrainCellPacket): string {
@@ -323,7 +336,7 @@ function packetCellKey(terrain: TerrainCellPacket): string {
 }
 
 export function streetDressingPacketBytes(packet: StreetDressingPacket): number {
-  return 512 + [...packet.trees, ...packet.lamps, ...packet.furnishings, ...(packet.ferns ?? []), ...(packet.traffic??[])]
+  return 512 + (packet.curbBays?.length??0)*96 + [...packet.trees, ...packet.lamps, ...packet.furnishings, ...(packet.ferns ?? []), ...(packet.traffic??[])]
     .reduce((bytes, item) => bytes + 144 + item.id.length * 2 + ((item as StreetFurnishing).label?.length ?? 0)*2, 0);
 }
 
@@ -339,10 +352,17 @@ export function validateStreetDressingPacket(packet: StreetDressingPacket, terra
       if (!entry || typeof entry.id !== 'string' || entry.id.length === 0 || entry.id.length > 160 || ids.has(entry.id)
         || !['mapped', 'inferred'].includes(entry.origin ?? '') || !range(entry.bearingRad, -Math.PI, Math.PI * 2)
         || !Array.isArray(entry.position) || entry.position.length !== 3
-        || !entry.position.every((number, axis) => range(number, terrain.bounds.min[axis]! - .01, terrain.bounds.max[axis]! + .01))) fail();
+        || !entry.position.every((number, axis) => range(number, terrain.bounds.min[axis]! - .01,
+          terrain.bounds.max[axis]! + .01))) fail();
       ids.add(entry.id);
     }
   };
+  if(packet.curbBays!==undefined){
+    const bays=packet.curbBays;
+    if(!Array.isArray(bays)||bays.length>MAX_CURB_BAYS||new Set(bays.map(b=>b?.seed)).size!==bays.length||
+      bays.some(b=>!b||!CURB_TYPES.includes(b.body)||!Number.isInteger(b.seed)||!range(b.seed,0,0xffffffff)||
+        !range(b.u,0,1)||!range(b.v,0,1)||!range(b.heading,-3.3,3.3)))fail();
+  }
   items(packet.trees, STREET_DRESSING_LIMITS.trees);
   items(packet.ferns ?? [], STREET_DRESSING_LIMITS.ferns);
   for (const plant of packet.ferns ?? []) if (!range(plant.heightMeters,.18,1) || !range(plant.radiusMeters,.2,1.3)) fail();
@@ -354,10 +374,11 @@ export function validateStreetDressingPacket(packet: StreetDressingPacket, terra
     || !Number.isInteger(tree.leafTint) || !range(tree.leafTint, 0, 4)
     || !['street', 'woodland', 'scrub', 'orchard','conifer'].includes(tree.variant ?? '')) fail();
   for (const item of packet.furnishings) if ((item.label!==undefined && (typeof item.label!=='string' || item.label.length>96)) || !FURNITURE_KINDS.includes(item.kind)
-    || !range(item.heightMeters, .15, 4) || !range(item.widthMeters, .08, item.kind==='soccer_goal'?7.32:4)
+    || !range(item.heightMeters,item.kind==='ny-grate'?.02:.15,4) || !range(item.widthMeters, .08, item.kind==='soccer_goal'?7.32:4)
     || !range(item.lengthMeters, .08, 4) || (item.parcelBoundary!==undefined&&
       (item.parcelBoundary!==true||!['fence','wood_fence','garden_fence'].includes(item.kind)))) fail();
   if(packet.furnishings.filter(item=>item.parcelBoundary).length>MAX_PARCEL_FENCE_PANELS)fail();
+  if(packet.lamps.some(lamp=>lamp.variant!==undefined&&lamp.variant!=='manhattan'))fail();
   if (streetDressingPacketBytes(packet) > STREET_DRESSING_LIMITS.packetBytes) fail();
 }
 
@@ -639,12 +660,13 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   const trees: StreetTree[] = [], lamps: StreetLamp[] = [], furnishings: StreetFurnishing[] = [];
   const ferns: ForestFern[] = [], traffic: StreetTrafficFixture[] = [];
   const packet: StreetDressingPacket = { schema: 'street-dressing-v1', cellKey: packetCellKey(terrain),
-    terrainSourceId: terrain.sourceId, trees, lamps, furnishings, ferns, traffic };
+    terrainSourceId: terrain.sourceId, trees, lamps, furnishings, ferns, traffic, ...(options.curbBays?.length?{curbBays:options.curbBays}:{}) };
   if (terrain.id.level < 16) return packet;
   const n = 2 ** terrain.id.level;
   const west = terrain.id.x / n, east = (terrain.id.x + 1) / n;
   const north = terrain.id.y / n, south = (terrain.id.y + 1) / n;
   const center = (west + east) / 2;
+  const manhattan = inManhattan(center,(north+south)/2);
   const near = (u: number, ref = center): number => u + Math.round(ref - u);
   const owned = ([u, v]: MapPoint): boolean => u >= west && u < east && v >= north && (v < south || v === 1 && south === 1);
   const environment = options.environment?.cellKey === packet.cellKey ? options.environment : undefined;
@@ -659,8 +681,11 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   const areaFeatures = environment?.fragments.filter(({ shape }) => shape.geometry === 'polygon'
     && (shape.attributes.cover !== 'UNKNOWN' || shape.attributes.water !== 'UNKNOWN'
       || shape.attributes.wetland || shape.attributes.use !== 'UNKNOWN'));
-  const land = environment && { ...environment, fragments: areaFeatures! };
-  const classifications = (point: MapPoint) => land ? environmentAt(land, exact(point)) : [];
+  // Most placement tests only need to exclude water. Narrow the set once
+  // before performing exact polygon tests, including holes and tile boundaries.
+  const water = areaFeatures?.filter(({shape}) => shape.attributes.water === 'WATER_AREA');
+  const waterCell = environment && water?.length ? {...environment, fragments:water} : undefined;
+  const inWater = (point: MapPoint) => waterCell && environmentAt(waterCell, exact(point)).length > 0;
   // Decorative candidates can be numerous. Convert tile coordinates once instead of
   // multiplying rational numbers for every leaf and every edge of the same wood.
   const areas = (areaFeatures ?? []).map(({shape,mask}) => ({
@@ -685,7 +710,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   const acceptsDressing = (point: MapPoint):boolean => owned(point)&&!haramPavingAt(...point)&&
     !makkahClockBaseAt(...point)&&!fountainRock(point);
   const position = (point: MapPoint, radius: number, checked = false): Point | undefined => {
-    if (!acceptsDressing(point) || !checked && classifications(point).some(a => a.water === 'WATER_AREA')) return undefined;
+    if (!acceptsDressing(point) || !checked && inWater(point)) return undefined;
     const ground = sampleGround(point);
     return ground && !blocked(ground, radius) ? ground : undefined;
   };
@@ -735,7 +760,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   const doorApproaches=()=>envelopes.flatMap(building=>{
     const {outer}=building;
     const entry=building.entryBlocked?[]:[[building.entryEdge,building.entryFraction??.5] as const];
-    const extra=[building.garageAccess,building.secondaryEntrance,building.publicExit,...(building.stationEntrances??[])]
+    const extra=[building.garageAccess,building.secondaryEntrance,building.publicExit,...(building.publicEntrances??[]),...(building.stationEntrances??[])]
       .flatMap(door=>door?[[door.edge,door.fraction] as const]:[]);
     if(!entry.length&&!extra.length)return [];
     const winding=Math.sign(outer.reduce((sum,[x,,z],i)=>{
@@ -753,7 +778,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
   });
   let buildingMasks:ReturnType<typeof panelFootprints>|undefined, approaches:ReturnType<typeof doorApproaches>|undefined;
   const fenceGround=(point:MapPoint,length:number,width:number,angle:number,inferred:boolean):Point|undefined=>{
-    if(!acceptsDressing(point)||classifications(point).some(a=>a.water==='WATER_AREA'))return undefined;
+    if(!acceptsDressing(point)||inWater(point))return undefined;
     const ground=sampleGround(point);
     if(!ground)return undefined;
     const hx=Math.sin(angle)*length*.5,hz=Math.cos(angle)*length*.5, radius=width*.5+.075;
@@ -833,12 +858,12 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     trees.push({id,position:ground,...shape,origin});
     ids.add(id);
   };
-  const lamp = (id: string, point: MapPoint, bearingRad: number, origin: Origin): void => {
+  const lamp = (id: string, point: MapPoint, bearingRad: number, origin: Origin, footing?: Point): void => {
     if (lamps.length >= STREET_DRESSING_LIMITS.lamps || ids.has(id)) return;
-    const ground = position(point, .23);
+    const ground = footing ?? position(point, .23);
     if (!ground || lamps.some(l => inReach(ground, l.position, origin === 'mapped' ? .8 : 10))
       || trees.some(t => inReach(ground, t.position, 1.7))) return;
-    lamps.push({ id, position: ground, bearingRad, origin });
+    lamps.push({ id, position: ground, bearingRad, origin, ...(manhattan ? {variant:'manhattan' as const} : {}) });
     ids.add(id);
   };
   let fencePanels=0;
@@ -863,7 +888,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
       position(point,radius,kind==='vine' && materialAt(point)===LAND_SURFACE_IDS.VINEYARD);
     // Surveyed public fixtures often stand on a paved platform or square.
     if (!ground && source && (kind==='bus_stop'||kind==='memorial') && acceptsDressing(point)
-      && !classifications(point).some(a=>a.water==='WATER_AREA')) {
+      && !inWater(point)) {
       const surface=sampleGround(point);
       if (surface && !envelopes.some(b=>touchesRing(surface[0],surface[2],radius,b.outer))) ground=surface;
     }
@@ -1026,15 +1051,15 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
       const point:MapPoint=[ax + (bx - ax) * t + ox / mx, az + (bz - az) * t + oz / mz];
       if(!owned(point))continue;
       const bearing=Math.atan2(-ox,-oz);
-      if(street)lamp(['lamp',buildingSeed(edge.key),canonicalSlot].join('/'),point,bearing,'inferred');
-      else if(classifications(point).some(a=>a.use==='PARK')){
+      if(street&&!manhattan)lamp(['lamp',buildingSeed(edge.key),canonicalSlot].join('/'),point,bearing,'inferred');
+      else if(parkPath&&environment && environmentAt(environment,exact(point)).some(a=>a.use==='PARK')){
         const kind=canonicalSlot%3?'bench':'bin';
         furnish([kind,buildingSeed(edge.key),canonicalSlot].join('/'),point,kind,bearing);
       }
     }
   }
 
-  if (land?.fragments.length || covers.length || options.parcels?.length) {
+  if (areaFeatures?.length || covers.length || options.parcels?.length) {
     const houses = envelopes.filter(b => b.kind === 'residential' && b.floors <= 2
       && b.typology !== 'garage' && b.typology !== 'shed' && b.groundFloorUse!=='retail');
     const parcels=options.parcels??[];
@@ -1165,7 +1190,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     }
   }
   // Groups are geographic. Check each shrub and fern against the owning cell, paths and holes.
-  if (woodland.length || land?.fragments.some(f => f.shape.attributes.cover === 'WOOD')) {
+  if (woodland.length || areaFeatures?.some(f => f.shape.attributes.cover === 'WOOD')) {
     for (let row=Math.floor(north*TREE_GRID);row<Math.ceil(south*TREE_GRID);row++) {
       for (let col=Math.floor(west*TREE_GRID);col<Math.ceil(east*TREE_GRID);col++) {
         const centre:MapPoint=[(col+.5)/TREE_GRID,(row+.5)/TREE_GRID];
@@ -1208,7 +1233,7 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
     for(const control of nearbyControls){
       for (const [u,v] of control.locations) {
         const point:MapPoint=[near(u),v];
-        if(!acceptsDressing(point)||classifications(point).some(a=>a.water==='WATER_AREA'))continue;
+        if(!acceptsDressing(point)||inWater(point))continue;
         const ground=sampleGround(point);
         if(!ground||carriageway(ground,.17)||other.some(exclude=>exclude(ground,.21))||
           envelopes.some(b=>buildingOccupies(ground,.46,b))||
@@ -1222,6 +1247,141 @@ export function realStreetDressing(terrain: TerrainCellPacket, buildings: Buildi
       if(traffic.length>=TRAFFIC_FIXTURES.maxPerCell)break;
     }
   }
+  if((manhattan||options.sidewalkAt) && options.trafficRoads){
+    const road=options.trafficRoads;
+    const waterSurfaces=(options.exclusions??[]).slice(1);
+    const trafficOnly=surfaceExclusion(terrain,road,groundTrafficTriangles(road));
+    const waterOnly=waterSurfaces.map(surface=>surfaceExclusion(terrain,surface));
+    const dimensions=FURNITURE_SIZE;
+    const points = [];
+    const scenes:StreetFurnishing[] = [];
+    const maxStreetObjects=16;
+    const reach=options.surveyEdge?22:8;
+    const scale=2**21;
+    approaches??=doorApproaches();
+    for (const edge of options.roadGraph?.edges??[]) {
+      if(!['PRIMARY','SECONDARY','TERTIARY','STREET'].includes(edge.attributes.category)||
+         edge.attributes.structure!=='ground'||edge.attributes.access==='restricted'||edge.attributes.sourceClass.endsWith('_link'))continue;
+      const style=resolveRoadSurfaceStyle(edge.attributes);
+      if(!style||style.material!=='asphalt')continue;
+      const ax=near(value(edge.a.u)), az=value(edge.a.v), bx=near(value(edge.b.u),ax), bz=value(edge.b.v);
+      const dx=(bx-ax)*cellMx, dz=(bz-az)*cellMz, length=Math.hypot(dx,dz);
+      if(length<6 || Math.min(ax,bx)>east+reach/cellMx||Math.max(ax,bx)<west-reach/cellMx||
+         Math.min(az,bz)>south+reach/cellMz||Math.max(az,bz)<north-reach/cellMz)continue;
+      const horizontal=Math.abs(dx)>Math.abs(dz);
+      const a=horizontal?ax:az,b=horizontal?bx:bz;
+      const [low, high] = horizontal ? [west-reach/cellMx, east+reach/cellMx] : [north-reach/cellMz, south+reach/cellMz];
+      const stop=Math.floor(Math.min(high,Math.max(a,b))*scale-.5);
+      for(let slot=Math.ceil(Math.max(low,Math.min(a,b))*scale-.5);slot<=stop;slot++){
+        const t=((slot+.5)/scale-a)/(b-a);
+        if(t*length<3.6||(1-t)*length<3.6)continue;
+        const x=ax+(bx-ax)*t,z=az+(bz-az)*t;
+        const seed=buildingSeed(edge.key+'/'+slot);
+        if(options.sidewalkAt&&options.surveyEdge){
+          for(const direction of [-1,1]){
+            const roll=buildingSeed('scene/'+edge.key+'/'+slot+'/'+direction);
+            if((roll>>>11)%100>=68)continue;
+            const ox=-dz/length*direction, oz=dx/length*direction;
+            const pavement=options.surveyEdge([x,z],[ox,oz]);
+            if(pavement===undefined||pavement>reach-1)continue;
+            const at=(d:number,s:number):MapPoint=>[x+((pavement+d)*ox+oz*s)/cellMx,z+((pavement+d)*oz-ox*s)/cellMz];
+            const map=at(.96,0);
+            if(!acceptsDressing(map)||!options.sidewalkAt(map)||inWater(map))continue;
+            const point=sampleGround(map);
+            if(!point)continue;
+            let nearest,best=13**2;
+            for(const b of envelopes){
+              if(b.minHeightMeters!==undefined)continue;
+              for(let i=0;i<b.outer.length;i++){
+                const a=b.outer[i]!,c=b.outer[(i+1)%b.outer.length]!;
+                const gap=pointSegmentDistanceSquared(point[0],point[2],a[0],a[2],c[0],c[2]);
+                if(gap<best){nearest=b;best=gap;}
+              }
+            }
+            const kind=sidewalkScene(roll,nearest);
+            const [heightMeters,widthMeters,lengthMeters]=dimensions[kind];
+            const half=widthMeters*.5+.15,depth=lengthMeters*.5;
+            // Keep a continuous pedestrian path behind the layout and keep
+            // every corner in this cell, even at a junction or a curb cut.
+            const fits=[-half,0,half].every(s=>[.94-depth,.98+depth,2.36+depth].every(d=>{
+              const p=at(d,s);
+              return owned(p)&&options.sidewalkAt!(p);
+            }));
+            if(!fits)continue;
+            scenes.push({id:'sidewalk/'+roll+'/'+slot,kind,position:point,bearingRad:yaw(Math.atan2(ox,oz)),
+              widthMeters,heightMeters,lengthMeters,origin:'inferred' as const});
+          }
+        }
+        if(!manhattan)continue;
+        const side=seed%2===0 ? -1 : 1;
+        const ox=-dz/length*side, oz=dx/length*side;
+        const edgeMeters=options.surveyEdge?.([x,z],[ox,oz]);
+        if(edgeMeters!==undefined&&edgeMeters>reach-1)continue;
+        const distance=(edgeMeters??style.widthMeters*.5)+.80;
+        const map:MapPoint=[x+ox*distance/cellMx,z+oz*distance/cellMz];
+        if(!acceptsDressing(map)||inWater(map))continue;
+        const centerPoint=sampleGround(map);
+        if(!centerPoint)continue;
+        points.push({id:'nyc/'+seed+'/'+slot,map,center:centerPoint,seed,bearing:yaw(Math.atan2(-ox,-oz))});
+      }
+    }
+    if(options.streetStairs&&options.sidewalkAt){
+      const {heads,curbs}=options.streetStairs;
+      for(const head of heads.slice(0,8)){
+        if(!acceptsDressing(head))continue;
+        const fit=stairLanding(head,curbs,cellMx,cellMz,p=>owned(p)&&options.sidewalkAt!(p)&&!inWater(p));
+        if(!fit)continue;
+        const position=sampleGround(fit.map);
+        if(!position)continue;
+        const kind='street-subway';
+        const [heightMeters,widthMeters,lengthMeters]=dimensions[kind];
+        const id='stairs/'+Math.round(head[0]*2**31)+'/'+Math.round(head[1]*2**31);
+        scenes.push({id,position,bearingRad:fit.bearingRad,kind,heightMeters,widthMeters,lengthMeters,origin:'mapped'});
+      }
+    }
+    const reserved=scenes.filter(scene=>scene.origin==='mapped');
+    points.sort((a,b)=>a.seed-b.seed);
+    let furnished=0;
+    for(const {id,map,center,seed,bearing} of points){
+      if(furnished>=maxStreetObjects)break;
+      if(reserved.some(s=>inReach(center,s.position,2.8)))continue;
+      const kind=MANHATTAN_FIXTURES[seed%MANHATTAN_FIXTURES.length]!;
+      const [heightMeters,widthMeters,lengthMeters]=dimensions[kind];
+      const radius=kind==='ny-wayfinding'?.22:Math.min(.62,Math.hypot(widthMeters,lengthMeters)*.5);
+      if(trafficOnly(center,radius)||waterOnly.some(exclude=>exclude(center,radius))||
+          envelopes.some(building=>buildingOccupies(center,radius+.12,building))||
+          approaches.some(([ax,az,bx,bz])=>pointSegmentDistanceSquared(center[0],center[2],ax,az,bx,bz)<(radius+.85)**2)||
+          trees.some(item=>inReach(center,item.position,1.45))||
+          traffic.some(item=>inReach(center,item.position,1.45))||
+          lamps.some(item=>inReach(center,item.position,1.6))||
+          furnishings.some(item=>inReach(center,item.position,1.45))||ids.has(id))continue;
+      if(furnished%3===0&&lamps.length<16){
+        const before=lamps.length;
+        lamp(id,map,bearing,'inferred',center);
+        if(lamps.length!==before){furnished++;continue;}
+      }
+      if(furnishings.length>=STREET_DRESSING_LIMITS.furnishings)break;
+      furnishings.push({id,kind,position:center,bearingRad:bearing,widthMeters,heightMeters,lengthMeters,origin:'inferred'});
+      ids.add(id);
+      furnished++;
+    }
+    let count=0;
+    for(const scene of scenes.sort((a,b)=>a.origin!==b.origin?(a.origin==='mapped'?-1:1):a.id<b.id?-1:a.id>b.id?1:0)){
+      if(count>=8||furnishings.length>=STREET_DRESSING_LIMITS.furnishings)break;
+      const {id,position:p,widthMeters,lengthMeters}=scene;
+      const radius=Math.hypot(widthMeters,lengthMeters)/2;
+      if(ids.has(id)||trafficOnly(p,lengthMeters/2)||waterOnly.some(exclude=>exclude(p,radius))||
+        envelopes.some(b=>buildingOccupies(p,radius+.18,b))||
+        approaches.some(([ax,az,bx,bz])=>pointSegmentDistanceSquared(p[0],p[2],ax,az,bx,bz)<(radius+1)**2)||
+        trees.some(t=>inReach(p,t.position,radius+1.15))||traffic.some(t=>inReach(p,t.position,radius+1))||
+        lamps.some(t=>inReach(p,t.position,radius+.69))||
+        furnishings.some(f=>inReach(p,f.position,radius+Math.hypot(f.widthMeters,f.lengthMeters)*.5+.55)))continue;
+      furnishings.push(scene);
+      ids.add(id);
+      count++;
+    }
+  }
+
   validateStreetDressingPacket(packet, terrain);
   return packet;
 }
